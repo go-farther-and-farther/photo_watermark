@@ -47,8 +47,16 @@ def sharpness_score(gray):
     A/B 组：与全分辨率真值的排序一致性 0.840 vs 0.997，门控决策一致率
     27% vs 97%）。无参考帧依赖，单帧即可判定；得分只在同一解码尺度下
     可比，门控按组内相对比例取阈，绝对值无意义。
+    跨曝光组可比性：先按本帧中位亮度归一。拉普拉斯方差里噪声与内容各占
+    一份，而噪声能量随曝光/ISO 走——学校跨 ISO 阶梯（8000→51200）实测
+    最暗帧得分 0.031、最亮帧 0.124，0.35 相对门限把 ISO8000/11400 整层
+    剔光；按中位归一后同曝光组排序不变、跨曝光组消掉亮度差。
     """
-    return float(cv2.Laplacian(gray.astype(np.float64), cv2.CV_64F, ksize=3).var())
+    g = np.asarray(gray, np.float64)
+    med = float(np.median(g))
+    if med > 1e-6:
+        g = g / med
+    return float(cv2.Laplacian(g, cv2.CV_64F, ksize=3).var())
 
 
 def estimate_shift(ref_gray, target_gray, crop_ratio=0.6):
