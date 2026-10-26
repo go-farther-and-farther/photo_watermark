@@ -39,18 +39,16 @@ XYZ2SRGB = np.array([[3.2404542, -1.5371385, -0.4985314],
 
 
 def _et_read(et, tags, path):
-    """exiftool -s3 逐标签取值，返回 dict。
+    """exiftool -s3 -f 逐标签取值，返回 dict（缺标签为 ''）。
 
-    必须带 -f：缺标签时占位输出 '-'，保证行序与请求的标签一一对应——
-    不带 -f 时缺标签直接少一行，按位置 zip 会整体错位（缺
-    UniqueCameraModel 时相机型号会拿到 DNGVersion 的值，静默写错标签）。
-    encoding='utf-8', errors='replace'：Windows 下避免 locale 解码 mojibake。"""
-    r = subprocess.run([et, '-s3', '-f', *tags, str(path)],
-                       capture_output=True, text=True,
-                       encoding='utf-8', errors='replace', timeout=120)
-    vals = [v.strip() for v in (r.stdout or '').splitlines()]
-    return {t: ('' if v == '-' else v)
-            for t, v in zip(tags, vals + ['-'] * (len(tags) - len(vals)))}
+    经 sr_process.run_exiftool 跑：中文路径走 -@ 参数文件（命令行会被
+    启动器按 ANSI 转码成乱码）；-f 占位保证行序与请求的标签一一对应。"""
+    r = sr_process.run_exiftool(et, ['-s3', '-f', *tags, str(path)], timeout=120)
+    vals = [v.strip() for v in r.stdout.decode('utf-8', 'replace').splitlines()]
+    out = {}
+    for t, v in zip(tags, vals + ['-'] * (len(tags) - len(vals))):
+        out[t] = '' if v == '-' else v
+    return out
 
 
 def _nums(s):
