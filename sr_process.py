@@ -667,29 +667,65 @@ def _refine_shift(ref_gray, frame_gray, d, crop_ratio=0.5):
 
 def _estimate_gain_bias(ref_gray, frame_gray, d):
     """
-    估计帧间光度差异: frame ≈ g * ref + b
+    估计帧间光度差异，返回把本帧校正到参考帧曝光域的线性仿射系数:
+    ref_lin ≈ G·frame_lin + B
 
-    连拍的曝光/增益漂移会让平均融合出现色鬼影，融合前先校正。
-    取中间 96% 分位内的样本做最小二乘，抗运动区域干扰。
+    融合与对齐统计都按 frame·G + B 使用（方向：帧→参考）。跨曝光/跨 ISO
+    序列的帧间亮度差可达数档（学校 ISO 8000–51200 阶梯实测 6.4×），
+    旧版 [0.9, 1.1] 截断会把归一砍没、纯曝光差被当成内容移动剔整组帧
+    ——截断放宽到 ±3.6 档只防病态解，同曝光连拍的估计仍自然落在 1 附近；
+    估错的帧会被归一后的运动门控剔除，不会流进融合。
+    输入是 gamma 域灰度（与对齐域一致），内部转线性做回归——线性域的
+    倍率才是融合数据（线性域）需要的倍率，gamma 域倍率套到线性数据上
+    误差是 2.2 次幂级的。
+    回归窗口取 85%（旧 50%）：跨曝光时帧间只有亮度差、内容相同，宽窗口
+    才能让回归覆盖足够的亮度动态（合成实测：50% 窗在中调主导的夜景里只剩
+    一条窄亮度带，斜率被高光台残片带偏到 0.72 而真值 0.16）。原生裁切
+    （线性 ≥0.95）的像素连同模糊核触及的整片邻域一起排除——裁切把帧侧
+    压平而参考侧没压，过渡带全是假亮度对，混进来斜率能偏 2.5 倍。
     """
     h, w = ref_gray.shape
-    ch, cw = int(h * 0.5), int(w * 0.5)
+    ch, cw = int(h * 0.85), int(w * 0.85)
     y0, x0 = (h - ch) // 2, (w - cw) // 2
     ix, iy = int(round(d[0])), int(round(d[1]))
     fy0 = int(np.clip(y0 + iy, 0, h - ch))
     fx0 = int(np.clip(x0 + ix, 0, w - cw))
-    a = ref_gray[y0:y0 + ch, x0:x0 + cw].ravel()
-    b = frame_gray[fy0:fy0 + ch, fx0:fx0 + cw].ravel()
+    a = np.clip(ref_gray[y0:y0 + ch, x0:x0 + cw], 0.0, 1.0) ** 2.2
+    b = np.clip(frame_gray[fy0:fy0 + ch, fx0:fx0 + cw], 0.0, 1.0) ** 2.2
+    # 裁切掩膜在模糊前取（模糊会把裁切边界抹进邻域），按 2.5σ 膨胀
+    near_clip = cv2.dilate(((a > 0.95) | (b > 0.95)).astype(np.uint8),
+                           np.ones((41, 41), np.uint8)) > 0
     # 先做大半径模糊: 残余错位(几像素)不会破坏低频光度关系
-    a = cv2.GaussianBlur(a.reshape(ch, cw), (0, 0), 8).ravel()
-    b = cv2.GaussianBlur(b.reshape(ch, cw), (0, 0), 8).ravel()
+    a = cv2.GaussianBlur(a, (0, 0), 8).ravel()
+    b = cv2.GaussianBlur(b, (0, 0), 8).ravel()
+    near_clip = near_clip.ravel()
     step = max(1, a.size // 200000)
-    a, b = a[::step], b[::step]
-    lo, hi = np.percentile(a, [2, 98])
-    m = (a > lo) & (a < hi)
-    A = np.stack([a[m], np.ones(int(m.sum()))], axis=1)
-    g, c = np.linalg.lstsq(A, b[m], rcond=None)[0]
-    return float(np.clip(g, 0.9, 1.1)), float(np.clip(c, -0.05, 0.05))
+    a, b, near_clip = a[::step], b[::step], near_clip[::step]
+    # 分位掩码取在自变量（本帧）上，避免用参考帧外推
+    lo, hi = np.percentile(b, [2, 98])
+    m = (b > lo) & (b < hi) & ~near_clip
+    A = np.stack([b[m], np.ones(int(m.sum()))], axis=1)
+    g, c = np.linalg.lstsq(A, a[m], rcond=None)[0]
+    return float(np.clip(g, 1.0 / 12.0, 12.0)), float(np.clip(c, -0.1, 0.1))
+
+
+def _apply_photometric_gamma(img_gamma, gain=1.0, bias=0.0):
+    """把 gamma 域图像按线性域仿射系数（帧→参考域）做光度归一，返回 gamma 域
+
+    增益/偏置在线性域估计与使用（融合数据是线性域），对齐统计的半尺寸图
+    却是 gamma 域——这里做精确往返：γ→线性、仿射、再回 γ。恒等系数原样
+    返回（省两次全图幂运算，同曝光组零开销）。remap 边界填充的 -1 会被
+    clip 到 0，调用方的 valid 掩码不受影响。
+    """
+    if gain == 1.0 and bias == 0.0:
+        return img_gamma
+    lin = np.clip(np.asarray(img_gamma, np.float32), 0.0, 1.0)
+    np.power(lin, 2.2, out=lin)
+    lin *= np.float32(gain)
+    lin += np.float32(bias)
+    np.clip(lin, 0.0, 1.0, out=lin)
+    np.power(lin, 1.0 / 2.2, out=lin)
+    return lin
 
 
 def _refine_euclidean(ref_half, frm_half, dx_full, dy_full, crop_ratio=0.55):
@@ -790,6 +826,18 @@ def _refine_homography(ref_half, frm_half, dx_full, dy_full, crop_ratio=0.55):
     return warp.astype(np.float64), fx0, fy0, x0, y0
 
 
+def _noise_sigma_gamma(g):
+    """半尺寸 γ 图的噪声 σ 估计：高通残差的鲁棒 MAD。
+
+    img − blur(σ=1.5) 对白噪声保留 ~0.66 方差，MAD×1.4826 后除 √0.66 回到
+    σ；取中位数，纹理/结构占画面不过半时不敏感。供模糊门限做噪声感知：
+    跨曝光组里高增益帧的归一噪声会把原始 RMS 抬到中位 1.2 倍线附近，
+    按旧门限会被误判成抖糊。
+    """
+    hp = g - cv2.GaussianBlur(g, (0, 0), 1.5)
+    return float(1.4826 * np.median(np.abs(hp - np.median(hp)))) / 0.81
+
+
 def _noise_weights(blur_rms, usable, ref_idx):
     """实测残差定权：w = 1/(rms² + floor)，floor = usable 帧 rms² 的中位数。
 
@@ -814,8 +862,14 @@ def _noise_weights(blur_rms, usable, ref_idx):
 def _align_stats(ref_half, frm_half, P, gain=1.0, bias=0.0):
     """半尺寸对齐质量：内容运动占比 + 模糊残差 RMS（射影 P，ref->frame）。
 
-    remap 边界填 -1 生成 valid 掩码；RMS 在光度校正后计算，
-    避免曝光差被误判为模糊。仿射 P 的齐次项恒为 1.0，除法逐位无损。
+    remap 边界填 -1 生成 valid 掩码；光度归一（线性域仿射）先于运动占比
+    与 RMS——跨曝光序列的纯曝光差若不先除掉，会被当成内容移动把整组
+    剔光（学校跨 ISO 组实测运动占比 25–85%，归一后同一素材 <3%）。
+    运动占比再加两道噪声免疫：差异图先小半径模糊（逐像素噪声不相关，
+    模糊后掉到阈下；内容移动是大面积事件，边缘保留），且只在参考帧有
+    内容的区域统计——深影区 γ 域噪声随便越过 0.06（≈0.002 线性），高 ISO
+    夜景实测纯噪声就能把占比顶到 11–15%，贴着剔帧线。
+    仿射 P 的齐次项恒为 1.0，除法逐位无损。
     """
     h, w = ref_half.shape
     xs = np.arange(w, dtype=np.float32)
@@ -827,12 +881,13 @@ def _align_stats(ref_half, frm_half, P, gain=1.0, bias=0.0):
     aligned = cv2.remap(frm_half, map_x, map_y, interpolation=cv2.INTER_LINEAR,
                         borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
     valid = aligned >= 0
-    diff = np.abs(aligned - ref_half)
-    mf = float(((diff > 0.06) & valid).sum() / max(valid.sum(), 1))
+    corr = _apply_photometric_gamma(aligned, gain, bias)
+    content = valid & (ref_half > 0.08)
+    diff = cv2.GaussianBlur(np.abs(corr - ref_half), (0, 0), 2.0)
+    mf = float(((diff > 0.06) & content).sum() / max(int(content.sum()), 1))
     rms = np.nan
     if valid.sum() > 100:
-        aligned_corr = np.clip(aligned * float(gain) + float(bias), 0, 1)
-        resid = (aligned_corr - ref_half)[valid]
+        resid = (corr - ref_half)[valid]
         rms = float(np.sqrt(np.mean(resid ** 2)))
     return mf, rms
 
@@ -1118,7 +1173,7 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
 
 def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camera_linear=False,
               blur_gate=True, use_homography=True, use_noise_weight=True,
-              use_local_align=True, workers=0):
+              use_local_align=True, use_exposure_weight=True, workers=0):
     """
     超分辨率重建 v2：SR 网格直接融合
 
@@ -1127,7 +1182,8 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
 
     这一版：
       1. 全分辨率精修每帧位移（补偿半尺寸对齐的残差）
-      2. 估计并校正帧间光度增益/偏置
+      2. 估计并校正帧间光度增益/偏置（线性域仿射，跨曝光序列的归一
+         先于门控与融合）
       3. 每帧按含小数部分的位移直接 remap 到超分网格——各帧采样
          落在超分网格的不同亚相位上，融合才可能真正增加细节
       4. 分块鲁棒融合：以逐像素中位数为锚压低离群帧（运动/鬼影），
@@ -1138,6 +1194,10 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
       7. 局部对齐（视差校正）：全局 warp 后分块相位相关精修残差平移，
          最近物体的帧间分歧全局模型吃不掉（实测可达数像素），场修正残差
          须优于全局（≤0.98×）才生效
+      8. 跨曝光融合：像素级良曝度权重（Mertens，原生亮度上取——亮像素信
+         不裁切的帧、暗像素信高增益帧）；组内亮度跨度 >0.3 档时曝光锚点
+         移到最暗可用帧（母版全部为除法校正，原生高光不被 16bit 削顶），
+         tone mapping 留给 LR/渲染
 
     camera_linear=True 时帧按线性相机原生色彩空间解码（Linear DNG 用），
     融合结果保持线性、不做任何显示变换。
@@ -1162,6 +1222,10 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     ref_half = cv2.resize(ref_gray, (ref_gray.shape[1] // 2, ref_gray.shape[0] // 2))
     gains = np.ones(n, dtype=np.float32)
     biases = np.zeros(n, dtype=np.float32)
+    med_gamma = np.zeros(n, dtype=np.float32)   # 原生亮度中位数（曝光锚定用）
+    med_gamma[ref_idx] = float(np.median(ref_half))
+    sigma = np.full(n, np.nan, dtype=np.float32)  # 帧自身噪声 σ（模糊门限噪声感知）
+    sigma[ref_idx] = _noise_sigma_gamma(ref_half)
     warps = [np.eye(3, dtype=np.float64) for _ in range(n)]   # ref->frame 全尺寸
     proj = [False] * n                                        # 该帧是否含透视项
     _ta = time.time()
@@ -1178,6 +1242,8 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         shifts[i] = _refine_shift(ref_gray, fg, shifts[i])
         gains[i], biases[i] = _estimate_gain_bias(ref_gray, fg, shifts[i])
         fg_half = cv2.resize(fg, (fg.shape[1] // 2, fg.shape[0] // 2))
+        med_gamma[i] = float(np.median(fg_half))
+        sigma[i] = _noise_sigma_gamma(fg_half)
         # ECC 欧氏精修（半尺寸）: 捕捉帧间旋转，纯平移模型下 0.2° = 边缘 ~15px 错位
         rot = 0.0
         homo_msg = ''
@@ -1248,22 +1314,32 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     # 模糊 RMS 门限: 中位数×1.2 以上的帧整帧剔除（手抖糊帧，对齐无法修复）。
     # 中位数在"运动剔除后的可用帧"上取（参考帧 RMS=0 会拉低中位数）；门限剔除后
     # 若不足 4 帧（合成门槛），按 RMS 从低到高回补至 4 帧。
+    # 噪声感知：残差噪声随归一增益走（暗帧校亮、噪声同比放大），跨曝光组里
+    # 固定"中位×1.2"会把噪声重的帧误判成抖糊（参考帧落在暗端时尤甚）——
+    # 门限取"组内相对线"与"1.3×自身噪声底"的较大者；同曝光组噪声底低于
+    # 相对线，行为与旧版一致。
     rms_pool = [i for i in usable if i != ref_idx and np.isfinite(blur_rms[i])
                 and blur_rms[i] > 0]
     if blur_gate and len(rms_pool) >= 3:
         rms_median = float(np.median([blur_rms[i] for i in rms_pool]))
-        rms_limit = rms_median * 1.2
-        gated = [i for i in usable if not (
-            i != ref_idx and np.isfinite(blur_rms[i]) and blur_rms[i] > rms_limit)]
-        dropped = [i for i in usable if i not in set(gated)]
+        limits = {}
+        for i in rms_pool:
+            floor_i = 0.0
+            if np.isfinite(sigma[i]) and np.isfinite(sigma[ref_idx]):
+                floor_i = 1.3 * float(np.hypot(sigma[i] * abs(gains[i]),
+                                               sigma[ref_idx]))
+            limits[i] = max(rms_median * 1.2, floor_i)
+        gated = [i for i in usable if i not in limits or blur_rms[i] <= limits[i]]
+        dropped = [i for i in usable if i in limits and blur_rms[i] > limits[i]]
         if len(gated) < 4:
             kept_sorted = sorted(rms_pool, key=lambda i: blur_rms[i])
             gated = gated + [i for i in kept_sorted if i not in set(gated)][:4 - len(gated)]
             gated.sort()
         for i in dropped:
             if i not in set(gated):
+                src = '噪声底' if limits[i] > rms_median * 1.2 else '中位×1.2'
                 print(f"  [剔除] {raw_files[i].name}: 模糊RMS {blur_rms[i]:.4f} > "
-                      f"门限 {rms_limit:.4f}（中位 {rms_median:.4f}×1.2），单帧抖糊")
+                      f"门限 {limits[i]:.4f}（中位 {rms_median:.4f}，{src}），单帧抖糊")
         usable = sorted(set(gated))
     min_need = 4
     if len(usable) < min_need:
@@ -1303,7 +1379,7 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
                                  borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
                 good = corr >= 0
                 if int(good.sum()) > 100:
-                    cc = np.clip(corr * float(gains[i]) + float(biases[i]), 0, 1)
+                    cc = _apply_photometric_gamma(corr, gains[i], biases[i])
                     rms_local = float(np.sqrt(np.mean(((cc - ref_half)[good]) ** 2)))
             del fg, fh, ali
             if (not vld.any() or not np.isfinite(rms_local)
@@ -1321,6 +1397,26 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
 
     gains_u = gains[usable]
     biases_u = biases[usable]
+    # 跨曝光组的曝光锚点：母版域以可用帧中最暗者为准。锚在较亮的参考帧时，
+    # 比它更暗的帧校亮后原生高光会越过 1.0，在 16bit 母版里被削顶——动态
+    # 范围装不下；锚在最暗帧则所有校正都是除法（亮度只降不升），组内最大
+    # 的原生高光原样保留，tone mapping 留给 LR/渲染。同曝光连拍帧间漂移
+    # <0.1 档（旧增益截断 ±10% 的量级），远够不到 0.3 档触发线，行为不变。
+    med_u = np.array([med_gamma[i] for i in usable], dtype=np.float64)
+    m_lo = max(float(med_u.min()), 1e-6)
+    m_hi = float(med_u.max())
+    cross_exposure = m_hi > 1.25 * m_lo
+    if cross_exposure:
+        r_lin = (float(np.median(ref_half)) / m_lo) ** 2.2
+        gains_u = gains_u / np.float32(r_lin)
+        biases_u = biases_u / np.float32(r_lin)
+        darkest = raw_files[usable[int(np.argmin(med_u))]]
+        print(f"  曝光锚定: 跨度 {np.log2(m_hi / m_lo):.2f} 档，母版以最暗帧 "
+              f"{darkest.name} 的曝光域为准（全部为除法校正，高光余量最大）")
+    # 良曝度权重只在跨曝光组启用：同曝光组各帧权重本应相等，剩下的只有
+    # 噪声让权重闪烁——实测把 ISO3200 同曝光组的亮部压暗 ~4%、暗中间调
+    # 提亮 ~2%（向 γ=0.5 收缩的 Mertens 偏置），纯劣化。
+    wexp_active = use_exposure_weight and cross_exposure
     # 噪声感知加权：实测残差定权（K14 显式噪声参数的等效实现，不需要机型噪声表）
     w_us = None
     if use_noise_weight and len(usable) >= 2:
@@ -1394,19 +1490,42 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
             S[j] = cv2.remap(frames[i], mx.astype(np.float32), my.astype(np.float32),
                              interpolation=cv2.INTER_CUBIC,
                              borderMode=cv2.BORDER_REPLICATE)
-        S -= biases_u[:, None, None, None]
+        if wexp_active:
+            # 像素级良曝度权重（Mertens 式，跨曝光融合的核心）。必须在光度
+            # 归一"之前"的原生亮度上取——归一会把帧间曝光差抹平，权重就
+            # 看不出该信谁了。γ 域 0.5 中心 / 0.2 宽的高斯、逐通道求积：
+            # 亮像素信不裁切的帧、暗像素信高增益帧；原生裁切（γ→1）再
+            # 硬衰减到 0。高斯项在轻微模糊的 γ 上取（σ=2px/SR 网格）——
+            # 逐像素原始噪声会让权重高频闪烁，反而把噪声打进融合结果。
+            wexp = np.ones(S.shape[:3], dtype=np.float32)
+            for j in range(S.shape[0]):
+                g8 = np.clip(S[j], 0.0, 65535.0)
+                g8 *= np.float32(1.0 / 65535.0)
+                np.power(g8, np.float32(1.0 / 2.2), out=g8)
+                gb = cv2.GaussianBlur(g8, (0, 0), 2.0)
+                wj = np.exp(-0.5 * ((gb - np.float32(0.5))
+                                    / np.float32(0.2)) ** 2).prod(axis=2)
+                wj *= np.clip((np.float32(1.0) - g8.max(axis=2)) * np.float32(50.0),
+                              0.0, 1.0) ** 2
+                wexp[j] = wj
+        else:
+            wexp = None
         S *= gains_u[:, None, None, None]
+        S += biases_u[:, None, None, None]
         if robust:
             med = np.median(S, axis=0)
             rel = np.abs(S - med[None]).mean(axis=3) / (1310.0 + med.mean(axis=2))
             wmat = 1.0 / (1.0 + (rel / 0.25) ** 2)
-            if w_us is not None:
-                wmat = wmat * w_us[:, None, None]
-            val = (S * wmat[..., None]).sum(axis=0) / np.maximum(wmat.sum(axis=0), 1e-6)[..., None]
-        elif w_us is not None:
-            val = (S * w_us[:, None, None, None]).sum(axis=0) / float(w_us.sum())
         else:
-            val = S.mean(axis=0)
+            wmat = np.ones(S.shape[:3], dtype=np.float32)
+        if wexp is not None:
+            wmat = wmat * wexp
+        if w_us is not None:
+            wmat = wmat * w_us[:, None, None]
+        # 兜底：某像素所有帧都被原生裁切时良曝度权重全 0，没有这份底权重
+        # 会输出黑斑（该用的值是 65535 本身）；权重非 0 时底值在求和比里约掉
+        wmat = wmat + np.float32(1e-4)
+        val = (S * wmat[..., None]).sum(axis=0) / wmat.sum(axis=0)[..., None]
         return ty, tx, np.clip(val + 0.5, 0, 65535).astype(np.uint16)
 
     cv_prev = cv2.getNumThreads()
@@ -1706,6 +1825,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             use_legacy=False, tile=1024, threads=0, master_scale=None, output_dng=None,
             rl_sharpen=True, blur_gate=True, sharp_gate=True, k14_backend=None,
             use_homography=True, use_noise_weight=True, use_local_align=True,
+            exposure_weight=True,
             files=None, use_subject_roi=True, subject_deconv_iters=24,
             subject_enhance=True, compare_out=False, compare_long_side=2200):
     """output_dng：True/False 显式控制；None=自动（全 RAW 组 + ExifTool 可用则 DNG）。
@@ -1903,6 +2023,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                                                   use_homography=use_homography,
                                                   use_noise_weight=use_noise_weight,
                                                   use_local_align=use_local_align,
+                                                  use_exposure_weight=exposure_weight,
                                                   workers=threads)
     print(f"  [计时] 重建合计 {time.time() - _t3:.1f}s")
 
@@ -2163,6 +2284,8 @@ def main():
     parser.add_argument("--no-homography", action="store_true", help="关闭单应精修（退回欧氏对齐）")
     parser.add_argument("--no-noise-weight", action="store_true", help="关闭噪声感知融合加权")
     parser.add_argument("--no-local-align", action="store_true", help="关闭局部对齐（视差校正）")
+    parser.add_argument("--no-exposure-weight", action="store_true",
+                        help="关闭像素级良曝度融合权重（跨曝光/跨 ISO 融合用）")
     parser.add_argument("--k14-backend", default=None,
                         help="Jiangtherapee Fast K14 后端 exe 路径（外挂引擎，2x 专用）")
     parser.add_argument("--no-subject-roi", action="store_true",
@@ -2184,6 +2307,7 @@ def main():
         use_homography=not args.no_homography,
         use_noise_weight=not args.no_noise_weight,
         use_local_align=not args.no_local_align,
+        exposure_weight=not args.no_exposure_weight,
         use_subject_roi=not args.no_subject_roi,
         subject_deconv_iters=args.subject_deconv_iters,
         subject_enhance=not args.no_subject_enhance,
