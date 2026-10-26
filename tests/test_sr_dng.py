@@ -342,3 +342,32 @@ class TestJpgFallback:
                            output_dng=True)
         assert (tmp_path / 'r.tif').exists()
         assert not list(tmp_path.glob('*.dng'))
+
+
+class TestExiftoolUnicodePath:
+    """exiftool 启动器把命令行按 ANSI 代码页转码：中文输出路径直接
+    File not found（2026-10-26 学校夜景实测，GBK 乱码 \xd1\xa7\xd0\xa3），
+    且同一调用前一天还正常——代码页行为会漂移，必须走 -@ 参数文件"""
+
+    def test_write_linear_dng_chinese_filename(self, tmp_path):
+        et = _exiftool_or_skip()
+        arr = np.full((64, 48, 3), 30000, np.uint16)
+        prev = np.zeros((16, 12, 3), np.uint8)
+        dng = tmp_path / '学校_夜景_2x.dng'          # 中文文件名 + 中文目录链
+        assert sr_process.write_linear_dng(
+            dng, arr, Z6_MATRIX, [0.6337, 1.0, 0.6344],
+            camera_model="NIKON Z 6",                # 参数含空格
+            exiftool=et, preview_rgb=prev, orig_raw_name='DSC_0514.NEF')
+        # 经安全 helper 读回（直接 argv 读中文路径同样会乱码）
+        r = sr_process.run_exiftool(et, ['-s3', '-f', '-UniqueCameraModel',
+                                         '-OriginalRawFileName', str(dng)])
+        out = r.stdout.decode('utf-8', 'replace')
+        assert 'NIKON Z 6' in out and 'DSC_0514.NEF' in out, out
+
+    def test_run_exiftool_ascii_still_direct(self, tmp_path):
+        """纯 ASCII 参数仍走直接 argv（不落临时参数文件）"""
+        et = _exiftool_or_skip()
+        probe = tmp_path / 'a.dng'
+        probe.write_bytes(b'x')
+        r = sr_process.run_exiftool(et, ['-s3', '-f', '-FileType', str(probe)])
+        assert '-@' not in r.args                    # 未走参数文件

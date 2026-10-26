@@ -102,6 +102,41 @@ def build_tiff_exif_tags(exif_data):
     return tags
 
 
+def run_exiftool(exiftool, args, timeout=120):
+    """跑 exiftool 返回 CompletedProcess；启动/超时失败返回 returncode=1 的替身。
+
+    非 ASCII 参数走 -@ 参数文件。ExifTool 的 Windows 启动器把命令行按 ANSI
+    代码页转码，中文路径会变成 GBK 乱码（2026-10-26 实锤：学校_ISO3200_2x.dng
+    → \\xd1\\xa7\\xd0\\xa3，exiftool 报 File not found；同一调用在前一天还
+    正常——代码页行为会漂移，不能赌）。-@ 参数文件按 UTF-8 读取 + 显式
+    charset，路径/值怎么都不会坏。
+    """
+    import subprocess
+    import tempfile
+    args = [str(a) for a in args]
+    if all(a.isascii() for a in args):
+        argv = [exiftool, *args]
+    else:
+        fd, argfile = tempfile.mkstemp(suffix='.etargs')
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write('-charset\nfilename=UTF8\n')
+            for a in args:
+                if '\n' in a:
+                    raise ValueError('exiftool 参数不含换行（-@ 按行取参）')
+                f.write(a + '\n')      # 一行一个参数，空格合法、不能加引号
+        argv = [exiftool, '-@', argfile]
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=timeout)
+        try:
+            os.unlink(argfile)
+        except (OSError, UnboundLocalError):
+            pass
+        return r
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"  [exiftool 失败] {exc}")
+        return subprocess.CompletedProcess(argv, 1)
+
+
 def copy_exif_from_frame(exiftool, ref_path, target_path, width, height):
     """把参考帧完整 EXIF（含镜头型号、快门、ISO 等）用 ExifTool 拷到输出文件
 
@@ -113,19 +148,14 @@ def copy_exif_from_frame(exiftool, ref_path, target_path, width, height):
     同时排除 CFAPattern（Bayer 排布对 LinearRaw 无意义，纯残留）。
     失败返回 False（调用方回退基础 EXIF）。
     """
-    import subprocess
-    cmd = [exiftool, '-tagsfromfile', str(ref_path),
-           '-EXIF:all', '--MakerNotes', '--PreviewImage', '--CFAPattern',
-           '--Orientation',
-           '--EXIF:ExifImageWidth', '--EXIF:ExifImageHeight',
-           f'-ExifImageWidth={width}', f'-ExifImageHeight={height}',
-           '-IFD0:Orientation#=1',
-           '-overwrite_original', '-q', str(target_path)]
-    try:
-        r = subprocess.run(cmd, capture_output=True, timeout=120)
-        return r.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    return run_exiftool(exiftool, [
+        '-tagsfromfile', str(ref_path),
+        '-EXIF:all', '--MakerNotes', '--PreviewImage', '--CFAPattern',
+        '--Orientation',
+        '--EXIF:ExifImageWidth', '--EXIF:ExifImageHeight',
+        f'-ExifImageWidth={width}', f'-ExifImageHeight={height}',
+        '-IFD0:Orientation#=1',
+        '-overwrite_original', '-q', str(target_path)]).returncode == 0
 
 
 # ===== Linear DNG 母版输出（LR 可调 Kelvin 色温）=====
@@ -502,8 +532,7 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
                  planarconfig='CONTIG', subfiletype=0, tile=(tile, tile))
     m = ' '.join(f'{float(v):.6g}' for v in np.asarray(color_matrix).ravel())
     n = ' '.join(f'{float(v):.6g}' for v in as_shot_neutral)
-    cmd = [exiftool,
-           f'-DNGVersion={dng_version}',
+    cmd = [f'-DNGVersion={dng_version}',
            f'-DNGBackwardVersion={dng_version}',
            f'-UniqueCameraModel={camera_model}',
            f'-ColorMatrix1={m}',
@@ -515,11 +544,7 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
            '-overwrite_original', '-q', str(path)]
     if orig_raw_name:
         cmd.insert(len(cmd) - 2, f'-OriginalRawFileName={orig_raw_name}')
-    try:
-        r = subprocess.run(cmd, capture_output=True, timeout=120)
-        return r.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    return run_exiftool(exiftool, cmd).returncode == 0
 
 
 def find_input_files(folder_path):
