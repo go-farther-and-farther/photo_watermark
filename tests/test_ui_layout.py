@@ -115,6 +115,67 @@ def test_tool_validation_dialog_belongs_to_its_window(root, monkeypatch, tool, t
     assert calls and calls[0].get('parent') is root
 
 
+def test_blur_after_picker_sets_folder_and_excludes_selected_frame(root, monkeypatch, tmp_path):
+    """直接选照片即可定位文件夹和编号边界，仍然不包含所选照片。"""
+    import tkinter as tk
+    from tkinter import ttk
+    import blur_gui
+    import blur_cull
+
+    folder = tmp_path / '中文照片目录'
+    folder.mkdir()
+    for name in ('DSC_0655.NEF', 'DSC_0656.NEF', 'DSC_0658.NEF'):
+        (folder / name).write_bytes(b'fake raw')
+    app = blur_gui.App(root)
+    app.folder.set(str(tmp_path))
+    calls = []
+
+    def choose(**kwargs):
+        calls.append(kwargs)
+        return str(folder / 'DSC_0656.NEF')
+
+    monkeypatch.setattr(blur_gui.filedialog, 'askopenfilename', choose)
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+    buttons = [w for w in walk(root) if isinstance(w, (tk.Button, ttk.Button))
+               and '选照片' in str(w.cget('text'))]
+    assert buttons, '只看这张之后应提供照片选择按钮'
+    buttons[0].invoke()
+    assert app.folder.get() == str(folder)
+    assert app.after.get() == 'DSC_0656.NEF'
+    assert calls[0]['parent'] is root
+    assert calls[0]['initialdir'] == str(tmp_path)
+    assert [p.name for p in blur_cull.filter_files(
+        blur_cull.scan_folder(folder), after=app.after.get())] == ['DSC_0658.NEF']
+
+
+@pytest.mark.parametrize('choice', ['', '无编号.NEF', 'DSC_0656.txt'])
+def test_blur_after_picker_cancel_or_invalid_keeps_existing_filter(
+        root, monkeypatch, tmp_path, choice):
+    """取消或误选不改变已有范围，非法照片给出所属窗口的提示。"""
+    import blur_gui
+
+    app = blur_gui.App(root)
+    app.folder.set(str(tmp_path))
+    app.after.set('DSC_0600.NEF')
+    selected = tmp_path / choice if choice else None
+    if selected:
+        selected.write_bytes(b'fake raw')
+    monkeypatch.setattr(blur_gui.filedialog, 'askopenfilename',
+                        lambda **kwargs: str(selected) if selected else '')
+    warnings = []
+    monkeypatch.setattr(blur_gui.messagebox, 'showwarning',
+                        lambda *a, **kw: warnings.append(kw))
+    app._pick_after()
+    assert app.folder.get() == str(tmp_path)
+    assert app.after.get() == 'DSC_0600.NEF'
+    assert len(warnings) == bool(choice)
+    if warnings:
+        assert warnings[0]['parent'] is root
+
+
 @pytest.mark.parametrize('area', [
     (0, 0, 1920, 1040), (0, 0, 1024, 720),
     (-1920, 0, 0, 1040), (1920, -200, 3200, 700),
