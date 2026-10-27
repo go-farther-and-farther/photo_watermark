@@ -84,6 +84,16 @@ class TestGradeMath:
         out = cg.grade_array(a, dict(cg.IDENTITY, black_auto=True))
         assert float((out.max(axis=2) < 1 / 255).mean()) < 0.02
 
+    def test_black_auto_actually_applies(self):
+        """回归（2026-10-27）：black_auto 曾被 'k in IDENTITY' 过滤器静默丢掉，
+        设置界面勾了"自动黑点"、内置模板写着 black_auto=True，渲染时却从不生效。
+        有暗部的渐变图：开 auto 后最暗一端应被压到 0，恒等参数则原样保留。"""
+        a = np.tile(np.linspace(0.02, 0.4, 4096, dtype=np.float32)[:, None, None], (1, 1, 3))
+        off = cg.grade_array(a, dict(cg.IDENTITY))
+        on = cg.grade_array(a, dict(cg.IDENTITY, black_auto=True))
+        assert float(off.min()) > 0.015          # 恒等参数：最小值原样（sRGB 往返误差内）
+        assert float(on.min()) < 0.005           # auto 黑点把最暗 ~0.5% 像素切到 0
+
 
 class TestTemplateIO:
     def test_parse_auto_and_clamp(self):

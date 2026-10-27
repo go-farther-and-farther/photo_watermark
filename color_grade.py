@@ -34,6 +34,18 @@ PARAM_DEFS = (
 IDENTITY = {name: ident for _k, name, ident, _lo, _hi in PARAM_DEFS}
 NAME_OF = {name: key for key, name, _i, _lo, _hi in PARAM_DEFS}   # 内部名 -> ini 键
 
+
+def _merge_params(params):
+    """IDENTITY 兜底合并用户参数。
+
+    black_auto 是开关不是数值，不在 IDENTITY 里，必须单独放行——此前三处
+    各自按 'k in IDENTITY' 过滤把它静默丢掉，"自动黑点"从设置界面到渲染
+    全链路从未生效（内置模板的 black_auto=True 同样被吞）。
+    """
+    p = dict(IDENTITY)
+    p.update({k: v for k, v in params.items() if k in IDENTITY or k == 'black_auto'})
+    return p
+
 SECTION_PREFIX = '调色模板:'
 OFF_TEMPLATE = '原图'
 BLACK_AUTO_MAX = 0.012      # auto 黑点上限（视频那条 look 是 0.012，照片通常更小）
@@ -113,8 +125,7 @@ def grade_array(rgb01, params, strength=1.0, black_auto_value=None):
     else:
         a = a.astype(np.float32)
     t = float(np.clip(strength, 0.0, 1.0))
-    p = dict(IDENTITY)
-    p.update({k: v for k, v in params.items() if k in IDENTITY})
+    p = _merge_params(params)
     if t <= 0.0:
         return np.clip(a, 0, 1)
     c = 1.0 + (p['contrast'] - 1.0) * t
@@ -156,9 +167,9 @@ def grade_array(rgb01, params, strength=1.0, black_auto_value=None):
 def apply_grade(image, params, strength=1.0, band_rows=256):
     """PIL Image（RGB）-> 调色后的 PIL Image；强度 0 / params 恒等时原样返回
 
-    大图分批（默认每 512 行）处理：整图一次性做线性化会为 45MP 照片开出
-    3~4GB 的浮点临时数组（实测峰值 3.8GB / 8 秒）。调色是逐像素运算，
-    分块结果与整图一致；"自动黑点"在 1/8 缩略图上算一次再复用。
+    大图分批（默认每 256 行，band_rows 可调）处理：整图一次性做线性化会为
+    45MP 照片开出 3~4GB 的浮点临时数组（实测峰值 3.8GB / 8 秒）。调色是
+    逐像素运算，分块结果与整图一致；"自动黑点"在 1/8 缩略图上算一次再复用。
     """
     from PIL import Image
     if strength <= 0 or not params:
@@ -166,8 +177,7 @@ def apply_grade(image, params, strength=1.0, band_rows=256):
     t = float(np.clip(strength, 0.0, 1.0))
     if t <= 0:
         return image
-    p = dict(IDENTITY)
-    p.update({k: v for k, v in params.items() if k in IDENTITY})
+    p = _merge_params(params)
     src = image.convert('RGB')
     arr = np.asarray(src, np.uint8)
     h, w = arr.shape[:2]
@@ -265,8 +275,7 @@ def save_template(base_dir, name, params):
         raise ValueError('模板名不能为空')
     if name == OFF_TEMPLATE:
         raise ValueError('「原图」是保留名，换一个名字')
-    p = dict(IDENTITY)
-    p.update({k: v for k, v in params.items() if k in IDENTITY})
+    p = _merge_params(params)
     black = 'auto' if params.get('black_auto') else p['black']
 
     def mutate(cp):

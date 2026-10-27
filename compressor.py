@@ -89,6 +89,7 @@ def encode_to_target_size(img: Image.Image, target_mb: float,
         return data, TARGET_QUALITY_MAX, True
 
     best = None
+    floor = None          # 质量下限那次的编码结果：不可达标时直接复用，避免再全量编码一遍
     lo, hi = TARGET_QUALITY_MIN, TARGET_QUALITY_MAX - 1
     while lo <= hi:
         mid = (lo + hi) // 2
@@ -97,10 +98,13 @@ def encode_to_target_size(img: Image.Image, target_mb: float,
             best = (d, mid, True)
             lo = mid + 1
         else:
+            if mid == TARGET_QUALITY_MIN:
+                floor = d
             hi = mid - 1
     if best:
         return best
-    data = enc(TARGET_QUALITY_MIN)
+    # lo 从下限出发、全超标时二分必已试过下限，floor 理论上必有值，兜底再编一次
+    data = floor if floor is not None else enc(TARGET_QUALITY_MIN)
     return data, TARGET_QUALITY_MIN, False
 
 

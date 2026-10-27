@@ -136,6 +136,22 @@ class TestMatchToneEdge:
         assert fixed.dtype == np.uint8 and np.isfinite(fixed.astype(np.float64)).all()
         assert fixed.shape == crop.shape
 
+    def test_median_at_255_no_runtime_warning(self):
+        """中位恰为 255 时 log(1)=0（除零 / 0÷0=NaN）：不得触发 RuntimeWarning，
+        而是按"无 gamma 可解"退 g=1（2026-10-27 修：全量 pytest 曾报 1 个警告）"""
+        import warnings
+        cases = [
+            (np.full((60, 80, 3), 128, np.uint8), np.full((60, 80, 3), 255, np.uint8)),
+            (np.full((60, 80, 3), 200, np.uint8), np.full((60, 80, 3), 255, np.uint8)),
+            (np.full((60, 80, 3), 10, np.uint8), np.full((60, 80, 3), 128, np.uint8)),
+        ]
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')          # 任何 RuntimeWarning 直接变成失败
+            for crop, ref in cases:
+                fixed = match_tone(crop, ref)
+                assert fixed.dtype == np.uint8
+                assert np.isfinite(fixed.astype(np.float64)).all()
+
 
 class TestGenerateComparisons:
     def test_end_to_end(self, tmp_path):

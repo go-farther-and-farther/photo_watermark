@@ -514,3 +514,25 @@ def test_split_selected_paths_separates_files_and_dirs(wm):
     # 不存在的路径两边都不进
     files2, dirs2 = pw.split_selected_paths([str(wm_tmp / "不存在.jpg")])
     assert files2 == [] and dirs2 == []
+
+
+def test_batch_process_empty_dir_returns_unpackable_triple(wm):
+    """batch_process 找不到图片时必须返回与签名一致的三元组：
+    原实现返回 4 个值，调用方 `s, t, _ = batch_process(...)` 解包直接崩溃
+    （表现为「空文件夹批量处理」报 ValueError 而不是友好提示）"""
+    pw, wm_tmp = wm
+    empty = wm_tmp / "空文件夹"
+    empty.mkdir()
+
+    s, t, elapsed = pw.batch_process(str(empty), str(wm_tmp / "out"))  # 不应抛异常
+
+    assert s == 0 and t == 0
+    assert elapsed == 0
+
+
+def test_parse_color_survives_non_string_input():
+    """parse_color 收到 None/数字等非法类型时回退黑色，而不是 AttributeError 崩溃
+    （config.py 手改颜色键为非字符串/非三元组时的兜底）"""
+    import photo_watermark as pwmod
+    assert pwmod.parse_color(None) == (0, 0, 0)
+    assert pwmod.parse_color(123) == (0, 0, 0)

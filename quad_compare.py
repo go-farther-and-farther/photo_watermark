@@ -100,11 +100,11 @@ def match_tone(crop: np.ndarray, ref: np.ndarray, blur: float = 8.0) -> np.ndarr
     k = rp99 / max(cp99, 1e-3)
     cm = float(np.median(cl)) * k
     rm = float(np.median(rl))
-    if cm > 1.0 and rm > 1.0:
-        g = float(np.log(rm / 255.0) / np.log(cm / 255.0))
-        # 常数图会得到 0/0=NaN（如全 128 的 crop 对纯白参考），clip 拦不住
-        # NaN，一路 power 出平台相关的垃圾值——按"无 gamma 可解"退回 1.0
-        g = float(np.clip(g, 0.4, 2.5)) if np.isfinite(g) else 1.0
+    # 中位恰为 255 时 log(1)=0：分母为 0 除零、分子分母双 0 得 NaN（如全 128 的
+    # crop 对纯白参考），clip 拦不住 NaN——凡"无 gamma 可解"一律退 g=1，
+    # 范围外取值进不了 np.log，从源头杜绝 RuntimeWarning
+    if 1.0 < cm < 255.0 and 1.0 < rm < 255.0:
+        g = float(np.clip(np.log(rm / 255.0) / np.log(cm / 255.0), 0.4, 2.5))
     else:
         g = 1.0
     out = np.power(np.clip(crop.astype(np.float32) * k / 255.0, 0, 1), g) * 255.0
@@ -265,6 +265,10 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    ref = Path(args.ref)
+    if not ref.is_file():
+        print(f'参考图不存在: {args.ref}')
+        return 2
     panels = []
     for spec in args.panel:
         label, _, path = spec.partition('=')
@@ -281,11 +285,18 @@ def main(argv=None) -> int:
     except ValueError:
         print(f'--crop 格式应为 宽x高: {args.crop!r}')
         return 2
+    if cw <= 0 or ch <= 0:
+        print(f'--crop 的宽高必须是正数: {args.crop!r}')
+        return 2
 
-    outs = generate_comparisons(Path(args.ref), panels, spots, Path(args.out),
-                                crop_wh=(cw, ch), title_fmt=args.title,
-                                font_path=args.font, prefix=args.prefix,
-                                verbose=not args.quiet)
+    try:
+        outs = generate_comparisons(ref, panels, spots, Path(args.out),
+                                    crop_wh=(cw, ch), title_fmt=args.title,
+                                    font_path=args.font, prefix=args.prefix,
+                                    verbose=not args.quiet)
+    except (IOError, ValueError) as exc:   # 解码失败/裁块越界等预检错误，给出可读信息而非 traceback
+        print(f'生成失败: {exc}')
+        return 2
     print(f'\n生成 {len(outs)}/{len(spots)} 张 → {args.out}')
     return 0 if outs else 1
 

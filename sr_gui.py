@@ -181,7 +181,7 @@ class App:
         tk.Label(f3b, text='x', foreground='#555').pack(side='left')
         # （2026-10-26 撤掉「另存全尺寸TIF」勾选框：默认开着一个几百 MB~1GB 的
         # 无压缩产物违背"默认适合大多数人"；母版倍率=2.0 就是显式要全尺寸母版，
-        # 勍选框逻辑已名存实亡——<2 时母版按倍率缩、=2 时母版即全尺寸）
+        # 勾选框逻辑已名存实亡——<2 时母版按倍率缩、=2 时母版即全尺寸）
         # JPG 锐化：只影响 JPG，DNG 底片永远保持原样
         self.var_rl = tk.BooleanVar(value=True)
         c = ttk.Checkbutton(f3b, text='JPG更锐利', variable=self.var_rl)
@@ -368,6 +368,9 @@ class App:
         except tk.TclError:
             messagebox.showerror('参数错误', '组内最大间隔 / 每组最少帧数必须是数字')
             return
+        if gap <= 0:
+            messagebox.showerror('参数错误', '组内最大间隔必须大于 0 秒')
+            return
         self.txt.delete('1.0', 'end')
         self.tree.delete(*self.tree.get_children())
         self.verdicts, self.checked = [], set()
@@ -442,6 +445,9 @@ class App:
         except tk.TclError:
             messagebox.showerror('参数错误', '倍率 / 帧数上限 / 锐化 / 线程数必须是数字')
             return
+        if scale < 1:
+            messagebox.showerror('参数错误', '放大倍率至少为 1（1 = 不放大只降噪）')
+            return
         use_dng = self.var_dng.get()
         try:
             master_v = float(self.var_master.get())
@@ -468,7 +474,12 @@ class App:
             messagebox.showinfo('提示', 'K14 外挂引擎仅支持 2x，本次按 2x 执行')
             scale = 2
             self.var_scale.set(2)     # 回写界面，避免显示与实际倍率不一致
-        Path(dst).mkdir(parents=True, exist_ok=True)
+        # 先建输出目录：非法字符/无权限在此给出明确弹窗，而不是裸抛进控制台
+        try:
+            Path(dst).mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            messagebox.showerror('错误', f'输出文件夹无法创建:\n{e}')
+            return
         try:
             _c2 = configparser.ConfigParser()
             _c2['run'] = {'threads': str(threads),
@@ -521,7 +532,8 @@ class App:
                         self.q.put(f'  [跳过] {e}')
                         continue
                     except Exception as e:
-                        self.q.put(f'  [失败] {e}')
+                        # 个别异常 str() 为空（裸 RuntimeError 等），补类型名避免日志只剩"[失败] "
+                        self.q.put(f'  [失败] {e or type(e).__name__}')
                         continue
                     finally:
                         self.q.put(('pb', k))
