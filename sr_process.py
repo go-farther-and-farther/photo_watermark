@@ -1380,6 +1380,8 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
             gset = set(gated)
             gated = gated + [i for i in kept_sorted if i not in gset][:4 - len(gated)]
             gated.sort()
+        # 无需回补也要初始化；回补后更新集合，日志只报告最终真正剔除的帧。
+        gset = set(gated)
         for i in dropped:
             if i not in gset:
                 src = '噪声底' if limits[i] > rms_median * 1.2 else '中位×1.2'
