@@ -337,6 +337,15 @@ def _read_with_exifread(path):
 
 # ---------- 对外接口 ----------
 
+def parse_exif_subsecond(value) -> float:
+    """EXIF 亚秒值是小数字符串：12 表示 0.12 秒，保留全部有效位。"""
+    digits = str(value).strip()
+    try:
+        return float('0.' + digits) if digits.isdigit() else 0.0
+    except ValueError:
+        return 0.0
+
+
 def read_exif_file(path, exiftool=None):
     """读取单个文件的 EXIF。exiftool 为 None 时自动查找；找不到则用 exifread。"""
     exe = exiftool if exiftool is not None else find_exiftool()

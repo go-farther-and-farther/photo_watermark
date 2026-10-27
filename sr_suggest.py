@@ -24,6 +24,7 @@ import cv2
 import numpy as np
 
 from align import estimate_shift, read_raw_as_gray
+from exif_reader import parse_exif_subsecond
 
 RAW_EXTS = ('.nef', '.nrw', '.arw', '.cr2', '.cr3', '.orf', '.raf', '.dng', '.rw2')
 JPG_EXTS = ('.jpg', '.jpeg')
@@ -77,7 +78,7 @@ def _exif_datetime(path, exifread_mod):
 
 
 def _exif_subsecond(path, exifread_mod):
-    """读取毫秒字段（部分机身有 SubSecTime），返回 [0,1) 小数部分"""
+    """读取亚秒字段（部分机身有 SubSecTime），按实际位数解析小数部分"""
     try:
         with open(str(path), 'rb') as f:
             tags = exifread_mod.process_file(f, details=False, stop_tag='EXIF SubSecTime')
@@ -85,7 +86,7 @@ def _exif_subsecond(path, exifread_mod):
             if key in tags:
                 v = str(tags[key]).strip()
                 if v.isdigit():
-                    return int(v[-3:]) / 1000.0
+                    return parse_exif_subsecond(v)
     except Exception:
         pass
     return 0.0

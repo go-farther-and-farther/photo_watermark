@@ -40,6 +40,7 @@ except ImportError:
 from compressor import (
     resize_image, flatten_to_rgb, encode_jpeg_bytes, encode_to_target_size,
     write_atomic, sanitize_subfolder, save_metadata_sidecar,
+    normalize_output_exif, compression_output_path,
 )
 
 # 照片调色模板（线性光 8 参数，见 color_grade.py）
@@ -1820,12 +1821,13 @@ def process_single_image(
         for i, single_style in enumerate(styles):
             # 为每个样式生成独立的文件名
             if single_style == 'none':
-                # 无水印(仅压缩)：输出到源图旁的压缩子文件夹，保持原文件名
+                # 无水印(仅压缩)：输出到源图旁的子文件夹，重名时带来源扩展名
                 # （派生文件，重跑直接覆盖，不走 unique_output_path）
                 subfolder = sanitize_subfolder(COMPRESS_SUBFOLDER)
                 none_out_dir = Path(input_path).parent / subfolder
                 none_out_dir.mkdir(parents=True, exist_ok=True)
-                style_output_path = none_out_dir / f"{Path(input_path).stem}.jpg"
+                style_output_path = compression_output_path(
+                    input_path, none_out_dir, SUPPORTED_FORMATS)
                 print(f"  应用样式 [{i+1}/{len(styles)}]: 无水印(仅压缩)")
             elif len(styles) > 1 or force_name:
                 # 多样式/智能样式切换时，文件名包含实际样式名
@@ -1852,7 +1854,7 @@ def process_single_image(
             # 保存图片
             if single_style == 'none':
                 # 无水印：编码到内存（先知道大小再决定落盘），保留 EXIF/ICC
-                exif_bytes = raw_info.get('exif', b'')
+                exif_bytes = normalize_output_exif(raw_info.get('exif', b''), result.size)
                 icc_profile = raw_info.get('icc_profile')
                 if COMPRESS_TARGET_MB > 0:
                     data, used_q, met = encode_to_target_size(
@@ -1874,7 +1876,7 @@ def process_single_image(
                           f"（{len(data)/1024:.0f}KB >= {src_size/1024:.0f}KB），不输出")
                     continue
                 # PNG 工作流元数据（ComfyUI 等）随输出存 sidecar
-                save_metadata_sidecar(raw_info, none_out_dir, Path(input_path).stem)
+                save_metadata_sidecar(raw_info, none_out_dir, style_output_path.stem)
                 write_atomic(data, style_output_path)
                 print(f"    -> 保存到: {subfolder}/{style_output_path.name}"
                       f"（{src_size/1048576:.1f}MB -> {len(data)/1048576:.1f}MB）")
@@ -2219,7 +2221,7 @@ def render_preview(
             # 2. 读取图片（统一规范为 RGB，非常规模式同样会导致部分样式渲染失败）
             image = Image.open(photo_path)
             if image.mode != 'RGB':
-                image = image.convert('RGB')
+                image = flatten_to_rgb(image)
 
             # 3. EXIF + 自动旋转
             exif_data = read_exif(photo_path)
@@ -4061,7 +4063,7 @@ def render_cli_preview(
     # 否则 LA/I;16 等模式会让部分样式抛 wrong-mode）
     image = Image.open(input_path)
     if image.mode != 'RGB':
-        image = image.convert('RGB')
+        image = flatten_to_rgb(image)
 
     # EXIF + 自动旋转
     exif_data = read_exif(str(input_path))

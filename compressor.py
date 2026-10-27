@@ -55,6 +55,45 @@ def flatten_to_rgb(img: Image.Image) -> Image.Image:
     return img.convert('RGB')
 
 
+def normalize_output_exif(data: bytes, size: Tuple[int, int]) -> bytes:
+    """像素已旋转、缩放后同步 EXIF，保留拍摄参数及其他标签。"""
+    if not data:
+        return b''
+    exif = Image.Exif()
+    exif.load(data)
+    exif[274] = 1                  # 方向已应用到像素，查看器无需再次变换
+    exif[256], exif[257] = size    # 主图宽高
+    if 34665 in exif:
+        photo_ifd = exif.get_ifd(34665)
+        photo_ifd[40962], photo_ifd[40963] = size
+    return exif.tobytes()
+
+
+def compression_output_path(source, out_dir, supported_formats) -> Path:
+    """普通文件保持原名；重名时带来源扩展名，且命名不受处理顺序影响。"""
+    source = Path(source)
+    # 用目录中全部来源分配名称，避免只选中其中一张或反序重跑时串图。
+    sources = {
+        p.name.casefold(): p for p in source.parent.iterdir()
+        if p.suffix.lower() in supported_formats and p.is_file()
+    }
+    key = source.name.casefold()
+    sources.setdefault(key, source)
+    stems = {k: p.stem for k, p in sources.items()}
+    while True:
+        groups = {}
+        for k, stem in stems.items():
+            groups.setdefault(stem.casefold(), []).append(k)
+        conflicts = [k for group in groups.values() if len(group) > 1 for k in group]
+        if not conflicts:
+            break
+        # 已加扩展名的名称保持不变；若与自然文件名冲突，再扩展后者。
+        # 来源的完整文件名各不相同，因此最多扩展全部来源即可消除冲突。
+        for k in conflicts:
+            stems[k] = sources[k].name
+    return Path(out_dir) / f'{stems[key]}.jpg'
+
+
 def encode_jpeg_bytes(img: Image.Image, quality: int,
                       exif: bytes = b'', icc=None) -> bytes:
     """编码 JPEG 到内存：先知道大小再决定落盘，避免越压越大还覆盖"""
