@@ -45,6 +45,7 @@ from compressor import (
 
 # 照片调色模板（线性光 8 参数，见 color_grade.py）
 import color_grade
+import ui_common
 
 
 # 控制台输出容错：避免中文环境下重定向输出时因编码崩溃（如 © 等字符）
@@ -57,7 +58,7 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 
 # ========== 版本与项目信息 ==========
-VERSION = 'v2.2.0'
+VERSION = 'v2.2.1'
 PROJECT_URL = 'https://github.com/go-farther-and-farther/photo_watermark'
 
 
@@ -2326,21 +2327,12 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     from tkinter import ttk, filedialog, font as tkfont
 
     win = tk.Toplevel(parent) if parent else tk.Tk()
+    win.withdraw()
     win.title("Photo Watermark - 设置")
-    win.resizable(False, False)
+    win.resizable(True, True)
+    ui_common.apply_theme(win)
     if parent:
         win.transient(parent)
-        win.grab_set()
-
-    # 中文字体
-    try:
-        families = set(tkfont.families(win))
-        for name in ("Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "微软雅黑"):
-            if name in families:
-                tkfont.nametofont("TkDefaultFont").configure(family=name, size=9)
-                break
-    except Exception:
-        pass
 
     saved = {'flag': False}
 
@@ -2715,8 +2707,38 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     reset_lb.bind('<Button-1>', lambda e: on_restore_defaults())
     tk.Frame(win, height=2, bg='#2e5a8f').pack(fill='x')
 
-    outer = ttk.Frame(win, padding=10)
-    outer.pack(fill='both', expand=True)
+    # 内容可横向、纵向滚动，小屏幕也能访问全部设置；保存按钮固定在底部。
+    viewport = ttk.Frame(win)
+    viewport.pack(fill='both', expand=True)
+    viewport.rowconfigure(0, weight=1)
+    viewport.columnconfigure(0, weight=1)
+    settings_canvas = tk.Canvas(viewport, highlightthickness=0, background='#f5f7fa')
+    settings_canvas.grid(row=0, column=0, sticky='nsew')
+    settings_vscroll = ttk.Scrollbar(viewport, orient='vertical', command=settings_canvas.yview)
+    settings_vscroll.grid(row=0, column=1, sticky='ns')
+    settings_hscroll = ttk.Scrollbar(viewport, orient='horizontal', command=settings_canvas.xview)
+    settings_hscroll.grid(row=1, column=0, sticky='ew')
+    settings_canvas.configure(yscrollcommand=settings_vscroll.set, xscrollcommand=settings_hscroll.set)
+    outer = ttk.Frame(settings_canvas, padding=10)
+    settings_item = settings_canvas.create_window((0, 0), window=outer, anchor='nw')
+    outer.bind('<Configure>', lambda event: settings_canvas.configure(
+        scrollregion=settings_canvas.bbox('all')))
+    settings_canvas.bind('<Configure>', lambda event: settings_canvas.itemconfigure(
+        settings_item, width=max(event.width, outer.winfo_reqwidth())))
+    outer.columnconfigure(0, weight=1)
+
+    def scroll_settings(event):
+        if event.widget.winfo_class() in ('TCombobox', 'TSpinbox', 'Spinbox', 'Scale', 'TScale'):
+            return
+        direction = -1 if event.delta > 0 else 1
+        if event.state & 1:
+            settings_canvas.xview_scroll(direction * 3, 'units')
+        else:
+            settings_canvas.yview_scroll(direction * 3, 'units')
+        return 'break'
+
+    win.bind('<MouseWheel>', scroll_settings)
+    win.bind('<Shift-MouseWheel>', scroll_settings)
 
     # ===== 左侧：选项卡（总设置 / 样式设置） =====
     nb = ttk.Notebook(outer)
@@ -3068,19 +3090,19 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
               foreground='#666666').pack(anchor='w', pady=(6, 0))
 
     # ===== 底部按钮 =====
-    btns = ttk.Frame(outer)
-    btns.grid(row=1, column=0, columnspan=2, pady=(14, 0))
+    btns = ttk.Frame(win, padding=(10, 8))
+    btns.pack(side='bottom', fill='x', before=viewport)
     ttk.Button(btns, text="取消", command=win.destroy, width=14).pack(side='right', padx=6)
     ttk.Button(btns, text="保存", command=on_save, width=14,
                style='Primary.TButton').pack(side='right', padx=6)
 
-    # 窗口居中（贴合内容大小，避免右侧留白）
+    # 居中于父窗口所在屏幕，超出工作区的内容通过滚动条访问。
     win.update_idletasks()
-    w = max(win.winfo_reqwidth(), 900)
-    h = max(win.winfo_reqheight(), 620)
-    x = (win.winfo_screenwidth() - w) // 2
-    y = (win.winfo_screenheight() - h) // 3
-    win.geometry(f"{w}x{h}+{x}+{y}")
+    ui_common.place_window(win, parent, (max(outer.winfo_reqwidth() + 24, 900),
+                              max(outer.winfo_reqheight() + 120, 620)), (780, 520))
+    if parent:
+        win.grab_set()
+    win.bind('<Escape>', lambda event: win.destroy())
     win.protocol('WM_DELETE_WINDOW', win.destroy)
 
     # ===== 实时预览绑定 =====
@@ -3137,6 +3159,7 @@ def choose_style_gui(default_style: str = '') -> str:
     from tkinter import ttk, font as tkfont
 
     root = tk.Tk()
+    root.withdraw()
     root.title("Photo Watermark - 选择水印样式")
     root.resizable(False, False)
 
@@ -3184,7 +3207,8 @@ def choose_style_gui(default_style: str = '') -> str:
         cell = ttk.Frame(sf)
         cell.grid(row=row, column=col, sticky='w', padx=(0, 30), pady=3)
         ttk.Checkbutton(cell, text=label, variable=style_vars[key]).pack(anchor='w')
-        ttk.Label(cell, text=desc, foreground='#666666', font=small_font).pack(anchor='w', padx=(20, 0))
+        ttk.Label(cell, text=desc, foreground='#666666', font=small_font, wraplength=240).pack(
+            anchor='w', padx=(20, 0))
 
     # 品牌Logo行（本次处理强制指定）
     brand_row = ttk.Frame(frame)
@@ -3210,13 +3234,11 @@ def choose_style_gui(default_style: str = '') -> str:
     gh_lb.bind('<Button-1>', lambda e: webbrowser.open(PROJECT_URL))
     tk.Label(footer, text=VERSION, fg='#999999', font=small_font).pack(side='right')
 
-    # 居中显示（保证足够大）
+    # 独立样式选择也复用工作区适配。
     root.update_idletasks()
-    w = max(root.winfo_reqwidth(), 620)
-    h = max(root.winfo_reqheight(), 380)
-    x = (root.winfo_screenwidth() - w) // 2
-    y = (root.winfo_screenheight() - h) // 3
-    root.geometry(f"{w}x{h}+{x}+{y}")
+    ui_common.place_window(root, size=(max(root.winfo_reqwidth(), 620),
+                             max(root.winfo_reqheight(), 380)), min_size=(560, 360))
+    root.bind('<Escape>', lambda event: root.destroy())
 
     root.mainloop()
     return result['style'], result['brand']
@@ -3247,6 +3269,9 @@ def select_paths_gui() -> tuple:
         root = tk.Tk()
         drop_supported = False
     root.title("Photo Watermark - 选择照片")
+    root.withdraw()
+    work_area = ui_common.get_work_area(root)
+    compact_ui = work_area[2] - work_area[0] < 1280
     # 允许自由缩放窗口；预览区通过 <Configure> 自适应（见 _fit_preview_to_window）
     root.resizable(True, True)
 
@@ -3823,8 +3848,13 @@ def select_paths_gui() -> tuple:
         col = i % 2
         cell = ttk.Frame(sf)
         cell.grid(row=row, column=col, sticky='w', padx=(0, 32), pady=5)
-        ttk.Checkbutton(cell, text=label, variable=style_vars[key]).pack(anchor='w')
-        ttk.Label(cell, text=desc, style='Desc.TLabel').pack(anchor='w', padx=(22, 0), pady=(1, 0))
+        checkbox = ttk.Checkbutton(cell, text=label, variable=style_vars[key])
+        checkbox.pack(anchor='w')
+        if compact_ui:
+            ToolTip(checkbox, desc)
+        else:
+            ttk.Label(cell, text=desc, style='Desc.TLabel', wraplength=260).pack(
+                anchor='w', padx=(22, 0), pady=(1, 0))
         # 勾选变化 → 即时刷新预览
         style_vars[key].trace_add('write', lambda *a: on_style_changed())
 
@@ -3870,7 +3900,7 @@ def select_paths_gui() -> tuple:
     grade_var_local.trace_add('write', _on_grade_template)
     grade_sc.bind('<ButtonRelease-1>', _persist_grade_strength)
     ttk.Label(gf, text="只作用于照片本色，边框与水印不受影响；自定义模板在「设置 → 调色」里编辑",
-              style='Desc.TLabel').pack(anchor='w', pady=(6, 0))
+              style='Desc.TLabel', wraplength=480).pack(anchor='w', pady=(6, 0))
 
     # 照片选择区
     pf = ttk.LabelFrame(left_col, text=" 选择要处理的照片 ", padding=10)
@@ -4034,12 +4064,9 @@ def select_paths_gui() -> tuple:
     scr_h = root.winfo_screenheight()
     w = min(max(root.winfo_reqwidth(), 1180), scr_w - 40)
     h = min(max(root.winfo_reqheight(), 700), int(scr_h * 0.88))
-    x = max(0, (scr_w - w) // 2)
-    y = max(0, (scr_h - h) // 3)
     # minsize 也不能超过屏幕可用大小，否则小屏/高缩放屏上窗口会被强制放大、
     # 位置仍按较小尺寸居中 → 底部控件出屏且无法缩回
-    root.minsize(min(1000, max(640, scr_w - 40)), min(600, max(480, int(scr_h * 0.88))))
-    root.geometry(f"{w}x{h}+{x}+{y}")
+    ui_common.place_window(root, size=(w, h), min_size=(1000, 600))
 
     root.mainloop()
     return result['paths'] or [], result['style'], result['brand']

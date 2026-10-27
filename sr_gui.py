@@ -34,6 +34,7 @@ from pathlib import Path
 
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
+from ui_common import apply_theme, place_window
 
 sys.path.insert(0, str(Path(__file__).parent))
 import sr_suggest
@@ -88,16 +89,19 @@ class ToolTip:
 class App:
     def __init__(self, root):
         self.root = root
+        root.withdraw()
         root.title('手持多帧超分辨率合成（连拍分组版）')
-        root.geometry('1240x780')
+        apply_theme(root)
         self.q = queue.Queue()
         self.verdicts = []          # sr_suggest.Verdict 列表（与表格行号一一对应）
         self.checked = set()        # 勾选的组号（1 起）
         self._cancel = False
         self._scanning = False      # 取消按钮只对扫描有意义
         self._work = None           # 当前工作线程句柄（关窗确认用）
+        self._busy = False
         self._dst_auto = True       # 输出目录是自动填的才跟随源文件夹变化
         self._build()
+        place_window(root, root.master, (1160, 820), (900, 680))
         self.root.protocol('WM_DELETE_WINDOW', self._on_close)
         self.root.after(100, self._poll)
 
@@ -106,7 +110,7 @@ class App:
         if self._work is not None and self._work.is_alive():
             if not messagebox.askyesno(
                     '确认关闭', '正在扫描/合成，关闭会中断任务，\n'
-                    '可能留下不完整的输出文件。仍要关闭？'):
+                    '可能留下不完整的输出文件。仍要关闭？', parent=self.root):
                 return
         self.root.destroy()
 
@@ -131,7 +135,10 @@ class App:
         ttk.Entry(f2, textvariable=self.var_dst).pack(side='left', fill='x', expand=True, padx=6)
         ttk.Button(f2, text='浏览…', command=self._pick_dst).pack(side='left')
 
-        f3 = ttk.Frame(self.root); f3.pack(fill='x', **pad)
+        f3 = ttk.LabelFrame(self.root, text=' 连拍与合成参数 ', padding=(10, 6))
+        f3.pack(fill='x', **pad)
+        for column in range(3):
+            f3.columnconfigure(column, weight=1, uniform='parameters')
         self.var_gap = tk.DoubleVar(value=2.0)
         self.var_min = tk.IntVar(value=4)
         self.var_topk = tk.IntVar(value=12)
@@ -139,17 +146,19 @@ class App:
         self.var_sharpen = tk.DoubleVar(value=0.3)
         self.var_deghost = tk.BooleanVar(value=True)
         self.var_threads = tk.IntVar(value=max(_threads_cfg, 0))
-        for lab, var, w, tip in [
+        for index, (lab, var, w, tip) in enumerate([
             ('组内最大间隔(秒)', self.var_gap, 6, '连拍组内相邻两帧的最大时间间隔；大于此间隔算新的一组'),
             ('每组最少帧数', self.var_min, 5, '少于此帧数的组不进表格（计入散照）'),
             ('每组最多用帧', self.var_topk, 5, '合成时每组最多用的帧数（自动选最锐的）'),
             ('放大倍率', self.var_scale, 5, '输出 = 输入分辨率 × 倍率'),
             ('锐化强度', self.var_sharpen, 5, '0-1，0 为不锐化'),
             ('核心数', self.var_threads, 5, '0=全部核心；填 8 只用 P 核，功耗温度大幅下降'),
-        ]:
-            ttk.Label(f3, text=lab).pack(side='left', padx=(10, 2))
-            e = ttk.Entry(f3, textvariable=var, width=w)
-            e.pack(side='left')
+        ]):
+            cell = ttk.Frame(f3)
+            cell.grid(row=index // 3, column=index % 3, sticky='ew', padx=8, pady=4)
+            ttk.Label(cell, text=lab).pack(side='left')
+            e = ttk.Entry(cell, textvariable=var, width=w + 2, justify='center')
+            e.pack(side='right', padx=(8, 0))
             ToolTip(e, tip)
 
         # 复选框单独一行：单行 pack 不换行，塞进参数行会被窗宽裁掉（实测）
@@ -178,7 +187,7 @@ class App:
                     'DNG 底片模式下母版是线性 DNG（可调色温），否则是 16bit 压缩 TIF；\n'
                     '填 2.0 = 不缩的全尺寸母版（体积大，JPG 组为全尺寸 TIF）。\n'
                     '2x JPG 始终按全尺寸输出，分享/查看用母版看 DNG/TIF')
-        tk.Label(f3b, text='x', foreground='#555').pack(side='left')
+        ttk.Label(f3b, text='x', foreground='#555').pack(side='left')
         # （2026-10-26 撤掉「另存全尺寸TIF」勾选框：默认开着一个几百 MB~1GB 的
         # 无压缩产物违背"默认适合大多数人"；母版倍率=2.0 就是显式要全尺寸母版，
         # 勾选框逻辑已名存实亡——<2 时母版按倍率缩、=2 时母版即全尺寸）
@@ -220,16 +229,22 @@ class App:
             self._btn_k14.configure(text='K14后端✓')
 
         f4 = ttk.Frame(self.root); f4.pack(fill='x', **pad)
-        ttk.Button(f4, text='① 扫描并判定', command=self._detect).pack(side='left', padx=4)
-        ttk.Button(f4, text='② 合成选中组', command=self._run).pack(side='left', padx=4)
-        btn_cancel = ttk.Button(f4, text='取消', command=self._cancel_scan)
+        ttk.Button(f4, text='① 扫描并判定', command=self._detect,
+                   style='PW.Primary.TButton').pack(side='left', padx=4)
+        self.btn_compose = ttk.Button(f4, text='② 合成选中组', command=self._run,
+                                      style='PW.Primary.TButton', state='disabled')
+        self.btn_compose.pack(side='left', padx=4)
+        btn_cancel = ttk.Button(f4, text='取消扫描', command=self._cancel_scan,
+                                state='disabled', style='PW.Secondary.TButton')
         btn_cancel.pack(side='left', padx=4)
         btn_cancel.skip_set = True  # 扫描中其他按钮禁用时它必须可用
         self.btn_cancel = btn_cancel
         self.var_status = tk.StringVar(value='就绪')
-        ttk.Label(f4, textvariable=self.var_status, foreground='#0a7').pack(side='left', padx=16)
+        status_bar = ttk.Frame(self.root)
+        status_bar.pack(fill='x', padx=12, pady=(0, 4))
+        ttk.Label(status_bar, textvariable=self.var_status, foreground='#2b579a').pack(side='left')
         # 合成进度条：逐组推进（此前合成几分钟内状态栏只有一句"合成中…"）
-        self.pbar = ttk.Progressbar(f4, length=200, mode='determinate')
+        self.pbar = ttk.Progressbar(status_bar, length=200, mode='determinate')
         self.pbar.pack(side='right', padx=8)
 
         self.var_summary = tk.StringVar(value='先「① 扫描并判定」，可超分的组默认勾选')
@@ -238,7 +253,12 @@ class App:
 
         # 判定结果表（点击行切换勾选）
         cols = ('check', 'gi', 'time', 'frames', 'status', 'reason')
-        self.tree = ttk.Treeview(self.root, columns=cols, show='headings', height=14)
+        table = ttk.Frame(self.root)
+        table.pack(fill='both', expand=True, padx=12, pady=(4, 6))
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+        self.tree = ttk.Treeview(table, columns=cols, show='headings', height=8,
+                                 selectmode='browse', style='PW.Treeview')
         for cid, text, w, anchor in [
             ('check', '勾', 36, 'center'), ('gi', '组', 44, 'center'),
             ('time', '拍摄时间', 80, 'center'), ('frames', '帧数', 50, 'center'),
@@ -250,14 +270,26 @@ class App:
         self.tree.tag_configure('denoise', foreground='#369')
         self.tree.tag_configure('no', foreground='#c33')
         self.tree.tag_configure('done', foreground='#888')
-        self.tree.pack(fill='both', expand=False, padx=10, pady=(4, 2))
+        self.tree.grid(row=0, column=0, sticky='nsew')
+        yscroll = ttk.Scrollbar(table, orient='vertical', command=self.tree.yview)
+        yscroll.grid(row=0, column=1, sticky='ns')
+        xscroll = ttk.Scrollbar(table, orient='horizontal', command=self.tree.xview)
+        xscroll.grid(row=1, column=0, sticky='ew')
+        self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
         self.tree.bind('<ButtonRelease-1>', self._on_tree_click)
+        self.tree.bind('<space>', self._on_tree_click)
 
-        self.txt = tk.Text(self.root, height=8)
-        self.txt.pack(fill='both', expand=True, padx=10, pady=(2, 10))
+        log_frame = ttk.LabelFrame(self.root, text=' 运行日志 ', padding=4)
+        log_frame.pack(fill='x', padx=12, pady=(0, 10), before=table)
+        self.txt = tk.Text(log_frame, height=5, wrap='word', relief='flat',
+                           background='#f5f7fa', foreground='#33465e', padx=8, pady=6)
+        self.txt.pack(side='left', fill='both', expand=True)
+        log_scroll = ttk.Scrollbar(log_frame, orient='vertical', command=self.txt.yview)
+        log_scroll.pack(side='right', fill='y')
+        self.txt.configure(yscrollcommand=log_scroll.set)
 
     def _pick_src(self):
-        p = filedialog.askdirectory(title='选择照片文件夹（RAW/JPG 连拍混放即可）')
+        p = filedialog.askdirectory(title='选择照片文件夹（RAW/JPG 连拍混放即可）', parent=self.root)
         if p:
             self.var_src.set(p)
             # 默认输出：源文件夹的同级 SR输出\<源文件夹名>\（目录=一次拍摄，
@@ -267,7 +299,7 @@ class App:
                 self._dst_auto = True
 
     def _pick_dst(self):
-        p = filedialog.askdirectory(title='选择输出文件夹')
+        p = filedialog.askdirectory(title='选择输出文件夹', parent=self.root)
         if p:
             self.var_dst.set(p)
             self._dst_auto = False    # 手选后不再跟随源文件夹重填
@@ -285,7 +317,6 @@ class App:
                     self.var_status.set('完成')
                     self._scanning = False
                     self.pbar.config(value=0)
-                    self.btn_cancel.state(['!disabled'])
                     self._set_buttons(True)
                 elif isinstance(msg, tuple) and msg[0] == '__VERDICTS__':
                     self._populate(msg[1], msg[2], msg[3])
@@ -309,22 +340,37 @@ class App:
         self.root.after(150, self._poll)
 
     def _set_buttons(self, on):
-        for b in self.root.winfo_children():
-            if isinstance(b, ttk.Frame):
-                for c in b.winfo_children():
-                    if isinstance(c, ttk.Button) and not getattr(c, 'skip_set', False):
-                        c['state'] = 'normal' if on else 'disabled'
+        self._busy = not on
+        pending = list(self.root.winfo_children())
+        while pending:
+            widget = pending.pop()
+            pending.extend(widget.winfo_children())
+            if isinstance(widget, (ttk.Button, ttk.Entry, ttk.Checkbutton)):
+                if not getattr(widget, 'skip_set', False):
+                    widget.state(['!disabled'] if on else ['disabled'])
+        self._sync_actions()
+
+    def _sync_actions(self):
+        """按钮状态反映当前步骤，避免空选、重复提交或无效取消。"""
+        self.btn_compose.state(['!disabled'] if self.checked and not self._busy else ['disabled'])
+        self.btn_cancel.state(['!disabled'] if self._scanning and not self._cancel else ['disabled'])
 
     def _cancel_scan(self):
         if not self._scanning:
             return                   # 合成阶段没有取消钩子，别让状态栏误导
         self._cancel = True
+        self._sync_actions()
         self.var_status.set('正在取消…（保留已判定结果）')
 
-    def _on_tree_click(self, _event):
-        if not self.tree.selection():
+    def _on_tree_click(self, event):
+        if self._busy:
             return
-        iid = self.tree.selection()[0]
+        if getattr(event, 'keysym', '') == 'space':
+            iid = self.tree.focus()
+        else:
+            iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
         gi = int(iid)
         values = list(self.tree.item(iid, 'values'))
         if gi in self.checked:
@@ -334,6 +380,8 @@ class App:
             self.checked.add(gi)
             values[0] = '☑'
         self.tree.item(iid, values=values)
+        self._sync_actions()
+        return 'break'
 
     def _populate(self, verdicts, singles, cancelled):
         self.verdicts = verdicts
@@ -355,21 +403,22 @@ class App:
         self.var_summary.set(
             f"可超分 {counts['ok']} 组 · 仅降噪 {counts['denoise_only']} · "
             f"不可 {counts['no']} · 已完成 {counts['done']}；另有 {singles} 张散照/小组 {tail}")
+        self._sync_actions()
 
     def _detect(self):
         src = self.var_src.get().strip()
         if not Path(src).is_dir():
-            messagebox.showerror('错误', '照片文件夹不存在')
+            messagebox.showerror('错误', '照片文件夹不存在', parent=self.root)
             return
         # Tkinter 变量只能在主线程访问：参数先取好再交给工作线程
         dst = self.var_dst.get().strip()
         try:
             gap, min_frames = self.var_gap.get(), self.var_min.get()
         except tk.TclError:
-            messagebox.showerror('参数错误', '组内最大间隔 / 每组最少帧数必须是数字')
+            messagebox.showerror('参数错误', '组内最大间隔 / 每组最少帧数必须是数字', parent=self.root)
             return
         if gap <= 0:
-            messagebox.showerror('参数错误', '组内最大间隔必须大于 0 秒')
+            messagebox.showerror('参数错误', '组内最大间隔必须大于 0 秒', parent=self.root)
             return
         self.txt.delete('1.0', 'end')
         self.tree.delete(*self.tree.get_children())
@@ -419,22 +468,22 @@ class App:
     def _pick_k14(self):
         f = filedialog.askopenfilename(
             title='选择 Jiangtherapee 的 jsr_fast_k14_backend.exe',
-            filetypes=[('jsr_fast_k14_backend', 'jsr_fast_k14_backend.exe'), ('所有文件', '*.*')])
+            filetypes=[('jsr_fast_k14_backend', 'jsr_fast_k14_backend.exe'), ('所有文件', '*.*')], parent=self.root)
         if f:
             self.var_k14.set(f)
             self._btn_k14.configure(text='K14后端✓')
 
     def _run(self):
         if not self.verdicts:
-            messagebox.showinfo('提示', '请先「① 扫描并判定」')
+            messagebox.showinfo('提示', '请先「① 扫描并判定」', parent=self.root)
             return
         sel = sorted(self.checked)
         if not sel:
-            messagebox.showinfo('提示', '没有勾选任何组（点击表格行切换勾选）')
+            messagebox.showinfo('提示', '没有勾选任何组（点击表格行切换勾选）', parent=self.root)
             return
         dst = self.var_dst.get().strip()
         if not dst:
-            messagebox.showerror('错误', '请设置输出文件夹')
+            messagebox.showerror('错误', '请设置输出文件夹', parent=self.root)
             return
         # Tkinter 变量只能在主线程访问：参数先取好再交给工作线程
         try:
@@ -443,19 +492,19 @@ class App:
             sharpen = self.var_sharpen.get()
             threads = self.var_threads.get()
         except tk.TclError:
-            messagebox.showerror('参数错误', '倍率 / 帧数上限 / 锐化 / 线程数必须是数字')
+            messagebox.showerror('参数错误', '倍率 / 帧数上限 / 锐化 / 线程数必须是数字', parent=self.root)
             return
         if scale < 1:
-            messagebox.showerror('参数错误', '放大倍率至少为 1（1 = 不放大只降噪）')
+            messagebox.showerror('参数错误', '放大倍率至少为 1（1 = 不放大只降噪）', parent=self.root)
             return
         use_dng = self.var_dng.get()
         try:
             master_v = float(self.var_master.get())
         except (ValueError, tk.TclError):
-            messagebox.showerror('参数错误', '母版倍率必须是 1.0 ~ 2.0 之间的数字')
+            messagebox.showerror('参数错误', '母版倍率必须是 1.0 ~ 2.0 之间的数字', parent=self.root)
             return
         if not 1.0 <= master_v <= 2.0:
-            messagebox.showerror('参数错误', '母版倍率请在 1.0 ~ 2.0 之间（2.0 = 不缩的全尺寸母版）')
+            messagebox.showerror('参数错误', '母版倍率请在 1.0 ~ 2.0 之间（2.0 = 不缩的全尺寸母版）', parent=self.root)
             return
         # 2.0 == 输出倍率：process 视为不缩母版；命名标签与 process 的
         # f'{ms:g}x' 口径一致（1.5→'1.5x'、1.2→'1.2x'、2.0 走全尺寸分支）
@@ -468,17 +517,17 @@ class App:
         use_k14 = self.var_engine14.get()
         k14 = self.var_k14.get().strip() or None
         if use_k14 and not k14:
-            messagebox.showerror('错误', 'K14外挂引擎未设置后端：点「K14后端…」选择 Bridge resources 目录下的 jsr_fast_k14_backend.exe')
+            messagebox.showerror('错误', 'K14外挂引擎未设置后端：点「K14后端…」选择 Bridge resources 目录下的 jsr_fast_k14_backend.exe', parent=self.root)
             return
         if use_k14 and scale != 2:
-            messagebox.showinfo('提示', 'K14 外挂引擎仅支持 2x，本次按 2x 执行')
+            messagebox.showinfo('提示', 'K14 外挂引擎仅支持 2x，本次按 2x 执行', parent=self.root)
             scale = 2
             self.var_scale.set(2)     # 回写界面，避免显示与实际倍率不一致
         # 先建输出目录：非法字符/无权限在此给出明确弹窗，而不是裸抛进控制台
         try:
             Path(dst).mkdir(parents=True, exist_ok=True)
         except OSError as e:
-            messagebox.showerror('错误', f'输出文件夹无法创建:\n{e}')
+            messagebox.showerror('错误', f'输出文件夹无法创建:\n{e}', parent=self.root)
             return
         try:
             _c2 = configparser.ConfigParser()

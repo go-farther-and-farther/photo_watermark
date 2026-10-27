@@ -1,0 +1,243 @@
+# -*- coding: utf-8 -*-
+"""真实 Tk 窗口的布局、操作状态与弹窗归属回归，不读取用户照片。"""
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+@pytest.fixture(scope='module')
+def display():
+    import tkinter as tk
+
+    try:
+        win = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f'当前环境没有可用的图形显示：{exc}')
+    win.withdraw()
+    yield win
+    if win.winfo_exists():
+        win.destroy()
+
+
+@pytest.fixture
+def root(display):
+    import tkinter as tk
+
+    before = set(display.tk.call('after', 'info'))
+    win = tk.Toplevel(display)
+    win.withdraw()
+    yield win
+    for callback in set(display.tk.call('after', 'info')) - before:
+        display.tk.call('after', 'cancel', callback)
+    if win.winfo_exists():
+        win.destroy()
+
+
+@pytest.mark.parametrize('tool', ['sr', 'blur', 'exif'])
+def test_tool_windows_open_away_from_screen_corner(root, tool):
+    """独立启动也应居中显示，不能依赖窗口管理器的左上角默认值。"""
+    if tool == 'sr':
+        from sr_gui import App
+        App(root)
+    elif tool == 'blur':
+        from blur_gui import App
+        App(root)
+    else:
+        from exif_viewer import open_exif_window
+        window = open_exif_window(parent=root)
+        root = window
+    root.update_idletasks()
+    assert (root.winfo_x(), root.winfo_y()) != (0, 0)
+    assert root.winfo_y() > 20
+
+
+def test_sr_blank_table_click_does_not_toggle_previous_row(root):
+    """点表格空白处不会误取消上次选中的组。"""
+    from sr_gui import App
+    from sr_suggest import Verdict
+
+    app = App(root)
+    app._populate([Verdict([Path('frame.jpg')] * 4, 0, 'ok', '测试')], 0, False)
+    app.tree.selection_set('1')
+    app._on_tree_click(SimpleNamespace(x=20, y=10000))
+    assert app.checked == {1}
+
+
+def test_sr_compose_disabled_until_groups_are_checked(root):
+    """合成按钮随勾选状态变化，尚未扫描时不能误触。"""
+    from sr_gui import App
+    from sr_suggest import Verdict
+    from tkinter import ttk
+
+    app = App(root)
+
+    def buttons(widget):
+        for child in widget.winfo_children():
+            if isinstance(child, ttk.Button):
+                yield child
+            yield from buttons(child)
+
+    compose = next(b for b in buttons(root) if '合成选中' in str(b.cget('text')))
+    assert compose.instate(['disabled'])
+    app._populate([Verdict([Path('frame.jpg')] * 4, 0, 'ok', '测试')], 0, False)
+    assert not compose.instate(['disabled'])
+    app._set_buttons(False)
+    assert compose.instate(['disabled'])
+    app._set_buttons(True)
+    assert not compose.instate(['disabled'])
+    app.tree.focus('1')
+    app._on_tree_click(SimpleNamespace(keysym='space'))
+    assert compose.instate(['disabled'])
+
+
+@pytest.mark.parametrize('tool', ['sr', 'blur'])
+def test_tool_validation_dialog_belongs_to_its_window(root, monkeypatch, tool, tmp_path):
+    """输入错误提示归属于当前工具，避免跑到主窗口后面。"""
+    calls = []
+    if tool == 'sr':
+        import sr_gui as gui
+        app = gui.App(root)
+        app.var_src.set(str(tmp_path / '不存在'))
+        action = app._detect
+        method = 'showerror'
+    else:
+        import blur_gui as gui
+        app = gui.App(root)
+        app.folder.set(str(tmp_path / '不存在'))
+        action = app._scan
+        method = 'showwarning'
+    monkeypatch.setattr(gui.messagebox, method, lambda *a, **kw: calls.append(kw))
+    action()
+    assert calls and calls[0].get('parent') is root
+
+
+@pytest.mark.parametrize('area', [
+    (0, 0, 1920, 1040), (0, 0, 1024, 720),
+    (-1920, 0, 0, 1040), (1920, -200, 3200, 700),
+])
+def test_window_size_stays_inside_work_area(area):
+    """覆盖小屏、任务栏、副屏负坐标和屏幕纵向错位。"""
+    from ui_common import window_geometry
+
+    w, h, x, y = window_geometry((1240, 820), area)
+    assert area[0] + 32 <= x and x + w <= area[2] - 32
+    assert area[1] + 32 <= y and y + h <= area[3] - 32
+
+
+def test_dialog_center_tracks_parent_instead_of_primary_screen():
+    from ui_common import window_geometry
+
+    assert window_geometry((600, 400), (-1920, 0, 0, 1040),
+                           (-1600, 200, -600, 900)) == (600, 400, -1400, 350)
+
+
+def test_sr_child_is_positioned_relative_to_visible_parent(root, monkeypatch):
+    from sr_gui import open_sr_window
+    import ui_common
+
+    area = (0, 0, 1920, 1040)
+    monkeypatch.setattr(ui_common, 'get_work_area', lambda *a: area)
+    root.geometry('900x600+200+100')
+    root.deiconify()
+    root.update_idletasks()
+    x, y = root.winfo_rootx(), root.winfo_rooty()
+    rect = (x, y, x + root.winfo_width(), y + root.winfo_height())
+    child = open_sr_window(root)
+    child.update_idletasks()
+    _, _, expected_x, expected_y = ui_common.window_geometry((1160, 820), area, rect)
+    assert abs(child.winfo_x() - expected_x) <= 2
+    assert abs(child.winfo_y() - expected_y) <= 2
+
+
+def test_main_small_screen_keeps_preview_and_start_accessible(monkeypatch):
+    """窄屏预览不能被左侧长说明挤成细条，主操作仍保持可见。"""
+    import tkinter as tk
+    from tkinter import ttk
+    import photo_watermark as pw
+    import ui_common
+
+    area = (0, 0, 1024, 720)
+    monkeypatch.setattr(ui_common, 'get_work_area', lambda *a: area)
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    monkeypatch.setattr(pw, 'update_ini_value', lambda *a: True)
+    monkeypatch.setattr(tk, '_default_root', None)
+    observed = {}
+
+    def inspect(win, n=0):
+        try:
+            win.update()
+            win.update_idletasks()
+            def walk(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from walk(child)
+            for widget in walk(win):
+                if isinstance(widget, ttk.LabelFrame) and '实时预览' in str(widget.cget('text')):
+                    observed['preview_width'] = widget.winfo_width()
+                if isinstance(widget, ttk.Button) and widget.cget('text') == '开始处理':
+                    observed['start_visible'] = widget.winfo_viewable()
+                    observed['start_bottom'] = widget.winfo_rooty() + widget.winfo_height()
+            observed['window_bottom'] = win.winfo_rooty() + win.winfo_height()
+        finally:
+            win.destroy()
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
+    pw.select_paths_gui()
+    assert observed['preview_width'] >= 240
+    assert observed['start_visible']
+    assert observed['start_bottom'] <= observed['window_bottom']
+
+
+def test_settings_small_screen_keeps_save_visible_without_changing_main_font(
+        root, monkeypatch):
+    """小屏通过滚动访问设置，保存固定在底部，打开设置不改变主界面字号。"""
+    import tkinter.font as font
+    from tkinter import ttk
+    import photo_watermark as pw
+    import ui_common
+
+    monkeypatch.setattr(ui_common, 'get_work_area', lambda *a: (0, 0, 1024, 720))
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    root.geometry('600x400+100+100')
+    root.deiconify()
+    root.update_idletasks()
+    default_font = font.nametofont('TkDefaultFont', root=root)
+    old_size = default_font.cget('size')
+    default_font.configure(size=10)
+    observed = {}
+
+    def inspect():
+        win = next(w for w in root.winfo_children() if w.title() == 'Photo Watermark - 设置')
+        try:
+            win.update_idletasks()
+            def walk(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from walk(child)
+            save = next(w for w in walk(win)
+                        if isinstance(w, ttk.Button) and w.cget('text') == '保存')
+            observed['save_visible'] = save.winfo_viewable()
+            observed['save_bottom'] = save.winfo_rooty() + save.winfo_height()
+            observed['window_bottom'] = win.winfo_rooty() + win.winfo_height()
+            observed['size'] = win.winfo_width(), win.winfo_height()
+            observed['font_size'] = default_font.cget('size')
+            observed['state'] = win.state()
+            observed['parent_visible'] = root.winfo_viewable()
+            observed['save_geometry'] = save.winfo_geometry()
+            observed['footer_geometry'] = save.master.winfo_geometry()
+        finally:
+            win.destroy()
+
+    root.after(100, inspect)
+    try:
+        pw.open_settings_window(parent=root)
+        assert observed['save_visible'], str(observed)
+        assert observed['save_bottom'] <= observed['window_bottom']
+        assert observed['size'][0] <= 960 and observed['size'][1] <= 656
+        assert observed['font_size'] == 10
+    finally:
+        default_font.configure(size=old_size)

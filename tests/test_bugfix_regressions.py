@@ -154,7 +154,7 @@ def _build_startup_project(tmp_path, user_ini_lines):
     proj = tmp_path / "_startup_proj"
     proj.mkdir(exist_ok=True)
     for fname in ("photo_watermark.py", "compressor.py", "color_grade.py",
-                  "config.py", "水印设置.ini"):
+                  "config.py", "ui_common.py", "水印设置.ini"):
         src = PROJECT_ROOT / fname
         if src.exists():
             shutil.copy(src, proj / fname)
