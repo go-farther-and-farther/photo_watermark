@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from exif_reader import find_exiftool, read_exif_file
+from ui_common import apply_theme, place_window
 
 # 文件夹扫描时识别的图片扩展名
 IMAGE_EXTS = {
@@ -107,9 +108,10 @@ def open_exif_window(parent=None, initial_paths=None):
         except Exception:
             win = tk.Tk()
 
+    win.withdraw()
     win.title('EXIF 信息查看（快门数） - Photo Watermark')
     win.configure(bg='#f5f7fa')
-    win.geometry('1150x580')
+    apply_theme(win)
 
     # 中文字体
     try:
@@ -135,6 +137,13 @@ def open_exif_window(parent=None, initial_paths=None):
     exe = find_exiftool()
     engine_text = 'ExifTool 完整解析' if exe else '精简解析(exifread，部分机身快门数可能读不到)'
 
+    header = tk.Frame(win, bg='#1e3a5f')
+    header.pack(fill='x')
+    tk.Label(header, text='📷 EXIF 信息', font=('Microsoft YaHei UI', 15, 'bold'),
+             bg='#1e3a5f', fg='white').pack(side='left', padx=14, pady=10)
+    tk.Label(header, text='拍摄参数与快门次数 · 双击行查看完整信息',
+             bg='#1e3a5f', fg='#a9c6ea').pack(side='left')
+
     # ===== 顶部工具栏 =====
     toolbar = ttk.Frame(win, padding=(10, 8))
     toolbar.pack(fill='x')
@@ -151,7 +160,8 @@ def open_exif_window(parent=None, initial_paths=None):
     cols = [c[0] for c in COLUMNS]
     headers = [c[1] for c in COLUMNS]
     widths = {c[0]: c[2] for c in COLUMNS}
-    tree = ttk.Treeview(table_frame, columns=cols, show='headings', height=16)
+    tree = ttk.Treeview(table_frame, columns=cols, show='headings', height=16,
+                        style='PW.Treeview')
     for col, hdr in zip(cols, headers):
         tree.heading(col, text=hdr)
         tree.column(col, width=widths[col], anchor='w' if col == 'file' else 'center',
@@ -169,7 +179,7 @@ def open_exif_window(parent=None, initial_paths=None):
 
     # ===== 状态栏 =====
     status = ttk.Frame(win, padding=(10, 6))
-    status.pack(fill='x')
+    status.pack(side='bottom', fill='x', before=table_frame)
     status_var = tk.StringVar(value='可拖入照片/文件夹，或点按钮选择')
     tk.Label(status, textvariable=status_var, font=small_font,
              bg='#f5f7fa', fg='#555555').pack(side='left')
@@ -180,7 +190,7 @@ def open_exif_window(parent=None, initial_paths=None):
     # 拖放热区提示（表格上方的细条）
     drop_hint = tk.Label(win, text='⇩ 把 NEF / JPEG / 文件夹直接拖到这里 ⇩', font=small_font,
                          bg='#eaf1f8', fg='#4a6d9c', pady=4)
-    drop_hint.pack(fill='x', padx=10)
+    drop_hint.pack(side='bottom', fill='x', padx=10, before=table_frame)
 
     state = {
         'rows': {},      # iid -> result dict
@@ -278,9 +288,10 @@ def open_exif_window(parent=None, initial_paths=None):
             return
         r = state['rows'][iid]
         dlg = tk.Toplevel(win)
+        dlg.withdraw()
+        dlg.transient(win)
         dlg.title(Path(r.get('path', '')).name)
         dlg.configure(bg='#f5f7fa')
-        dlg.geometry('560x420')
         txt = tk.Text(dlg, wrap='word', font=('Microsoft YaHei UI', 10),
                       padx=12, pady=10)
         txt.pack(fill='both', expand=True, padx=10, pady=10)
@@ -302,8 +313,11 @@ def open_exif_window(parent=None, initial_paths=None):
             ]
         txt.insert('1.0', '\n'.join(lines))
         txt.configure(state='disabled')
+        place_window(dlg, win, (620, 460), (420, 300))
+        dlg.bind('<Escape>', lambda event: dlg.destroy())
 
     tree.bind('<Double-1>', _show_detail)
+    tree.bind('<Return>', _show_detail)
     tk.Label(status, text='双击行查看完整信息', font=small_font,
              bg='#f5f7fa', fg='#999999').pack(side='left', padx=(14, 0))
 
@@ -317,18 +331,22 @@ def open_exif_window(parent=None, initial_paths=None):
             process(paths)
 
     if dnd_available:
-        win.drop_target_register(DND_FILES)
-        win.dnd_bind('<<Drop>>', _on_drop)
-        drop_hint.configure(text='⇩ 把 NEF / JPEG / 文件夹直接拖到这里 ⇩（已启用拖放）')
-    else:
+        try:
+            win.drop_target_register(DND_FILES)
+            win.dnd_bind('<<Drop>>', _on_drop)
+            drop_hint.configure(text='⇩ 把 NEF / JPEG / 文件夹直接拖到这里 ⇩（已启用拖放）')
+        except tk.TclError:
+            dnd_available = False
+    if not dnd_available:
         drop_hint.configure(text='（当前环境不支持拖放，请用按钮选择文件）')
 
     # 初始路径
     if initial_paths:
         process(initial_paths)
 
+    place_window(win, parent, (1180, 660), (820, 480))
     win.lift()
-    win.focus_force()
+    win.focus_set()
     return win
 
 

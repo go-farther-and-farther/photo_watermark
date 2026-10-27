@@ -26,6 +26,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import blur_cull as bc
+from ui_common import apply_theme, place_window
 
 # 与主界面同一套深蓝配色
 HEAD_BG = '#1e3a5f'
@@ -40,9 +41,9 @@ REVIEW_W = 360            # 右侧确认栏宽
 class App:
     def __init__(self, win):
         self.win = win
+        win.withdraw()
         self.win.title('清糊片 · 连拍选帧')
-        self.win.geometry('1020x680')
-        self.win.minsize(860, 540)
+        apply_theme(win)
 
         self.frames = []
         self.groups = []
@@ -63,6 +64,7 @@ class App:
         self.status = tk.StringVar(value='选一个文件夹，先扫描出报告 —— 扫描不会删任何文件')
 
         self._build()
+        place_window(win, win.master, (1100, 760), (880, 620))
         self.win.after(120, self._poll)
 
     # ---------------- 界面 ----------------
@@ -83,20 +85,21 @@ class App:
         tk.Entry(row, textvariable=self.folder).pack(side='left', fill='x', expand=True, padx=(0, 6))
         tk.Button(row, text='浏览…', command=self._browse, width=8).pack(side='left')
 
-        opt = tk.Frame(body)
+        opt = ttk.LabelFrame(body, text=' 筛选条件 ', padding=(10, 6))
         opt.pack(fill='x', pady=(8, 0))
-        tk.Label(opt, text='删除线', anchor='w').pack(side='left')
-        tk.Spinbox(opt, from_=0.50, to=0.95, increment=0.05, width=5,
-                   textvariable=self.ratio).pack(side='left', padx=(4, 2))
-        tk.Label(opt, text='（相对本组最锐帧，低于它就删）').pack(side='left')
-        tk.Label(opt, text='   组间隔').pack(side='left')
-        tk.Spinbox(opt, from_=2, to=600, increment=5, width=5,
-                   textvariable=self.gap).pack(side='left', padx=(4, 2))
-        tk.Label(opt, text='秒').pack(side='left')
-        tk.Label(opt, text='   每组保留').pack(side='left')
-        tk.Spinbox(opt, from_=0, to=200, increment=1, width=5,
-                   textvariable=self.max_keep).pack(side='left', padx=(4, 2))
-        tk.Label(opt, text='张（0=不限；超出部分标"多余"，默认勾选待删）').pack(side='left')
+        for col, (label, var, low, high, step, description) in enumerate([
+            ('删除线', self.ratio, 0.30, 1.00, 0.05, '低于此相对锐度标记为糊片，删除前逐帧确认'),
+            ('组间隔（秒）', self.gap, 1, 3600, 5, '相邻照片超过此时间则分为不同组'),
+            ('每组保留（张）', self.max_keep, 0, 500, 1, '0 = 不限；超出配额的锐帧标记为“多余”'),
+        ]):
+            opt.columnconfigure(col, weight=1, uniform='filters')
+            cell = ttk.Frame(opt)
+            cell.grid(row=0, column=col, sticky='nsew', padx=6)
+            ttk.Label(cell, text=label).pack(side='left')
+            ttk.Spinbox(cell, from_=low, to=high, increment=step, width=6,
+                        textvariable=var).pack(side='right', padx=(6, 0))
+            ttk.Label(opt, text=description, style='PW.Muted.TLabel', wraplength=260).grid(
+                row=1, column=col, sticky='nw', padx=6, pady=(4, 0))
 
         opt2 = tk.Frame(body)
         opt2.pack(fill='x', pady=(6, 0))
@@ -162,7 +165,7 @@ class App:
 
     # ---------------- 交互 ----------------
     def _browse(self):
-        d = filedialog.askdirectory(title='选择要清理的照片文件夹')
+        d = filedialog.askdirectory(title='选择要清理的照片文件夹', parent=self.win)
         if d:
             self.folder.set(d)
 
@@ -178,24 +181,24 @@ class App:
             return
         folder = Path(self.folder.get().strip())
         if not folder.is_dir():
-            messagebox.showwarning('文件夹不存在', '请先选择一个存在的照片文件夹。')
+            messagebox.showwarning('文件夹不存在', '请先选择一个存在的照片文件夹。', parent=self.win)
             return
         try:
             ratio = float(self.ratio.get())
             gap = float(self.gap.get())
             max_keep = int(self.max_keep.get())
         except ValueError:
-            messagebox.showwarning('参数不对', '删除线、组间隔、每组保留都要是数字。')
+            messagebox.showwarning('参数不对', '删除线、组间隔、每组保留都要是数字。', parent=self.win)
             return
         if not 0.3 <= ratio <= 1.0:
-            messagebox.showwarning('删除线', '删除线请填 0.30 ~ 1.00 之间的数。')
+            messagebox.showwarning('删除线', '删除线请填 0.30 ~ 1.00 之间的数。', parent=self.win)
             return
         # 修首版遗漏：范围校验弹完警告必须回来，不能带着越界值开扫
         if not 1 <= gap <= 3600:
-            messagebox.showwarning('组间隔', '组间隔请填 1 ~ 3600 之间的秒数。')
+            messagebox.showwarning('组间隔', '组间隔请填 1 ~ 3600 之间的秒数。', parent=self.win)
             return
         if not 0 <= max_keep <= 500:
-            messagebox.showwarning('每组保留', '每组保留请填 0 ~ 500（0=不限）。')
+            messagebox.showwarning('每组保留', '每组保留请填 0 ~ 500（0=不限）。', parent=self.win)
             return
         after = self.after.get().strip()
         if after and bc.frame_index(Path(after)) is None:
@@ -203,7 +206,7 @@ class App:
             if not messagebox.askyesno(
                     '“只看这张之后”填的看不懂',
                     f'“{after}” 的文件名末尾看不出编号（要形如 P1093278.RW2）。\n\n'
-                    '这个筛选不会生效，将扫描整个文件夹，继续吗？'):
+                    '这个筛选不会生效，将扫描整个文件夹，继续吗？', parent=self.win):
                 return
 
         self.busy = True
@@ -266,7 +269,7 @@ class App:
                     self._finish()
                     self._sync_del_btn()                   # 删除线程出错时按钮别卡在"移入回收站…"
                     self._write('出错了：\n' + msg[1])
-                    messagebox.showerror('出错了', msg[1][:500])
+                    messagebox.showerror('出错了', msg[1][:500], parent=self.win)
         except queue.Empty:
             pass
         except Exception:                                  # noqa: BLE001
@@ -432,7 +435,7 @@ class App:
         msg = (f'把勾选的 {len(picked)} 张移入回收站？\n\n'
                f'连同同名 JPG 共 {len(targets)} 个文件，约 {size:.0f}MB。\n'
                f'回收站里可以恢复。')
-        if not messagebox.askyesno('确认删除', msg):
+        if not messagebox.askyesno('确认删除', msg, parent=self.win):
             return
         # 回收站移动上百个文件也要几秒，放后台线程，免得界面假死被当成崩溃
         self.busy = True
@@ -460,7 +463,7 @@ class App:
                 self._write(f'  {p.name}')
             messagebox.showerror('删除失败',
                                  f'{len(failed)} 个文件没能移入回收站，'
-                                 f'名字已列在日志里，可重试或手动处理。')
+                                 f'名字已列在日志里，可重试或手动处理。', parent=self.win)
         # 从确认栏撤掉已删的行
         for row in self._rows[:]:
             if not row['frame'].path.exists():
