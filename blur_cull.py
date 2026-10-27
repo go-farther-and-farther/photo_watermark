@@ -43,6 +43,7 @@ from typing import Iterable, Sequence
 
 import cv2
 import numpy as np
+from exif_reader import parse_exif_subsecond
 
 RAW_EXTS = ('.nef', '.nrw', '.arw', '.cr2', '.cr3', '.orf', '.raf', '.dng',
             '.rw2', '.pef', '.srw', '.x3f', '.raw')
@@ -156,8 +157,7 @@ def read_meta(path: Path, exifread_mod=None) -> dict:
     if m:
         ts = _dt.datetime(*map(int, m.groups())).timestamp()
         sub = get('EXIF SubSecTimeOriginal', 'EXIF SubSecTime', 'EXIF SubSecTimeDigitized')
-        if sub.isdigit():
-            ts += int(sub[-3:].ljust(3, '0')) / 1000.0
+        ts += parse_exif_subsecond(sub)
     return {
         'ts': ts,
         'shutter': get('EXIF ExposureTime'),

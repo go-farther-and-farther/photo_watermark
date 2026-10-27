@@ -1,0 +1,159 @@
+# -*- coding: utf-8 -*-
+"""用合成图片覆盖压缩重名、EXIF 方向、透明预览和亚秒时间回归。"""
+import datetime
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageOps, PngImagePlugin
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+@pytest.fixture
+def wm(monkeypatch):
+    """固定与本批回归有关的设置，避免个人配置影响结果。"""
+    import photo_watermark as pw
+
+    for name, value in {
+        'COMPRESS_SUBFOLDER': 'JPEG',
+        'COMPRESS_TARGET_MB': 0,
+        'COMPRESS_MAX_EDGE': 0,
+        'JPEG_QUALITY': 40,
+        'GRADE_TEMPLATE': pw.color_grade.OFF_TEMPLATE,
+        'GRADE_STRENGTH': 0,
+        'DEFAULT_BRAND': '',
+        'OVERWRITE_EXISTING': False,
+    }.items():
+        monkeypatch.setattr(pw, name, value)
+    return pw
+
+
+def _noise_image():
+    """固定种子的噪声图，保证转成低质量 JPEG 后小于源文件。"""
+    import random
+
+    return Image.frombytes('RGB', (400, 300), random.Random(27).randbytes(400 * 300 * 3))
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('names', [
+    ['same.png', 'same.bmp'],
+    ['same.png', 'SAME.JPG'],
+    ['same.png', 'same.bmp', 'same.png.jpeg'],
+    ['same.png', 'same.bmp', 'same.png.jpeg', 'same.png.tiff'],
+])
+def test_compression_name_collisions_keep_all_sources(wm, tmp_path, reverse, names):
+    """不同扩展名及带扩展名的自然文件名都不串图，反序重跑不新增副本。"""
+    image = _noise_image()
+    for i, name in enumerate(names):
+        frame = image if i % 2 == 0 else ImageOps.invert(image)
+        if name.endswith('.png'):
+            metadata = PngImagePlugin.PngInfo()
+            metadata.add_text('workflow', json.dumps({'source': name}))
+            frame.save(tmp_path / name, pnginfo=metadata)
+        else:
+            frame.save(tmp_path / name, quality=100)
+    originals = {name: (tmp_path / name).read_bytes() for name in names}
+    ordered = list(reversed(names)) if reverse else names
+    for name in ordered:
+        assert wm.process_single_image(
+            str(tmp_path / name), str(tmp_path / 'unused.jpg'),
+            'none', explicit_style=True) == 'ok'
+
+    out_dir = tmp_path / 'JPEG'
+    outputs = {p.name: p.read_bytes() for p in out_dir.glob('*.jpg')}
+    assert set(outputs) == {f'{name}.jpg' for name in names}
+    assert json.loads((out_dir / 'same.png.json').read_text(encoding='utf-8')) == {
+        'workflow': {'source': 'same.png'}}
+    for name in reversed(ordered):
+        assert wm.process_single_image(
+            str(tmp_path / name), str(tmp_path / 'unused.jpg'),
+            'none', explicit_style=True) == 'ok'
+    assert {p.name: p.read_bytes() for p in out_dir.glob('*.jpg')} == outputs
+    assert {name: (tmp_path / name).read_bytes() for name in names} == originals
+
+
+@pytest.mark.parametrize('orientation', range(1, 9))
+@pytest.mark.parametrize('target_mb', [0, 0.012])
+def test_compression_updates_exif_after_rotation_and_resize(
+        wm, tmp_path, monkeypatch, orientation, target_mb):
+    """两种编码路径都按最终像素更新方向和尺寸，并保留其他 EXIF 与 ICC。"""
+    exif = Image.Exif()
+    exif[274] = orientation
+    exif[256], exif[257] = 400, 300
+    exif[271] = 'Test Camera'
+    exif[34665] = {
+        40962: 400, 40963: 300,
+        36867: '2026:10:27 12:00:00',
+        42036: 'Test Lens',
+        37500: b'test camera maker note',
+    }
+    src = tmp_path / 'rotated.jpg'
+    _noise_image().save(src, quality=100, exif=exif, icc_profile=b'test-profile')
+    source_bytes = src.read_bytes()
+    monkeypatch.setattr(wm, 'COMPRESS_MAX_EDGE', 200)
+    monkeypatch.setattr(wm, 'COMPRESS_TARGET_MB', target_mb)
+    assert wm.process_single_image(
+        str(src), str(tmp_path / 'unused.jpg'), 'none', explicit_style=True) == 'ok'
+
+    expected_size = (150, 200) if orientation >= 5 else (200, 150)
+    with Image.open(tmp_path / 'JPEG' / 'rotated.jpg') as out:
+        assert out.size == expected_size
+        assert out.getexif().get(274, 1) == 1
+        assert ImageOps.exif_transpose(out).size == expected_size
+        assert (out.getexif()[256], out.getexif()[257]) == expected_size
+        photo_exif = out.getexif().get_ifd(34665)
+        assert (photo_exif[40962], photo_exif[40963]) == expected_size
+        assert out.getexif()[271] == 'Test Camera'
+        assert photo_exif[36867] == '2026:10:27 12:00:00'
+        assert photo_exif[42036] == 'Test Lens'
+        assert photo_exif[37500] == b'test camera maker note'
+        assert out.info['icc_profile'] == b'test-profile'
+    assert src.read_bytes() == source_bytes
+
+
+@pytest.mark.parametrize('mode', ['RGBA', 'LA', 'P'])
+@pytest.mark.parametrize('entrypoint', ['gui', 'cli'])
+def test_transparent_preview_matches_export(wm, tmp_path, mode, entrypoint):
+    """两处预览都与真实 PNG 导出的白底合成结果逐像素一致。"""
+    if mode == 'P':
+        image = Image.new('P', (400, 300), 0)
+        image.putpalette([255, 0, 0] + [0, 0, 0] * 255)
+        image.info['transparency'] = 0
+    elif mode == 'LA':
+        image = Image.new(mode, (400, 300), (50, 128))
+    else:
+        image = Image.new(mode, (400, 300), (255, 0, 0, 128))
+    src = tmp_path / 'transparent.png'
+    image.save(src)
+    output = tmp_path / 'export.png'
+    assert wm.process_single_image(str(src), str(output), 'strip', explicit_style=True) == 'ok'
+    if entrypoint == 'gui':
+        preview = wm.render_preview(str(src), ['strip'], max_size=2000)
+    else:
+        preview = wm.render_cli_preview(str(src), 'strip', '')
+    assert preview is not None
+    with Image.open(output) as exported:
+        assert preview.size == exported.size
+        assert preview.tobytes() == exported.tobytes()
+
+
+@pytest.mark.parametrize('subsecond', ['1', '12', '012', '1234', '123456', '', 'abc'])
+@pytest.mark.parametrize('reader', ['sr', 'cull'])
+def test_subsecond_timestamp_keeps_decimal_precision(tmp_path, subsecond, reader):
+    """真实 EXIF 链路按小数位数解析，空值或坏值仍回退整秒。"""
+    exif = Image.Exif()
+    exif[34665] = {36867: '2026:10:27 12:00:00', 37521: subsecond}
+    src = tmp_path / 'timestamp.jpg'
+    Image.new('RGB', (400, 300), 'gray').save(src, exif=exif)
+    if reader == 'sr':
+        from sr_suggest import _read_timestamp
+        timestamp, _ = _read_timestamp(src)
+    else:
+        from blur_cull import read_meta
+        timestamp = read_meta(src)['ts']
+    base = datetime.datetime(2026, 10, 27, 12, 0, 0).timestamp()
+    fraction = float(f'0.{subsecond}') if subsecond.isdigit() else 0.0
+    assert timestamp == pytest.approx(base + fraction, rel=0, abs=1e-6)
