@@ -1364,6 +1364,9 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     # 相对线，行为与旧版一致。
     rms_pool = [i for i in usable if i != ref_idx and np.isfinite(blur_rms[i])
                 and blur_rms[i] > 0]
+    # 门控块内才赋值的统计量先给安全默认：这段逻辑日后被挪进其他条件分支时，
+    # 不至于复刻 gset 那类"部分路径未赋值先用"的崩溃（4d658a1 的教训）
+    rms_median, limits, gated, dropped = float('nan'), {}, [], []
     if blur_gate and len(rms_pool) >= 3:
         rms_median = float(np.median([blur_rms[i] for i in rms_pool]))
         limits = {}
@@ -2009,17 +2012,27 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             print(f"\n[检测] 暗背景亮小主体：直径 {_subj['r']*4:.0f}px "
                   f"（占画面 {_subj['frac']*100:.2f}%，对比度 {_subj['contrast']:.0f}x）"
                   f" → 走主体 ROI 堆栈路径")
-            if process_subject_roi(all_frames, ref_idx, output_path, scale,
-                                   use_dng, dng_meta, as_shot_neutral, et,
-                                   pad=SUBJECT_PAD, max_frames=max_frames,
-                                   deconv_iters=subject_deconv_iters,
-                                   sharpen_preview=rl_sharpen,
-                                   wavelet_gains=(SUBJECT_WAVELET_GAINS
-                                                  if subject_enhance else ()),
-                                   local_contrast=(SUBJECT_LOCAL_CONTRAST
-                                                   if subject_enhance else 0.0)):
-                return
-            print("  [回退] 主体 ROI 路径未完成，改用通用管线")
+            # ROI 路径是通用管线的增强旁路：与"返回 False 回退"同一契约，
+            # 执行中抛异常（解码失败等）也不得炸掉整组，带原因回退；
+            # 成品文件名两边一致，回退重写即覆盖，不会残留半成品。
+            try:
+                _roi = process_subject_roi(
+                    all_frames, ref_idx, output_path, scale,
+                    use_dng, dng_meta, as_shot_neutral, et,
+                    pad=SUBJECT_PAD, max_frames=max_frames,
+                    deconv_iters=subject_deconv_iters,
+                    sharpen_preview=rl_sharpen,
+                    wavelet_gains=(SUBJECT_WAVELET_GAINS
+                                   if subject_enhance else ()),
+                    local_contrast=(SUBJECT_LOCAL_CONTRAST
+                                    if subject_enhance else 0.0))
+            except Exception as _exc:                     # noqa: BLE001
+                print(f"  [回退] 主体 ROI 路径异常（{_exc or type(_exc).__name__}），"
+                      "改用通用管线")
+            else:
+                if _roi:
+                    return
+                print("  [回退] 主体 ROI 路径未完成，改用通用管线")
 
     if k14_backend and use_dng and scale == 2 and len(all_frames) < K14_MAX_FRAMES:
         # Fast K14 后端硬性要求恰好 14 帧：小组直接回退内置管线
