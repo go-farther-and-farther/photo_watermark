@@ -105,7 +105,9 @@ class App:
         opt2.pack(fill='x', pady=(6, 0))
         tk.Label(opt2, text='只看这张之后', anchor='w').pack(side='left')
         tk.Entry(opt2, textvariable=self.after, width=22).pack(side='left', padx=(4, 4))
-        tk.Label(opt2, text='（文件名，如 P1093278.RW2；留空=整个文件夹）').pack(side='left')
+        self.btn_pick_after = ttk.Button(opt2, text='选照片…', command=self._pick_after)
+        self.btn_pick_after.pack(side='left', padx=(0, 6))
+        tk.Label(opt2, text='（不含所选照片；留空=整个文件夹）').pack(side='left')
         tk.Checkbutton(opt2, text='同名 JPG 一起删', variable=self.del_sidecar).pack(side='left',
                                                                                      padx=(12, 0))
 
@@ -169,6 +171,29 @@ class App:
         if d:
             self.folder.set(d)
 
+    def _pick_after(self):
+        """选取编号边界，同时同步所在目录，避免文件名与待处理文件夹不一致。"""
+        if self.busy:
+            return
+        folder = Path(self.folder.get().strip())
+        initial_dir = folder if self.folder.get().strip() and folder.is_dir() else Path.home() / 'Pictures'
+        chosen = filedialog.askopenfilename(
+            parent=self.win, title='选择起始照片（只处理它之后的 RAW，不含这张）',
+            initialdir=str(initial_dir), initialfile=self.after.get().strip(),
+            filetypes=[('RAW 照片', ' '.join(f'*{ext}' for ext in bc.RAW_EXTS)),
+                       ('所有文件', '*.*')])
+        if not chosen:
+            return
+        photo = Path(chosen)
+        if (not photo.is_absolute() or not photo.is_file()
+                or photo.suffix.lower() not in bc.RAW_EXTS or bc.frame_index(photo) is None):
+            messagebox.showwarning('无法作为起始照片',
+                                   '请选择文件名末尾带编号的 RAW 照片，如 DSC_0656.NEF。',
+                                   parent=self.win)
+            return
+        self.folder.set(str(photo.parent))
+        self.after.set(photo.name)
+
     def _write(self, text):
         self.log.insert('end', text + '\n')
         self.log.see('end')
@@ -210,6 +235,7 @@ class App:
                 return
 
         self.busy = True
+        self.btn_pick_after.state(['disabled'])
         self.btn_scan.config(state='disabled', text='扫描中…')
         self.btn_open.config(state='disabled')            # 免得中途打开上一轮的旧报告
         self.btn_del.config(state='disabled')
@@ -280,6 +306,7 @@ class App:
 
     def _finish(self):
         self.busy = False
+        self.btn_pick_after.state(['!disabled'])
         self.btn_scan.config(state='normal', text='① 扫描出报告')
 
     def _show_result(self, frames, groups, out_dir):
