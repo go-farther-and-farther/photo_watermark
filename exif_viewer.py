@@ -82,36 +82,6 @@ def _fmt_result(r):
     ]
 
 
-class _ToolTip:
-    """简易悬停提示（避免依赖主程序的 ToolTip 类）。"""
-
-    def __init__(self, widget, text):
-        self.widget = widget
-        self.text = text
-        self.tip = None
-        widget.bind('<Enter>', self._show, add='+')
-        widget.bind('<Leave>', self._hide, add='+')
-
-    def _show(self, _event=None):
-        if self.tip is not None:
-            return
-        import tkinter as tk
-        x, y, _, _ = self.widget.bbox('insert')
-        x += self.widget.winfo_rootx() + 20
-        y += self.widget.winfo_rooty() + 24
-        self.tip = tk.Toplevel(self.widget)
-        self.tip.wm_overrideredirect(True)
-        self.tip.wm_geometry(f'+{x}+{y}')
-        tk.Label(self.tip, text=self.text, justify='left',
-                 bg='#ffffe8', relief='solid', borderwidth=1,
-                 wraplength=520).pack()
-
-    def _hide(self, _event=None):
-        if self.tip is not None:
-            self.tip.destroy()
-            self.tip = None
-
-
 def open_exif_window(parent=None, initial_paths=None):
     """打开 EXIF 信息查看窗口。
 
@@ -216,7 +186,6 @@ def open_exif_window(parent=None, initial_paths=None):
         'rows': {},      # iid -> result dict
         'busy': False,
         'q': queue.Queue(),
-        'tooltip': None,
     }
 
     def _insert_row(r):
@@ -230,7 +199,8 @@ def open_exif_window(parent=None, initial_paths=None):
             title='选择要查看 EXIF 的照片（可多选）',
             parent=win,
             filetypes=[('图片文件', '*.nef *.jpg *.jpeg *.png *.tif *.tiff *.bmp '
-                                   '*.arw *.cr2 *.cr3 *.orf *.rw2 *.pef *.dng *.heic'),
+                                   '*.arw *.cr2 *.cr3 *.orf *.rw2 *.pef *.dng '
+                                   '*.heic *.heif *.webp'),
                        ('所有文件', '*.*')],
         )
         if files:
@@ -251,6 +221,7 @@ def open_exif_window(parent=None, initial_paths=None):
 
     def process(inputs):
         if state['busy']:
+            status_var.set('正在解析中，请等本批完成后再选择/拖入下一批')
             return
         paths = collect_paths(inputs)
         if not paths:
@@ -275,28 +246,31 @@ def open_exif_window(parent=None, initial_paths=None):
 
     def _poll():
         try:
-            while True:
-                msg = state['q'].get_nowait()
-                if msg[0] == 'row':
-                    _, r, i, total = msg
-                    _insert_row(r)
-                    progress_var.set(f'{i}/{total}')
-                    ok_count = sum(1 for rr in state['rows'].values() if rr.get('ok'))
-                    status_var.set(f'已解析 {i}/{total} 个文件，成功 {ok_count} 个')
-                elif msg[0] == 'done':
-                    total = msg[1]
-                    state['busy'] = False
-                    ok_count = sum(1 for rr in state['rows'].values() if rr.get('ok'))
-                    if ok_count == total:
-                        status_var.set(f'完成：共 {total} 个文件，全部解析成功')
-                    else:
-                        status_var.set(f'完成：共 {total} 个文件，成功 {ok_count} 个，'
-                                       f'失败 {total - ok_count} 个（红色行，双击查看原因）')
-                    progress_var.set('')
-        except queue.Empty:
-            pass
-        if state['busy']:
-            win.after(100, _poll)
+            try:
+                while True:
+                    msg = state['q'].get_nowait()
+                    if msg[0] == 'row':
+                        _, r, i, total = msg
+                        _insert_row(r)
+                        progress_var.set(f'{i}/{total}')
+                        ok_count = sum(1 for rr in state['rows'].values() if rr.get('ok'))
+                        status_var.set(f'已解析 {i}/{total} 个文件，成功 {ok_count} 个')
+                    elif msg[0] == 'done':
+                        total = msg[1]
+                        state['busy'] = False
+                        ok_count = sum(1 for rr in state['rows'].values() if rr.get('ok'))
+                        if ok_count == total:
+                            status_var.set(f'完成：共 {total} 个文件，全部解析成功')
+                        else:
+                            status_var.set(f'完成：共 {total} 个文件，成功 {ok_count} 个，'
+                                           f'失败 {total - ok_count} 个（红色行，双击查看原因）')
+                        progress_var.set('')
+            except queue.Empty:
+                pass
+            if state['busy']:
+                win.after(100, _poll)
+        except tk.TclError:
+            return   # 窗口已关闭：停掉轮询，避免销毁后的 after 回调连环报错
 
     def _show_detail(_event=None):
         iid = tree.focus()
@@ -312,7 +286,7 @@ def open_exif_window(parent=None, initial_paths=None):
         txt.pack(fill='both', expand=True, padx=10, pady=10)
         lines = [f'文件: {r.get("path", "")}']
         if not r.get('ok'):
-            lines.append(f'状态: 解析失败')
+            lines.append('状态: 解析失败')
             lines.append(f'原因: {r.get("error", "未知错误")}')
         else:
             lines += [

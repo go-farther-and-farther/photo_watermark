@@ -168,6 +168,16 @@ def test_sidecar_for_matches_case(tmp_path):
     assert bc.sidecar_for(raw).name == "P1093305.JPG"
 
 
+def test_thumb_falls_back_to_raw_when_sidecar_broken(tmp_path, monkeypatch):
+    """同名 JPG 侧车损坏时，缩略图要退回解 RAW，不能整块报废成黑图。"""
+    raw = tmp_path / "P1093305.RW2"
+    raw.write_bytes(b"x")                                   # 真解码走 monkeypatch
+    (tmp_path / "P1093305.JPG").write_bytes(b"not a jpg")   # 侧车是坏的
+    monkeypatch.setattr(bc, "decode_gray", lambda p: np.full((100, 150), 128.0))
+    t = bc._thumb(raw, 50)
+    assert t.shape[1] == 50 and t.shape[2] == 3             # 压到 tile 宽，说明走了回退
+
+
 def test_collect_deletions_includes_sidecar(tmp_path):
     raw = tmp_path / "P1093305.RW2"
     jpg = tmp_path / "P1093305.JPG"
@@ -208,6 +218,33 @@ def test_blur_gui_exposes_window_entry():
     import blur_gui
     assert callable(blur_gui.open_blur_window)
     assert hasattr(blur_gui, "App")
+
+
+def test_build_review_survives_tagged_rows():
+    """回归：确认栏行是（帧, 勾选, 标签）三元组，缩略图线程的帧列表不能再按二元解包。
+
+    首版修复前 `[f for f, _ in rows]` 对三元组抛 ValueError，导致出报告后
+    缩略图线程起不来、删除按钮停在禁用态。
+    """
+    pytest.importorskip("tkinter")
+    import tkinter as tk
+    try:
+        root = tk.Tk()
+    except Exception:                                     # 无桌面会话的环境跳过
+        pytest.skip("本环境开不了 Tk 窗口")
+    import blur_gui
+    root.withdraw()
+    app = blur_gui.App(root)
+    try:
+        blur = [bc.Frame(path=Path(f"P10900{i}.RW2"), decision=bc.DEC_BLUR)
+                for i in range(2)]
+        soft = [bc.Frame(path=Path("P1090002.RW2"), decision=bc.DEC_SOFT)]
+        extra = [bc.Frame(path=Path("P1090003.RW2"), decision=bc.DEC_EXTRA)]
+        app._build_review(blur, soft, extra)              # 修复前这里抛 ValueError
+        assert len(app._rows) == 4
+        assert len(app._checked_frames()) == 3            # 糊 2 + 多余 1 默认勾选
+    finally:
+        root.destroy()
 
 
 # ---------- 报告落盘 ----------

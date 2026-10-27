@@ -9,6 +9,12 @@
 - 判定结果出来后，糊/软帧在窗口右侧列成缩略图行（后台线程生成），
   删除前逐帧勾选——软帧默认不勾，想删可以勾上；
 - 「移入回收站」只删勾选的帧。
+
+2026-10-27 修整：
+- 修掉确认栏缩略图线程启动即崩的解包错误（出报告后右侧全是占位、删除按钮不启用）；
+- 「移入回收站」改后台线程执行，大批量删除不再冻结界面，失败清单弹窗提示；
+- 「只看这张之后」认不出编号时先确认再扫（原来会静默扫全文件夹）；
+- 文件夹读不了、缺 Pillow 等情况改为一句能看懂的提示。
 """
 import os
 import queue
@@ -191,9 +197,18 @@ class App:
         if not 0 <= max_keep <= 500:
             messagebox.showwarning('每组保留', '每组保留请填 0 ~ 500（0=不限）。')
             return
+        after = self.after.get().strip()
+        if after and bc.frame_index(Path(after)) is None:
+            # 名字末尾没编号时 filter_files 认不出，筛选会静默失效变成扫全文件夹
+            if not messagebox.askyesno(
+                    '“只看这张之后”填的看不懂',
+                    f'“{after}” 的文件名末尾看不出编号（要形如 P1093278.RW2）。\n\n'
+                    '这个筛选不会生效，将扫描整个文件夹，继续吗？'):
+                return
 
         self.busy = True
         self.btn_scan.config(state='disabled', text='扫描中…')
+        self.btn_open.config(state='disabled')            # 免得中途打开上一轮的旧报告
         self.btn_del.config(state='disabled')
         self._clear()
         self._clear_review()
@@ -202,7 +217,7 @@ class App:
         self._write(f'扫描 {folder}')
         self._write('（逐帧解码 RAW，几十张要一两分钟；右侧出报告后可逐帧确认）')
         self._worker_thread = threading.Thread(
-            target=self._worker, args=(folder, ratio, gap, self.after.get().strip(), max_keep),
+            target=self._worker, args=(folder, ratio, gap, after or None, max_keep),
             daemon=True)
         self._worker_thread.start()
 
@@ -222,6 +237,9 @@ class App:
             bc.write_csv(frames, out_dir / '糊片报告.csv')
             bc.write_contact_sheet(frames, out_dir / '糊片报告_联系表.jpg')
             self.q.put(('done', frames, groups, out_dir))
+        except OSError as exc:
+            # 文件夹被移走 / 盘掉线 / 无权限：给一句话，不用整段 traceback 吓人
+            self.q.put(('error', f'读不了这个文件夹：{exc}'))
         except Exception:                                  # noqa: BLE001
             self.q.put(('error', traceback.format_exc(limit=3)))
 
@@ -240,10 +258,15 @@ class App:
                     _, gen, name, pil_img = msg
                     if gen == self._review_gen:            # 旧一轮扫描的迟到消息丢弃
                         self._set_thumb(name, pil_img)
+                elif kind == 'deleted':                    # 后台删除完成：主线程刷界面
+                    self._after_delete(*msg[1:])
+                elif kind == 'warn':                       # 只记日志的提示（如缺 Pillow）
+                    self._write(msg[1])
                 elif kind == 'error':
                     self._finish()
+                    self._sync_del_btn()                   # 删除线程出错时按钮别卡在"移入回收站…"
                     self._write('出错了：\n' + msg[1])
-                    messagebox.showerror('扫描失败', msg[1][:500])
+                    messagebox.showerror('出错了', msg[1][:500])
         except queue.Empty:
             pass
         except Exception:                                  # noqa: BLE001
@@ -284,6 +307,12 @@ class App:
         self._write('')
         self._write(f'报告：{out_dir / "糊片报告.csv"}')
         self._write(f'联系表：{out_dir / "糊片报告_联系表.jpg"}')
+        unknown = [f for f in frames if not f.scored]
+        if unknown:
+            names = '、'.join(f.name for f in unknown[:5])
+            more = f' 等 {len(unknown)} 张' if len(unknown) > 5 else ''
+            self._write(f'[提示] {names}{more}解码失败算不出锐度，'
+                        '已原样保留（不参与判定，也不会被删）')
         self.btn_open.config(state='normal')
 
         self._build_review(blur, soft, extra)
@@ -344,11 +373,18 @@ class App:
         # 带代数：换文件夹重扫后，旧线程迟到的缩略图不会贴到新行上
         # （跨文件夹文件名高度重复，仅按名字匹配会错位）
         gen = self._review_gen
+        # rows 是 (帧, 是否勾选, 标签) 三元组，这里只要帧列表
         threading.Thread(target=self._make_thumbs,
-                         args=([f for f, _ in rows], gen), daemon=True).start()
+                         args=([t[0] for t in rows], gen), daemon=True).start()
 
     def _make_thumbs(self, frames, gen):
-        from PIL import Image
+        try:
+            from PIL import Image
+        except ImportError:
+            # 没装 Pillow 时线程不能静默死掉，否则缩略图永远是"…"占位
+            self.q.put(('warn', '缺 Pillow 库，右侧缩略图出不来'
+                                 '（pip install pillow 可补上），勾选删除不受影响'))
+            return
         for f in frames:
             try:
                 t = bc._thumb(f.path, THUMB_TILE)          # BGR ndarray（有侧车则快）
@@ -386,6 +422,8 @@ class App:
             os.startfile(str(self.out_dir))                # noqa: S606
 
     def _delete(self):
+        if self.busy:
+            return
         picked = self._checked_frames()
         if not picked:
             return
@@ -396,13 +434,33 @@ class App:
                f'回收站里可以恢复。')
         if not messagebox.askyesno('确认删除', msg):
             return
-        done, failed = bc.delete_files(targets, recycle=True)
+        # 回收站移动上百个文件也要几秒，放后台线程，免得界面假死被当成崩溃
+        self.busy = True
+        self.btn_scan.config(state='disabled')
+        self.btn_del.config(state='disabled', text='③ 移入回收站…')
+        self.status.set(f'正在移入回收站（{len(targets)} 个文件）…')
+        threading.Thread(target=self._delete_worker, args=(targets,), daemon=True).start()
+
+    def _delete_worker(self, targets):
+        """后台线程：只做删除和入队，不碰任何 tkinter 控件。"""
+        try:
+            done, failed = bc.delete_files(targets, recycle=True)
+            self.q.put(('deleted', done, failed))
+        except Exception:                                  # noqa: BLE001
+            self.q.put(('error', traceback.format_exc(limit=3)))
+
+    def _after_delete(self, done, failed):
+        """删除结果回到主线程后再刷新确认栏与状态。"""
+        self._finish()
         self._write('')
         self._write(f'已移入回收站 {len(done)} 个文件')
         if failed:
             self._write(f'失败 {len(failed)} 个：')
             for p in failed:
                 self._write(f'  {p.name}')
+            messagebox.showerror('删除失败',
+                                 f'{len(failed)} 个文件没能移入回收站，'
+                                 f'名字已列在日志里，可重试或手动处理。')
         # 从确认栏撤掉已删的行
         for row in self._rows[:]:
             if not row['frame'].path.exists():

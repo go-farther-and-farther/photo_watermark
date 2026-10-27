@@ -114,6 +114,10 @@ def run_exiftool(exiftool, args, timeout=120):
     import subprocess
     import tempfile
     args = [str(a) for a in args]
+    # -@ 按行取参，参数里带换行会拆错，先于临时文件创建时校验
+    if any('\n' in a for a in args):
+        raise ValueError('exiftool 参数不含换行（-@ 按行取参）')
+    argfile = None
     if all(a.isascii() for a in args):
         argv = [exiftool, *args]
     else:
@@ -121,20 +125,20 @@ def run_exiftool(exiftool, args, timeout=120):
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             f.write('-charset\nfilename=UTF8\n')
             for a in args:
-                if '\n' in a:
-                    raise ValueError('exiftool 参数不含换行（-@ 按行取参）')
                 f.write(a + '\n')      # 一行一个参数，空格合法、不能加引号
         argv = [exiftool, '-@', argfile]
     try:
-        r = subprocess.run(argv, capture_output=True, timeout=timeout)
-        try:
-            os.unlink(argfile)
-        except (OSError, UnboundLocalError):
-            pass
-        return r
+        return subprocess.run(argv, capture_output=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(f"  [exiftool 失败] {exc}")
         return subprocess.CompletedProcess(argv, 1)
+    finally:
+        # 超时/启动失败也要清掉临时参数文件（旧版只在成功路径清理，超时即泄漏）
+        if argfile is not None:
+            try:
+                os.unlink(argfile)
+            except OSError:
+                pass
 
 
 def copy_exif_from_frame(exiftool, ref_path, target_path, width, height):
@@ -156,6 +160,26 @@ def copy_exif_from_frame(exiftool, ref_path, target_path, width, height):
         f'-ExifImageWidth={width}', f'-ExifImageHeight={height}',
         '-IFD0:Orientation#=1',
         '-overwrite_original', '-q', str(target_path)]).returncode == 0
+
+
+def _write_jpg(path, rgb_u8, quality=90):
+    """JPG 落盘（RGB u8 入参）：cv2.imwrite 不认非 ASCII 路径，统一走 imencode+直写。
+
+    编码失败抛 RuntimeError 并带路径——旧逻辑只打印警告后继续，
+    随后 stat 不存在的文件只会抛一个莫名的 FileNotFoundError。"""
+    ok, buf = cv2.imencode('.jpg', cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2BGR),
+                           [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not ok:
+        raise RuntimeError(f"JPG 编码失败: {path}")
+    Path(path).write_bytes(buf.tobytes())
+
+
+def _output_base(output_path):
+    """输出路径去掉扩展名（成品文件名前缀）。
+
+    用 Path.with_suffix 而非 rsplit('.', 1)：目录名里带点时 rsplit 会切错
+    （'D:\\照片.v2\\result' 会被切成 'D:\\照片'，输出全跑偏）。"""
+    return str(Path(output_path).with_suffix(''))
 
 
 # ===== Linear DNG 母版输出（LR 可调 Kelvin 色温）=====
@@ -575,8 +599,15 @@ def select_best_frames(raw_files, shifts, ref_idx, max_frames=16, max_shift=150.
 
     sharp（各帧 sharpness_score 得分，与 raw_files 同序）给出且 sharp_gate=True
     时，先做单帧锐度门控剔除糊片，再做位移过滤与亚像素均匀选帧。
+
+    返回 (selected_indices, files, shifts, ref_idx)。**selected_indices 相对
+    传入的原始列表**：锐度门控剔除中间若干帧后，筛选清单的下标与原清单错位，
+    返回原下标才能让调用方把逐帧统计量（如锐度分）正确映射到筛选后的清单
+    （此前返回筛选后下标，映射会取错帧的分数）；files/shifts/ref_idx 相对
+    筛选后的清单（ref_idx 为参考帧在返回 files 中的下标）。
     """
     n = len(raw_files)
+    origin = list(range(n))   # 当前清单各帧在原始输入中的下标（供返回值反查）
 
     # 锐度门控（最先执行：糊帧的相位相关位移本来就不可信）
     if sharp_gate and sharp is not None and n > SHARP_GATE_MIN_KEEP:
@@ -587,15 +618,17 @@ def select_best_frames(raw_files, shifts, ref_idx, max_frames=16, max_shift=150.
             for i in blurry:
                 print(f"  [剔除] {raw_files[i].name}: 锐度 {sharp[i]:.3f} < 门限 {limit:.3f}"
                       f"（组内最佳 {best:.3f}×{SHARP_GATE_RATIO}），单帧糊片")
-            order = [i for i in range(n) if i not in set(blurry)]
+            bset = set(blurry)
+            order = [i for i in range(n) if i not in bset]
             raw_files = [raw_files[i] for i in order]
             shifts = [shifts[i] for i in order]
             sharp = [sharp[i] for i in order]
+            origin = [origin[i] for i in order]
             ref_idx = order.index(ref_idx)
             n = len(raw_files)
 
     if n <= max_frames:
-        return list(range(n)), raw_files, shifts, ref_idx
+        return list(origin), raw_files, shifts, ref_idx
 
     # 过滤位移太大的帧
     candidates = []
@@ -638,11 +671,28 @@ def select_best_frames(raw_files, shifts, ref_idx, max_frames=16, max_shift=150.
     selected_shifts = [shifts[i] for i in selected_indices]
     new_ref_idx = selected_indices.index(ref_idx)
 
-    dropped = [raw_files[i].name for i in range(n) if i not in selected_indices]
+    dropped = [raw_files[i].name for i in range(n) if i not in set(selected_indices)]
     if dropped:
         print(f"  跳过 {len(dropped)} 帧")
 
-    return selected_indices, selected_files, selected_shifts, new_ref_idx
+    # 返回原始清单口径的下标（见 docstring：调用方要用它映射逐帧统计量）
+    return [origin[i] for i in selected_indices], selected_files, selected_shifts, new_ref_idx
+
+
+def _crop_window_pair(shape, crop_ratio, dx, dy):
+    """中心裁窗 + 按整数位移预平移的对侧同尺寸窗（精修/光度估计共用）
+
+    返回 (x0, y0, fx0, fy0, cw, ch, ix, iy)：参考帧取中心窗，目标帧取按
+    (dx,dy) 整数部分平移并夹回图内的同尺寸窗——预平移后相位相关/ECC 只需
+    解亚像素残差。ix/iy 为 (dx,dy) 的四舍五入整数，供需要残差初值的调用方。
+    """
+    h, w = shape
+    ch, cw = int(h * crop_ratio), int(w * crop_ratio)
+    y0, x0 = (h - ch) // 2, (w - cw) // 2
+    ix, iy = int(round(dx)), int(round(dy))
+    fy0 = int(np.clip(y0 + iy, 0, h - ch))
+    fx0 = int(np.clip(x0 + ix, 0, w - cw))
+    return x0, y0, fx0, fy0, cw, ch, ix, iy
 
 
 def _refine_shift(ref_gray, frame_gray, d, crop_ratio=0.5):
@@ -652,12 +702,8 @@ def _refine_shift(ref_gray, frame_gray, d, crop_ratio=0.5):
     半尺寸相位相关的精度只有 ~0.2px，映射到全分辨率后误差放大一倍；
     用整数部分预平移取窗后再做一次全分辨率相位相关，把残差补回来。
     """
-    h, w = ref_gray.shape
-    ix, iy = int(round(d[0])), int(round(d[1]))
-    ch, cw = int(h * crop_ratio), int(w * crop_ratio)
-    y0, x0 = (h - ch) // 2, (w - cw) // 2
-    fy0 = int(np.clip(y0 + iy, 0, h - ch))
-    fx0 = int(np.clip(x0 + ix, 0, w - cw))
+    x0, y0, fx0, fy0, cw, ch, ix, iy = _crop_window_pair(ref_gray.shape,
+                                                          crop_ratio, d[0], d[1])
     ref_c = ref_gray[y0:y0 + ch, x0:x0 + cw]
     frm_c = frame_gray[fy0:fy0 + ch, fx0:fx0 + cw]
     win = cv2.createHanningWindow((cw, ch), cv2.CV_32F)
@@ -684,12 +730,8 @@ def _estimate_gain_bias(ref_gray, frame_gray, d):
     （线性 ≥0.95）的像素连同模糊核触及的整片邻域一起排除——裁切把帧侧
     压平而参考侧没压，过渡带全是假亮度对，混进来斜率能偏 2.5 倍。
     """
-    h, w = ref_gray.shape
-    ch, cw = int(h * 0.85), int(w * 0.85)
-    y0, x0 = (h - ch) // 2, (w - cw) // 2
-    ix, iy = int(round(d[0])), int(round(d[1]))
-    fy0 = int(np.clip(y0 + iy, 0, h - ch))
-    fx0 = int(np.clip(x0 + ix, 0, w - cw))
+    x0, y0, fx0, fy0, cw, ch, _ix, _iy = _crop_window_pair(ref_gray.shape, 0.85,
+                                                            d[0], d[1])
     a = np.clip(ref_gray[y0:y0 + ch, x0:x0 + cw], 0.0, 1.0) ** 2.2
     b = np.clip(frame_gray[fy0:fy0 + ch, fx0:fx0 + cw], 0.0, 1.0) ** 2.2
     # 裁切掩膜在模糊前取（模糊会把裁切边界抹进邻域），按 2.5σ 膨胀
@@ -736,13 +778,9 @@ def _refine_euclidean(ref_half, frm_half, dx_full, dy_full, crop_ratio=0.55):
     的错位，纯平移模型必然出重影。dx_full/dy_full 为全分辨率平移初值。
     返回 (E 2x3: ref半尺寸crop -> frame半尺寸crop 的仿射, fx0, fy0, x0h, y0h)。
     """
-    h, w = ref_half.shape
     dx, dy = dx_full / 2.0, dy_full / 2.0
-    cc, cw = int(h * crop_ratio), int(w * crop_ratio)
-    y0, x0 = (h - cc) // 2, (w - cw) // 2
-    ix, iy = int(round(dx)), int(round(dy))
-    fy0 = int(np.clip(y0 + iy, 0, h - cc))
-    fx0 = int(np.clip(x0 + ix, 0, w - cw))
+    x0, y0, fx0, fy0, cw, cc, _ix, _iy = _crop_window_pair(ref_half.shape,
+                                                            crop_ratio, dx, dy)
     ref_c = ref_half[y0:y0 + cc, x0:x0 + cw]
     frm_c = frm_half[fy0:fy0 + cc, fx0:fx0 + cw]
     warp = np.eye(2, 3, dtype=np.float32)
@@ -808,13 +846,9 @@ def _refine_homography(ref_half, frm_half, dx_full, dy_full, crop_ratio=0.55):
     在同一窗口、同一预对齐口径下补齐。窗口提取与 _refine_euclidean 完全一致。
     返回 (H 3x3 float64: ref半尺寸crop -> frm半尺寸crop, fx0, fy0, x0h, y0h)。
     """
-    h, w = ref_half.shape
     dx, dy = dx_full / 2.0, dy_full / 2.0
-    cc, cw = int(h * crop_ratio), int(w * crop_ratio)
-    y0, x0 = (h - cc) // 2, (w - cw) // 2
-    ix, iy = int(round(dx)), int(round(dy))
-    fy0 = int(np.clip(y0 + iy, 0, h - cc))
-    fx0 = int(np.clip(x0 + ix, 0, w - cw))
+    x0, y0, fx0, fy0, cw, cc, ix, iy = _crop_window_pair(ref_half.shape,
+                                                          crop_ratio, dx, dy)
     ref_c = ref_half[y0:y0 + cc, x0:x0 + cw]
     frm_c = frm_half[fy0:fy0 + cc, fx0:fx0 + cw]
     warp = np.array([[1.0, 0.0, dx - ix],
@@ -986,6 +1020,9 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
       6. 去卷积 σ 由盘缘 ESF 实测（不是拍脑袋 1.0px）
 
     成功返回 True；检测/输入不满足时返回 False，由调用方回退通用管线。
+
+    ref_idx 为保留参数：本路径内部按盘缘宽度自选最锐帧做参考，
+    不使用外部传入的参考帧（别依赖它选中传入的那帧）。
     """
     files = [Path(p) for p in raw_files]
     scale = float(scale)
@@ -998,7 +1035,10 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
     # [1] 半尺寸检测：主体心/半径 + 单帧锐度（用于超长组的预筛）
     dets, sharp = [], []
     for f in files:
-        g = read_raw_as_gray(f, half_size=True)
+        try:
+            g = read_raw_as_gray(f, half_size=True)
+        except Exception as exc:
+            raise RuntimeError(f"读帧失败: {f}（主体检测半尺寸解码，原因: {exc}）") from exc
         d = sr_moon.detect_bright_subject(g)
         if d is None:
             print(f"  [回退] {f.name} 未检测到亮小主体")
@@ -1020,7 +1060,10 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
     # [2] 全尺寸解码 + 逐帧以主体为中心裁窗
     rois = []
     for i, f in enumerate(files):
-        img = read_raw_camera_linear(f)
+        try:
+            img = read_raw_camera_linear(f)
+        except Exception as exc:
+            raise RuntimeError(f"读帧失败: {f}（主体 ROI 全尺寸解码，原因: {exc}）") from exc
         h, w = img.shape[:2]
         cx, cy = dets[i]['cx'] * 2.0, dets[i]['cy'] * 2.0
         x0, y0 = int(round(cx - W / 2.0)), int(round(cy - W / 2.0))
@@ -1070,7 +1113,8 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
     if bad:
         print(f"  [剔除] {len(bad)} 帧配准残差过大（>{rms_thr:.4f}，"
               f"多半是整机转了较大角度）：" + ', '.join(files[i].stem for i in bad))
-        good = [i for i in range(len(files)) if i not in set(bad)]
+        badset = set(bad)
+        good = [i for i in range(len(files)) if i not in badset]
         if len(good) < 4:
             print("  [回退] 可用帧不足 4 帧")
             return False
@@ -1146,12 +1190,9 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
     else:
         final = preview_master
 
-    base = str(output_path).rsplit('.', 1)[0]
+    base = _output_base(output_path)
     jpg_path = f"{base}_{scale:g}x.jpg"
-    ok_j, buf = cv2.imencode('.jpg', cv2.cvtColor((final * 255 + 0.5).astype(np.uint8),
-                                                  cv2.COLOR_RGB2BGR),
-                             [cv2.IMWRITE_JPEG_QUALITY, 95])
-    Path(jpg_path).write_bytes(buf.tobytes())
+    _write_jpg(jpg_path, (final * 255 + 0.5).astype(np.uint8), quality=95)
     if use_dng and et and dng_meta and as_shot_neutral is not None:
         dng_path = f"{base}_{scale:g}x.dng"
         if not write_linear_dng(dng_path, fused_u16, dng_meta['matrix'], as_shot_neutral,
@@ -1209,8 +1250,11 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     _tc = time.time()
     frames = []
     for f in raw_files:
-        img = read_raw_full(f, camera_space=camera_linear)
-        frames.append((np.clip(img, 0.0, 1.0) * 65535.0).astype(np.uint16))
+        try:
+            img = read_raw_full(f, camera_space=camera_linear)
+        except Exception as exc:
+            raise RuntimeError(f"读帧失败: {f}（全尺寸解码，原因: {exc}）") from exc
+        frames.append((np.clip(img, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16))
         del img
         gc.collect()
     print(f"  [计时] 读帧 {time.time() - _tc:.1f}s")
@@ -1333,16 +1377,22 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         dropped = [i for i in usable if i in limits and blur_rms[i] > limits[i]]
         if len(gated) < 4:
             kept_sorted = sorted(rms_pool, key=lambda i: blur_rms[i])
-            gated = gated + [i for i in kept_sorted if i not in set(gated)][:4 - len(gated)]
+            gset = set(gated)
+            gated = gated + [i for i in kept_sorted if i not in gset][:4 - len(gated)]
             gated.sort()
         for i in dropped:
-            if i not in set(gated):
+            if i not in gset:
                 src = '噪声底' if limits[i] > rms_median * 1.2 else '中位×1.2'
                 print(f"  [剔除] {raw_files[i].name}: 模糊RMS {blur_rms[i]:.4f} > "
                       f"门限 {limits[i]:.4f}（中位 {rms_median:.4f}，{src}），单帧抖糊")
         usable = sorted(set(gated))
     min_need = 4
     if len(usable) < min_need:
+        if n < min_need:
+            # 帧数本身不够：不是内容移动被剔，别拿运动话术误导排查方向
+            raise ValueError(
+                f'输入帧数不足：仅 {n} 帧（多帧融合至少 {min_need} 帧，'
+                '对齐统计与中位数锚定在更少帧上不可用）。建议改用单张最佳帧。')
         raise ValueError(
             f'画面内容大幅移动（人物/动物等）：有效帧仅 {len(usable)} 张（需≥{min_need}），无法合成。\n'
             '建议: 该场景改用单张最佳帧，或提高快门速度/缩小画面占比重拍。')
@@ -1675,7 +1725,6 @@ def run_k14_engine(backend_exe, frame_paths, ref_path, out_dir, out_prefix='k14'
     """
     import json
     import subprocess
-    import time
     import uuid
     frame_paths = [Path(p) for p in frame_paths]
     out_dir = Path(out_dir)
@@ -1850,8 +1899,21 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
 
     t0 = time.time()
 
-    raw_files = [Path(p) for p in files] if files else find_input_files(input_folder)
+    if files:
+        raw_files = [Path(p) for p in files]
+    else:
+        if input_folder is None:
+            # files 为空且没给目录：直接说清楚，别让 Path(None) 抛莫名 TypeError
+            raise ValueError("未提供输入：files 为空且未指定 input_folder")
+        raw_files = find_input_files(input_folder)
     n = len(raw_files)
+    if n == 0:
+        raise ValueError("输入文件数为 0：没有可合成的帧")
+    if n < 4:
+        # 与各管线的合成门槛一致（去鬼影/中位数锚定至少 4 帧），提前报错
+        # 好过跑到重建期报一句误导性的"画面内容大幅移动"
+        raise ValueError(
+            f"输入仅 {n} 帧：多帧合成至少需要 4 帧，请补充连拍或改用单张最佳帧")
     print(f"  文件数: {n}")
     if not max_shift:
         try:
@@ -1893,8 +1955,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         sharp=sharp_scores, sharp_gate=sharp_gate,
     )
     # select_best_frames 会缩短 raw_files 但不回传筛选后的锐度分——
-    # 按原序索引映射回去，否则长度失配成常态（topk 截断必触发），
-    # 自动对比的"中位锐度帧"就永远退化成参考帧、名不副实
+    # selected_indices 是原始清单口径，按它映射回全量分数才能逐帧对应
+    # （此前索引错位，自动对比的"中位锐度帧"可能选到实际是糊片的帧）
     if sharp_scores is not None and len(sharp_scores) != len(raw_files):
         sharp_scores = [sharp_scores[i] for i in selected_indices]
     # 门控豁免参考帧，但重建不能锚在糊帧上（糊参考让所有帧的残差失真）：
@@ -1904,7 +1966,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         print(f"  [锐度门控] 参考帧锐度 {ref_score:.3f} 低于门限，保留帧中重选参考帧")
         ref_idx = find_best_ref_frame(raw_files, half_size=True)
         shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True)
-    print(f"  使用 {len(raw_files)} 帧, 参考帧: {ref_idx}")
+    print(f"  使用 {len(raw_files)} 帧, 参考帧: {raw_files[ref_idx].name}")
 
     # DNG 可用性判定（需在重建前定：决定解码色彩域）
     et = None
@@ -1935,7 +1997,9 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     # 主体内光度归一、细网格融合、按主体中位定标渲染。
     if use_subject_roi and not use_legacy and not k14_backend:
         try:
-            _g = read_raw_as_gray(all_frames[ref_idx], half_size=True)
+            # 注意 ref_idx 是筛选后清单的下标：all_frames 是全组清单，
+            # 混用会检测到别的帧上（锐度门控剔过中间帧时必然错位）
+            _g = read_raw_as_gray(raw_files[ref_idx], half_size=True)
             _subj = sr_moon.detect_bright_subject(_g)
         except Exception:
             _subj = None
@@ -1961,7 +2025,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     if k14_backend and use_dng and scale == 2 and len(all_frames) >= K14_MAX_FRAMES:
         # ===== K14 外挂引擎流程：分组/选帧/EXIF/交付归我们，对齐重建交给 K14 =====
         import shutil as _shutil
-        base = str(output_path).rsplit('.', 1)[0]
+        base = _output_base(output_path)
         ref_frame = raw_files[ref_idx]
         # K14 恰好吃 14 帧：从全组按高频能量（清晰度）排序取前 14，参考帧强制保留。
         # 内置选帧滤掉的大位移帧也参与排名——K14 自带对齐（Fast 大位移），给它们机会。
@@ -1994,11 +2058,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         big_rl = rl_deconvolve_u16(big, workers=threads)
         prev = render_srgb_preview(big_rl.astype(np.float32) / 65535.0, transform, stretch=True)
         del big, big_rl
-        ok, jpg_buf = cv2.imencode('.jpg', cv2.cvtColor(prev, cv2.COLOR_RGB2BGR),
-                                   [cv2.IMWRITE_JPEG_QUALITY, 90])
-        if ok:
-            Path(jpg_path).write_bytes(jpg_buf.tobytes())
-            copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
+        _write_jpg(jpg_path, prev)
+        copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
         print(f"  JPG:  {jpg_path} ({Path(jpg_path).stat().st_size/(1024*1024):.1f}MB, sRGB 预览)")
         _shutil.rmtree(work, ignore_errors=True)
         elapsed = time.time() - t0
@@ -2027,14 +2088,14 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                                                   workers=threads)
     print(f"  [计时] 重建合计 {time.time() - _t3:.1f}s")
 
-    base = str(output_path).rsplit('.', 1)[0]
+    base = _output_base(output_path)
     ref_frame = raw_files[ref_idx]
 
     if use_dng:
         # [4/4] Linear DNG 母版：不做锐化/降噪/gamma/自动拉伸，白平衡与调色留给 LR
         print("\n[4/4] 输出 Linear DNG 母版（线性数据，调色/降噪/锐化全部留给 LR）...")
         out_h, out_w = sr_result.shape[:2]
-        arr_u16 = (np.clip(sr_result, 0, 1) * 65535).astype(np.uint16)
+        arr_u16 = (np.clip(sr_result, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
         # 预览先渲染（同帧实测仿射 nocam->线性sRGB，含 as-shot WB）：DNG 内嵌
         # LR 默认渲染口径（不拉伸，Windows 图片看内嵌预览才不会与 LR 色彩不一致）；
         # JPG 用旧管观感口径（拉伸提亮，独立交付物）
@@ -2069,17 +2130,14 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         jpg_path = base + f'_{scale}x.jpg'
         if rl_sharpen:
             print("  JPG:  RL 反卷积锐化（12 iter, σ=1.0）...")
-            preview_jpg_src = rl_deconvolve_u16(
-                (np.clip(sr_result, 0, 1) * 65535).astype(np.uint16),
-                workers=threads).astype(np.float32) / 65535.0
+            # arr_u16 已在上面算好（母版同源数据），别再整图重算一遍
+            preview_jpg_src = rl_deconvolve_u16(arr_u16, workers=threads
+                                                ).astype(np.float32) / 65535.0
         else:
             preview_jpg_src = sr_result
         preview = render_srgb_preview(preview_jpg_src, transform, stretch=True)
-        ok, jpg_buf = cv2.imencode('.jpg', cv2.cvtColor(preview, cv2.COLOR_RGB2BGR),
-                                   [cv2.IMWRITE_JPEG_QUALITY, 90])
-        if ok:
-            Path(jpg_path).write_bytes(jpg_buf.tobytes())
-            copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
+        _write_jpg(jpg_path, preview)
+        copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
         jpg_mb = Path(jpg_path).stat().st_size / (1024*1024)
         print(f"  JPG:  {jpg_path} ({jpg_mb:.0f}MB, sRGB 预览)")
 
@@ -2188,7 +2246,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         k = float(master_scale) / float(scale)
         mh, mw = round(sr_result.shape[0] * k), round(sr_result.shape[1] * k)
         master = cv2.resize(sr_result, (mw, mh), interpolation=cv2.INTER_AREA)
-        master = (np.clip(master, 0, 1) * 65535).astype(np.uint16)
+        master = (np.clip(master, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
         master_path = f'{base}_{master_scale}x.tif'
         # zlib 无损压缩: 1.5x 母版约 250-350MB（全尺寸 2x 无压缩要 1GB）
         tifffile.imwrite(master_path, master, extratags=exif_tags, compression='zlib')
@@ -2203,24 +2261,18 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         # zlib 无损压缩（与 1.5x 母版一致）：2x 无压缩 16bit 动辄数百 MB~1GB，
         # 默认产物不该这么占磁盘（2026-10-26 用户定调：默认要适合大多数人）
         tiff_path = base + '.tif'
-        img_tiff = (np.clip(sr_result, 0, 1) * 65535).astype(np.uint16)
+        img_tiff = (np.clip(sr_result, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
         tifffile.imwrite(tiff_path, img_tiff, extratags=exif_tags, compression='zlib')
+        del img_tiff
         tiff_size = Path(tiff_path).stat().st_size / (1024*1024)
         if et and copy_exif_from_frame(et, ref_frame, tiff_path, width=out_w, height=out_h):
             print(f"  TIFF: {tiff_path} ({tiff_size:.0f}MB, 完整EXIF已继承)")
         else:
             print(f"  TIFF: {tiff_path} ({tiff_size:.0f}MB)")
 
-    # 保存 JPG（预览用）
+    # 保存 JPG（预览用；imencode+直写，中文路径安全，失败即抛清晰错误）
     jpg_path = base + f'_{scale}x.jpg'
-    img_jpg = (np.clip(sr_result, 0, 1) * 255).astype(np.uint8)
-    img_jpg = cv2.cvtColor(img_jpg, cv2.COLOR_RGB2BGR)
-    # cv2.imwrite 对非 ASCII 路径会静默失败，用 imencode + 直接写文件
-    ok, jpg_buf = cv2.imencode('.jpg', img_jpg, [cv2.IMWRITE_JPEG_QUALITY, 90])
-    if ok:
-        Path(jpg_path).write_bytes(jpg_buf.tobytes())
-    else:
-        print(f"  警告: JPG 编码失败")
+    _write_jpg(jpg_path, (np.clip(sr_result, 0, 1) * 255 + 0.5).astype(np.uint8))
 
     # 复制 EXIF 到 JPG：优先参考帧完整字段，回退 piexif 基础字段
     if et and copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h):

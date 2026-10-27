@@ -102,6 +102,15 @@ def align_frame(ref_img, target_img, dx, dy):
     return aligned
 
 
+def _read_gray_or_raise(path, half_size):
+    """read_raw_as_gray 的带上下文包装：解码失败时指明是哪个文件（长连拍里
+    裸异常只有底层报错，定位不到坏帧）。"""
+    try:
+        return read_raw_as_gray(path, half_size=half_size)
+    except Exception as exc:
+        raise RuntimeError(f"读帧失败: {path}（原因: {exc}）") from exc
+
+
 def find_best_ref_frame(raw_files, half_size=True):
     """
     找到最稳定的参考帧（位移最接近中位数的帧）
@@ -109,10 +118,12 @@ def find_best_ref_frame(raw_files, half_size=True):
     策略：用中间帧预对齐，选位移最接近中位数的帧作为最终参考帧
     """
     n = len(raw_files)
+    if n == 0:
+        raise ValueError("帧列表为空，无法选取参考帧")
     temp_ref = n // 2  # 临时用中间帧
 
     print(f"  预对齐（找最佳参考帧）...")
-    temp_ref_gray = read_raw_as_gray(raw_files[temp_ref], half_size=half_size)
+    temp_ref_gray = _read_gray_or_raise(raw_files[temp_ref], half_size)
 
     # 算每帧相对于中间帧的位移
     shifts = [(0.0, 0.0)] * n
@@ -120,7 +131,7 @@ def find_best_ref_frame(raw_files, half_size=True):
         if i == temp_ref:
             continue
         print(f"\r  预对齐: {i+1}/{n}", end="", flush=True)
-        tgt_gray = read_raw_as_gray(f, half_size=half_size)
+        tgt_gray = _read_gray_or_raise(f, half_size)
         dx, dy, _ = estimate_shift(temp_ref_gray, tgt_gray)
         if half_size:
             dx *= 2
@@ -158,10 +169,12 @@ def align_all_frames(raw_files, ref_idx, half_size=True):
                 供选帧阶段的糊片门控使用；复用本函数已解码的灰度图，零额外成本）
     """
     n = len(raw_files)
+    if n == 0:
+        raise ValueError("帧列表为空，无法对齐")
 
     # 读参考帧灰度
     print(f"  参考帧: {raw_files[ref_idx].name}")
-    ref_gray = read_raw_as_gray(raw_files[ref_idx], half_size=half_size)
+    ref_gray = _read_gray_or_raise(raw_files[ref_idx], half_size)
 
     shifts = [(0.0, 0.0)] * n
     sharp = [0.0] * n
@@ -171,7 +184,7 @@ def align_all_frames(raw_files, ref_idx, half_size=True):
         if i == ref_idx:
             continue
 
-        tgt_gray = read_raw_as_gray(f, half_size=half_size)
+        tgt_gray = _read_gray_or_raise(f, half_size)
         dx, dy, resp = estimate_shift(ref_gray, tgt_gray)
 
         # 如果半尺寸对齐，位移需要缩放

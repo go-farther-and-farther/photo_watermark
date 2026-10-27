@@ -311,11 +311,15 @@ def write_csv(frames: Sequence[Frame], path: Path) -> Path:
 
 
 def _thumb(path: Path, tile: int) -> np.ndarray:
-    """缩略图：优先用同名 JPG（快），否则解 RAW 半尺寸。"""
+    """缩略图：优先用同名 JPG（快）；侧车损坏或没有再解 RAW 半尺寸。"""
+    img = None
     side = sidecar_for(path)
     if side is not None:
-        img = _imread_unicode(side, cv2.IMREAD_REDUCED_COLOR_4)
-    else:
+        try:
+            img = _imread_unicode(side, cv2.IMREAD_REDUCED_COLOR_4)
+        except Exception:
+            img = None                                  # 侧车坏了退回解 RAW
+    if img is None:
         img = decode_gray(path)
         img = cv2.cvtColor(img.astype(np.uint8), cv2.COLOR_GRAY2BGR)
     h, w = img.shape[:2]
@@ -402,13 +406,11 @@ def delete_files(paths: Sequence[Path], recycle: bool = True) -> tuple[list[Path
                 failed.append(p)
         return done, failed
 
-    if len(paths) == 1:
-        _shell_recycle(paths)
-    else:
-        code = _shell_recycle(paths)
-        if code != 0:                                  # 批量失败时退回逐张
-            for p in paths:
-                _shell_recycle([p])
+    # 先整批交给资源管理器（一次撤销记录）；批量失败再退回逐张，成败最终以
+    # "文件是否还在原地"为准，不依赖 API 返回码细节
+    if _shell_recycle(paths) != 0:
+        for p in paths:
+            _shell_recycle([p])
     done = [p for p in paths if not p.exists()]
     failed = [p for p in paths if p.exists()]
     return done, failed
@@ -581,6 +583,8 @@ def main(argv=None) -> int:
     if not folder.is_dir():
         print(f'文件夹不存在：{folder}')
         return 2
+    # 回收站删除走 SHFileOperation，相对路径会按进程当前目录解析，转成绝对路径稳妥
+    folder = folder.resolve()
     after = args.after
     if args.ask_after and not after:
         try:
@@ -589,6 +593,13 @@ def main(argv=None) -> int:
         except EOFError:
             ans = ''
         after = ans.strip() or None
+    # 名字末尾没编号时 filter_files 认不出，筛选会静默失效，提前说一声
+    bad = [name for name, v in (('--after', after), ('--first', args.first),
+                                ('--last', args.last))
+           if v and _as_index(v) is None]
+    if bad:
+        print(f'[警告] {"、".join(bad)} 的值末尾看不出编号，对应筛选不会生效'
+              '（要形如 P1093278.RW2 或 1093278）')
     frames = build_frames(folder, after=after, first=args.first, last=args.last,
                           verbose=not args.quiet)
     if not frames:

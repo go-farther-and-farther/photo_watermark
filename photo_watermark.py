@@ -16,7 +16,6 @@
 import argparse
 import sys
 import os
-import re
 import threading
 import webbrowser
 import configparser
@@ -188,6 +187,9 @@ def parse_color(color_str) -> Tuple[int, int, int]:
             return tuple(int(v) for v in color_str)
         except (TypeError, ValueError):
             return (0, 0, 0)
+    if not isinstance(color_str, str):
+        # 非法类型（如 None/数字）：回退黑色，不让调用方在这里崩
+        return (0, 0, 0)
     colors = {
         'black': (0, 0, 0), 'white': (255, 255, 255),
         'red': (255, 0, 0), 'green': (0, 128, 0), 'blue': (0, 0, 255),
@@ -358,6 +360,17 @@ if getattr(sys, 'frozen', False) and not SHOW_CONSOLE_WINDOW:
 SUPPORTED_FORMATS = {'.jpg', '.jpeg', '.png', '.tiff', '.bmp'}
 
 
+def _strip_company_suffixes(brand_upper: str) -> str:
+    """去掉品牌名里的公司后缀词（CORPORATION/CORP./INC./LTD.）。
+
+    用于「品牌名与相机型号开头做前缀匹配」前的清洗
+    （如 NIKON CORPORATION → NIKON）；read_exif 与 wordmark 样式共用。
+    """
+    for word in ['CORPORATION', 'CORP.', 'INC.', 'LTD.']:
+        brand_upper = brand_upper.replace(word, '')
+    return brand_upper.strip()
+
+
 def read_exif(image_path: str) -> Dict[str, str]:
     """
     读取照片的EXIF信息
@@ -424,11 +437,7 @@ def read_exif(image_path: str) -> Dict[str, str]:
             model = model.replace('_', ' ')
             # 精简显示：只保留品牌核心词+型号
             if make and model:
-                # 去掉冗余词（大小写不敏感）
-                make_upper = make.upper()
-                for word in ['CORPORATION', 'CORP.', 'INC.', 'LTD.']:
-                    make_upper = make_upper.replace(word, '')
-                make_clean = make_upper.strip()
+                make_clean = _strip_company_suffixes(make.upper())
                 # 如果清理后的品牌词出现在型号开头，只用型号
                 if model.upper().startswith(make_clean):
                     exif_data['camera'] = model
@@ -989,8 +998,9 @@ def apply_white_border(
 
     # 绘制日期时间 + 自定义文字（第二行右侧）
     if datetime_text:
-        datetime_display = datetime_text.replace(':', '-', 2)[:10]
-        date_line = f"{datetime_display}  {custom_text}" if custom_text else datetime_display
+        # format_template 已把 {日期} 规范为 YYYY-MM-DD，这里不再二次替换/截断；
+        # 否则自定义模板里日期以外的文字（含冒号或超 10 字）会被误伤
+        date_line = f"{datetime_text}  {custom_text}" if custom_text else datetime_text
         bbox = draw.textbbox((0, 0), date_line, font=font)
         text_width = bbox[2] - bbox[0]
         date_x = right_x - text_width
@@ -1210,8 +1220,10 @@ def apply_blur_border(
     # ========== 创建模糊背景 ==========
 
     # 1. 先把原图缩小到 1/4（像素变 1/16，模糊速度快 16 倍）
-    small_w = width // BLUR_DOWNSAMPLE_FACTOR
-    small_h = height // BLUR_DOWNSAMPLE_FACTOR
+    # max(1, ...)：预览路径没有最小尺寸检查，宽度不足降采样系数的极小图
+    # 缩成 0 像素会让 resize 抛 ValueError
+    small_w = max(1, width // BLUR_DOWNSAMPLE_FACTOR)
+    small_h = max(1, height // BLUR_DOWNSAMPLE_FACTOR)
     small_image = image.resize((small_w, small_h), Image.Resampling.LANCZOS)
 
     # 2. 对小图做高斯模糊（半径可以大一点，因为图小）
@@ -1356,6 +1368,21 @@ def get_art_font(size: int, weight: float = 700.0):
     return font
 
 
+def _draw_text_with_soft_shadow(img, text, xy, font, text_color, text_shadow):
+    """在 RGBA 图上画一行带柔和阴影的文字（art/wordmark 样式共用）：
+    黑色文字单独成层、高斯模糊后偏移合成，再画彩色文字。
+    注意 img 必须是 RGBA 模式（直接在 RGB 上画带 alpha 的颜色会丢 alpha）。"""
+    from PIL import ImageFilter  # 阴影模糊用
+    fs = getattr(font, 'size', None) or 20
+    if text_shadow:
+        sh = Image.new('RGBA', img.size, (0, 0, 0, 0))
+        ImageDraw.Draw(sh).text(xy, text, font=font, fill=(0, 0, 0, 200))
+        sh = sh.filter(ImageFilter.GaussianBlur(radius=max(1.5, fs * 0.03)))
+        off = max(1, fs // 25)
+        img.alpha_composite(sh, (off, off))
+    ImageDraw.Draw(img).text(xy, text, font=font, fill=tuple(text_color) + (255,))
+
+
 def apply_art_style(
     image: Image.Image,
     exif_data: Dict[str, str],
@@ -1414,15 +1441,8 @@ def apply_art_style(
     font2 = get_font(max(12, int(width * params_ratio)))
 
     def _draw_with_shadow(text: str, xy: tuple, font):
-        """柔和阴影：黑色文字单独层模糊后偏移合成，再画彩色文字"""
-        fs = getattr(font, 'size', None) or 20
-        if text_shadow:
-            sh = Image.new('RGBA', img.size, (0, 0, 0, 0))
-            ImageDraw.Draw(sh).text(xy, text, font=font, fill=(0, 0, 0, 200))
-            sh = sh.filter(ImageFilter.GaussianBlur(radius=max(1.5, fs * 0.03)))
-            off = max(1, fs // 25)
-            img.alpha_composite(sh, (off, off))
-        ImageDraw.Draw(img).text(xy, text, font=font, fill=tuple(text_color) + (255,))
+        """柔和阴影：黑色文字单独层模糊后偏移合成，再画彩色文字（共用实现）"""
+        _draw_text_with_soft_shadow(img, text, xy, font, text_color, text_shadow)
 
     # 布局：底部中央（参考图版式：品牌大字在上，参数小字在下）
     gap = max(4, int(width * 0.006))
@@ -1495,10 +1515,7 @@ def apply_wordmark_style(
     # 机型部分：camera "NIKON Z7 2" → 去掉品牌前缀 → "Z7 2"
     model_part = ''
     camera = exif_data.get('camera', '')
-    brand_core = (exif_data.get('brand', '') or '').upper()
-    for w in ['CORPORATION', 'CORP.', 'INC.', 'LTD.']:
-        brand_core = brand_core.replace(w, '')
-    brand_core = brand_core.strip()
+    brand_core = _strip_company_suffixes((exif_data.get('brand', '') or '').upper())
     if brand_core and camera.upper().startswith(brand_core):
         model_part = camera[len(brand_core):].strip()
 
@@ -1539,15 +1556,8 @@ def apply_wordmark_style(
             font_model = get_art_font(int(round(target_h * target_h / hh)))
 
     def _draw_with_shadow(text: str, xy: tuple, font):
-        """柔和阴影：黑色文字单独层模糊后偏移合成，再画彩色文字"""
-        fs = getattr(font, 'size', None) or 20
-        if text_shadow:
-            sh = Image.new('RGBA', img.size, (0, 0, 0, 0))
-            ImageDraw.Draw(sh).text(xy, text, font=font, fill=(0, 0, 0, 200))
-            sh = sh.filter(ImageFilter.GaussianBlur(radius=max(1.5, fs * 0.03)))
-            off = max(1, fs // 25)
-            img.alpha_composite(sh, (off, off))
-        ImageDraw.Draw(img).text(xy, text, font=font, fill=tuple(text_color) + (255,))
+        """柔和阴影：黑色文字单独层模糊后偏移合成，再画彩色文字（共用实现）"""
+        _draw_text_with_soft_shadow(img, text, xy, font, text_color, text_shadow)
 
     # 布局：底部中央（字标+机型 在上，参数在下，自定义文字最后）
     gap = max(4, int(width * 0.006))
@@ -1705,8 +1715,8 @@ def process_single_image(
     output_path: str,
     style: str = 'strip',
     custom_text: str = '',
-        **kwargs,
-    ) -> str:
+    **kwargs,
+) -> str:
     """
     处理单张图片
 
@@ -1928,7 +1938,9 @@ def batch_process(
     if not image_files:
         print(f"[警告] 在 {input_dir} 中没有找到支持的图片文件")
         print(f"   支持格式: {', '.join(SUPPORTED_FORMATS)}")
-        return 0, 0, 0, 0
+        # 必须与签名/其余返回点一致返回三元组：调用方按 `s, t, _ =` 解包，
+        # 原 4 元组会让"空文件夹批量处理"直接 ValueError 崩溃
+        return 0, 0, 0.0
 
     print(f"找到 {len(image_files)} 张图片")
 
@@ -2296,7 +2308,8 @@ class ToolTip:
 
 def open_settings_window(parent=None, preview_photo='', preview_styles='', preview_brand='') -> bool:
     """
-    打开设置窗口，所有设置保存到 水印设置.ini 并立即生效
+    打开设置窗口，所有设置保存到个人配置 用户设置.ini（不覆盖默认配置
+    水印设置.ini）并立即生效
 
     Args:
         parent: 父窗口（设置窗口作为其子窗口）
@@ -3032,7 +3045,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     GRADE_TEMPLATES[_EDIT] = _grade_edit_vars()
     v_grade_preview.set(v_grade.get())
 
-    f5 = ttk.LabelFrame(outer, text=" 实时预览（六种样式同步更新） ", padding=8)
+    f5 = ttk.LabelFrame(outer, text=" 实时预览（全部样式同步更新） ", padding=8)
     f5.grid(row=0, column=1, sticky='ns')
     pv_cells = {}     # style -> (canvas, caption_label)
     pv_img_ids = {}   # style -> canvas item id
@@ -3049,7 +3062,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         _cap.pack(fill='x')
         pv_cells[key] = (_cv, _cap)
         pv_img_ids[key] = _cv.create_image(102, 70, image='')
-    ttk.Label(f5, text="调整滑杆、颜色、位置或签名，\n六种样式会同步更新（保存后生效）",
+    ttk.Label(f5, text="调整滑杆、颜色、位置或签名，\n各样式会同步更新（保存后生效）",
               foreground='#666666').pack(anchor='w', pady=(6, 0))
 
     # ===== 底部按钮 =====
@@ -3189,7 +3202,7 @@ def choose_style_gui(default_style: str = '') -> str:
     # 版本 + GitHub 链接
     footer = tk.Frame(frame)
     footer.pack(fill='x', pady=(14, 0))
-    gh_lb = tk.Label(footer, text=f"GitHub 主页（源码/更新）", fg='#2b579a', cursor='hand2',
+    gh_lb = tk.Label(footer, text="GitHub 主页（源码/更新）", fg='#2b579a', cursor='hand2',
                      font=small_font)
     gh_lb.pack(side='left')
     gh_lb.bind('<Button-1>', lambda e: webbrowser.open(PROJECT_URL))
@@ -4186,6 +4199,19 @@ def main():
         """,
     )
 
+    def _int_range(lo, hi, name):
+        """argparse 数值参数范围校验：非法输入给可读的中文提示，
+        而不是把超范围值传给 PIL 后在处理阶段报一长串错误"""
+        def _check(value):
+            try:
+                iv = int(value)
+            except ValueError:
+                raise argparse.ArgumentTypeError(f'{name} 需要是整数，收到: {value!r}')
+            if not lo <= iv <= hi:
+                raise argparse.ArgumentTypeError(f'{name} 需在 {lo}-{hi} 之间，收到: {iv}')
+            return iv
+        return _check
+
     parser.add_argument(
         'input',
         nargs='*',
@@ -4225,13 +4251,13 @@ def main():
     )
     parser.add_argument(
         '--opacity',
-        type=int,
+        type=_int_range(0, 255, '--opacity 透明度'),
         default=TRANSPARENT_OPACITY,
         help='半透明水印的透明度（0-255）',
     )
     parser.add_argument(
         '--quality',
-        type=int,
+        type=_int_range(1, 100, '--quality JPEG质量'),
         default=JPEG_QUALITY,
         help='JPEG输出质量（1-100）',
     )
@@ -4266,6 +4292,12 @@ def main():
         global GRADE_TEMPLATE, GRADE_STRENGTH
         if args.grade is not None:
             GRADE_TEMPLATE = args.grade
+            if (args.grade != color_grade.OFF_TEMPLATE
+                    and args.grade not in GRADE_TEMPLATES):
+                # _apply_grade 对未知名静默跳过：不提示的话用户以为调色已生效
+                names = '、'.join(color_grade.template_names(GRADE_TEMPLATES))
+                print(f"[警告] 未找到调色模板「{args.grade}」，本次不调色")
+                print(f"   可用模板: {names}")
         if args.grade_strength is not None:
             GRADE_STRENGTH = max(0, min(100, int(args.grade_strength)))
         print(f"  调色模板: {GRADE_TEMPLATE}（强度 {GRADE_STRENGTH}）")
@@ -4547,7 +4579,8 @@ def main():
                 notify("完成", msg)
 
         else:
-            notify("错误", f"无效的输入路径 - {args.input}", is_error=True)
+            # 用实际处理的路径报错：GUI 模式下 args.input 是 None，打印出来误导
+            notify("错误", f"无效的输入路径 - {input_path}", is_error=True)
             sys.exit(1)
 
         # 命令行模式：处理一次后退出
@@ -4591,7 +4624,11 @@ def main():
             print("=" * 50)
             print("处理完成！")
             print("=" * 50)
-            input("按回车键关闭...")
+            try:
+                input("按回车键关闭...")
+            except (EOFError, OSError):
+                # stdin 不可用（管道/无控制台启动）时跳过等待，避免裸 traceback
+                pass
 
 
 if __name__ == '__main__':

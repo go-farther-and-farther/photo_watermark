@@ -149,9 +149,7 @@ def _fmt_exposure(val):
         f = float(s)
     except ValueError:
         return s
-    if f >= 1:
-        return f'{f:g}s'
-    return f'{f:g}s'
+    return f'{f:g}s'      # 小数直出（0.5s / 30s）；分数形式已由上面的分支处理
 
 
 def _fmt_focal(val):
@@ -243,7 +241,10 @@ def _read_with_exiftool(path, exe):
     except json.JSONDecodeError:
         result['error'] = 'ExifTool 输出解析失败'
         return result
-    entry = data[0] if isinstance(data, list) else data
+    if isinstance(data, list):
+        entry = data[0] if data else {}   # 空列表（罕见）：按"无任何标签"走兜底判定
+    else:
+        entry = data
 
     stderr = proc.stderr.decode('utf-8', errors='replace').strip()
     has_tags = any(k in entry for k in
