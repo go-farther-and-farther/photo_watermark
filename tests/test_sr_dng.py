@@ -276,7 +276,7 @@ class TestDngMasterScale:
 
         用 JPG 连拍模拟 RAW 组（把 .jpg 临时算作 RAW 扩展名），
         只验证输出分支/尺寸/命名，不真写 DNG。命名口径 f'{ms:g}x'
-        （1.5→'1.5x'、1.2→'1.2x'，GUI 侧 _unique_base 必须同款）。
+        （1.5→'1.5x'、1.2→'1.2x'，批量登记/恢复按此命名验收）。
         """
         sys.path.insert(0, str(PROJECT_ROOT / 'tests'))
         from test_sr import _base_image, _warp

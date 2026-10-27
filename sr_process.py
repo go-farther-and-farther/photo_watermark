@@ -162,16 +162,80 @@ def copy_exif_from_frame(exiftool, ref_path, target_path, width, height):
         '-overwrite_original', '-q', str(target_path)]).returncode == 0
 
 
+def _atomic_write(path, writer):
+    """成品原子落盘：先写同目录 .part 临时文件，成功后 os.replace 原子替换。
+
+    中断（崩溃/关窗）最多留下 .part 垃圾，不会出现"半截文件顶着成品名
+    被登记表误判为成功"。临时名保留原扩展名（xxx.part.png）——PIL 按扩展名
+    推断格式、exiftool 靠它识别文件类型，丢了扩展名两边都会失败。
+    writer 接收临时路径字符串；失败时清理临时文件。"""
+    path = Path(path)
+    tmp = path.with_name(path.stem + '.part' + path.suffix)
+    try:
+        writer(str(tmp))
+        tmp.replace(path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def _write_jpg(path, rgb_u8, quality=90):
     """JPG 落盘（RGB u8 入参）：cv2.imwrite 不认非 ASCII 路径，统一走 imencode+直写。
 
     编码失败抛 RuntimeError 并带路径——旧逻辑只打印警告后继续，
-    随后 stat 不存在的文件只会抛一个莫名的 FileNotFoundError。"""
+    随后 stat 不存在的文件只会抛一个莫名的 FileNotFoundError。
+    原子替换：断点恢复要求成品要么完整要么不存在。"""
     ok, buf = cv2.imencode('.jpg', cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2BGR),
                            [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise RuntimeError(f"JPG 编码失败: {path}")
-    Path(path).write_bytes(buf.tobytes())
+    data = buf.tobytes()
+    _atomic_write(path, lambda tmp: Path(tmp).write_bytes(data))
+
+
+def verify_sr_output(path):
+    """成品验收：可读 + 尺寸 + 位深。断点恢复据此判断"输出验收通过"才允许跳过。
+
+    JPG/PNG 全解码（十几 MB，代价可忽略）；TIF/DNG 只读头部元数据——
+    数百 MB 的 16bit 母版不必为验收整载。DNG 特别要求存在 16bit 序列
+    （LinearRaw 丢了就只剩预览，等于废品）。
+    返回 (True, info) / (False, 原因)；info = {"width","height","bits","bytes"}。"""
+    path = Path(path)
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return False, "文件缺失或为空"
+        suffix = path.suffix.lower()
+        if suffix in ('.jpg', '.jpeg', '.png'):
+            img = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8),
+                               cv2.IMREAD_COLOR)
+            if img is None:
+                return False, "图像解码失败（文件损坏）"
+            h, w = img.shape[:2]
+            bits = 8
+        else:
+            import tifffile
+            with tifffile.TiffFile(str(path)) as tf:
+                if suffix == '.dng':
+                    series = [s for s in tf.series
+                              if s.dtype == np.uint16 and len(s.shape) >= 2]
+                    if not series:
+                        return False, "DNG 中没有 16bit LinearRaw 序列"
+                else:
+                    series = [s for s in tf.series if len(s.shape) >= 2]
+                    if not series:
+                        return False, "TIF 中没有图像序列"
+                s = max(series, key=lambda s: int(np.prod(s.shape)))
+                h, w = int(s.shape[0]), int(s.shape[1])
+                bits = int(s.dtype.itemsize * 8) if s.dtype else 0
+    except OSError as exc:
+        return False, f"读取失败：{exc}"
+    except Exception as exc:                              # noqa: BLE001
+        return False, f"解析失败：{type(exc).__name__}: {exc}"
+    return True, {"width": w, "height": h, "bits": bits,
+                  "bytes": path.stat().st_size}
 
 
 def _output_base(output_path):
@@ -546,29 +610,42 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
     prev_comp = None if preview_compression is None else 'jpeg'
     prev_args = None if preview_compression is None else {
         'level': 88, 'outcolorspace': 'rgb'}   # JPEG 必须保持 photometric=2（Adobe 惯例）
-    with tifffile.TiffWriter(str(path)) as tw:
-        tw.write(prev, photometric=2, compression=prev_comp,
-                 compressionargs=prev_args,
-                 planarconfig='CONTIG', subfiletype=1, subifds=1,
-                 resolution=(72, 72))
-        tw.write(arr_u16, photometric=34892, compression=compression,
-                 compressionargs=compressionargs,
-                 planarconfig='CONTIG', subfiletype=0, tile=(tile, tile))
-    m = ' '.join(f'{float(v):.6g}' for v in np.asarray(color_matrix).ravel())
-    n = ' '.join(f'{float(v):.6g}' for v in as_shot_neutral)
-    cmd = [f'-DNGVersion={dng_version}',
-           f'-DNGBackwardVersion={dng_version}',
-           f'-UniqueCameraModel={camera_model}',
-           f'-ColorMatrix1={m}',
-           '-CalibrationIlluminant1=D65',
-           f'-AsShotNeutral={n}',
-           '-BaselineExposure=0', '-BaselineNoise=0', '-BaselineSharpness=0',
-           f'-RawDataUniqueID={uuid.uuid4().hex}',
-           '-IFD0:Orientation#=1',
-           '-overwrite_original', '-q', str(path)]
-    if orig_raw_name:
-        cmd.insert(len(cmd) - 2, f'-OriginalRawFileName={orig_raw_name}')
-    return run_exiftool(exiftool, cmd).returncode == 0
+    # 原子落盘：tifffile 写 .part 临时文件 → exiftool 对临时文件补标签 →
+    # 全部成功才替换成成品名。中断不会留下顶着成品名的半截 DNG
+    #（断点恢复据此才敢相信登记表）。exiftool 必须在替换前跑：它要改文件内容。
+    tmp = path.with_name(path.stem + '.part' + path.suffix)
+    try:
+        with tifffile.TiffWriter(str(tmp)) as tw:
+            tw.write(prev, photometric=2, compression=prev_comp,
+                     compressionargs=prev_args,
+                     planarconfig='CONTIG', subfiletype=1, subifds=1,
+                     resolution=(72, 72))
+            tw.write(arr_u16, photometric=34892, compression=compression,
+                     compressionargs=compressionargs,
+                     planarconfig='CONTIG', subfiletype=0, tile=(tile, tile))
+        m = ' '.join(f'{float(v):.6g}' for v in np.asarray(color_matrix).ravel())
+        n = ' '.join(f'{float(v):.6g}' for v in as_shot_neutral)
+        cmd = [f'-DNGVersion={dng_version}',
+               f'-DNGBackwardVersion={dng_version}',
+               f'-UniqueCameraModel={camera_model}',
+               f'-ColorMatrix1={m}',
+               '-CalibrationIlluminant1=D65',
+               f'-AsShotNeutral={n}',
+               '-BaselineExposure=0', '-BaselineNoise=0', '-BaselineSharpness=0',
+               f'-RawDataUniqueID={uuid.uuid4().hex}',
+               '-IFD0:Orientation#=1',
+               '-overwrite_original', '-q', str(tmp)]
+        if orig_raw_name:
+            cmd.insert(len(cmd) - 2, f'-OriginalRawFileName={orig_raw_name}')
+        ok = run_exiftool(exiftool, cmd).returncode == 0
+        if ok:
+            tmp.replace(path)
+        else:
+            tmp.unlink(missing_ok=True)
+        return ok
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def find_input_files(folder_path):
@@ -1019,7 +1096,8 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
       5. 按主体中位定标渲染：黑主导画面绝不能按全帧分位定白点（白饼根因）
       6. 去卷积 σ 由盘缘 ESF 实测（不是拍脑袋 1.0px）
 
-    成功返回 True；检测/输入不满足时返回 False，由调用方回退通用管线。
+    成功返回 {'jpg': 路径, 'master': 路径或 None}（成品路径表，供断点恢复
+    验收登记）；检测/输入不满足时返回 False，由调用方回退通用管线。
 
     ref_idx 为保留参数：本路径内部按盘缘宽度自选最锐帧做参考，
     不使用外部传入的参考帧（别依赖它选中传入的那帧）。
@@ -1193,6 +1271,7 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
     base = _output_base(output_path)
     jpg_path = f"{base}_{scale:g}x.jpg"
     _write_jpg(jpg_path, (final * 255 + 0.5).astype(np.uint8), quality=95)
+    dng_path = None
     if use_dng and et and dng_meta and as_shot_neutral is not None:
         dng_path = f"{base}_{scale:g}x.dng"
         if not write_linear_dng(dng_path, fused_u16, dng_meta['matrix'], as_shot_neutral,
@@ -1209,7 +1288,8 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
     print(f"完成！ {len(keep)} 帧主体堆栈（x{scale:g}，{out_w}x{out_h}）")
     print(f"耗时: {time.time() - t0:.1f} 秒")
     print(f"{'=' * 60}")
-    return True
+    # 成品路径表（真值）：断点恢复的验收/登记直接用它，不靠命名式去猜
+    return {'jpg': jpg_path, 'master': dng_path}
 
 
 def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camera_linear=False,
@@ -1870,7 +1950,7 @@ def _render_compare(single_rgb, composite_rgb, labels, out_png, long_side=2200):
     canvas = quad_compare.compose_grid(list(zip(labels[:2], panels)), title=labels[2])
     out_png = Path(out_png)
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out_png)
+    _atomic_write(out_png, canvas.save)
     return out_png
 
 
@@ -2182,7 +2262,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
               f"{mw}x{mh} (DNG 母版)")
         print(f"耗时: {elapsed:.1f} 秒")
         print(f"{'=' * 60}")
-        return
+        return {'jpg': jpg_path, 'master': dng_path}
 
     # 后处理
     print("\n[4/4] 后处理...")
@@ -2257,6 +2337,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
 
     # 保存调色母版与 JPG（母版可选缩放 TIF，LR/PS 可完整调色；JPG 全尺寸分享用）
     exif_tags = build_tiff_exif_tags(exif_data)
+    master_path = tiff_path = None   # 二选一：缩母版 TIF 或全尺寸 TIF（返回值用）
     if master_scale and float(master_scale) < float(scale):
         k = float(master_scale) / float(scale)
         mh, mw = round(sr_result.shape[0] * k), round(sr_result.shape[1] * k)
@@ -2264,7 +2345,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         master = (np.clip(master, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
         master_path = f'{base}_{master_scale}x.tif'
         # zlib 无损压缩: 1.5x 母版约 250-350MB（全尺寸 2x 无压缩要 1GB）
-        tifffile.imwrite(master_path, master, extratags=exif_tags, compression='zlib')
+        _atomic_write(master_path, lambda tmp: tifffile.imwrite(
+            tmp, master, extratags=exif_tags, compression='zlib'))
         if et and copy_exif_from_frame(et, ref_frame, master_path, width=mw, height=mh):
             print(f"  调色母版 TIF: {master_path} ({mw}x{mh}, "
                   f"{Path(master_path).stat().st_size/(1024*1024):.0f}MB, 完整EXIF已继承)")
@@ -2277,7 +2359,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         # 默认产物不该这么占磁盘（2026-10-26 用户定调：默认要适合大多数人）
         tiff_path = base + '.tif'
         img_tiff = (np.clip(sr_result, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
-        tifffile.imwrite(tiff_path, img_tiff, extratags=exif_tags, compression='zlib')
+        _atomic_write(tiff_path, lambda tmp: tifffile.imwrite(
+            tmp, img_tiff, extratags=exif_tags, compression='zlib'))
         del img_tiff
         tiff_size = Path(tiff_path).stat().st_size / (1024*1024)
         if et and copy_exif_from_frame(et, ref_frame, tiff_path, width=out_w, height=out_h):
@@ -2326,6 +2409,175 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     print(f"完成！ {orig_w}x{orig_h} → {sr_w}x{sr_h}")
     print(f"耗时: {elapsed:.1f} 秒")
     print(f"{'=' * 60}")
+    return {'jpg': jpg_path, 'master': master_path or tiff_path}
+
+
+def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
+              log=None, progress=None):
+    """断点可恢复的逐组批量合成：GUI 与外部编排共用的主线入口。
+
+    groups: [(标签, [帧文件路径...]), ...]。标签即成品文件名前缀（如 "组01_153833"），
+    **必须跨次运行稳定**——恢复靠它和登记表对上号；不含路径分隔符、不以
+    其他组的标签为前缀（组号用两位数字保证）。
+    process_kwargs: 透传 process() 的公共参数（scale/max_frames/use_deghost/...）；
+    threads 不参与参数指纹（只影响快慢，不影响输出内容）。
+    compare_out: 是否顺带生成同管线对比图（不参与指纹与验收）。
+    log: 逐行日志回调（默认 print）；progress: 每组结束回调(已完成组数)。
+
+    恢复规则（每组独立判定，详见 devdocs/批量恢复.md）：
+      - 登记表 .sr_done.json 中 status=ok、参数指纹一致、且全部成品通过
+        verify_sr_output 验收（尺寸/位深与登记时一致）→ 跳过；
+      - 参数指纹不同 → 明确提示后重新处理；
+      - 成品缺失/损坏/与登记不符 → 明确提示后重新处理；
+      - 旧格式登记（无参数指纹）→ 无法证明参数一致，重新处理。
+    成品全部经临时文件+原子替换落盘（_write_jpg/_atomic_write/write_linear_dng），
+    中断最多留 .part 垃圾，不会出现半成品顶着成品名被登记表误判成功。
+    每组结束立即把结果写入登记表（原子替换），单组失败/不适用不中断整批。
+    返回汇总 dict：{ok, skipped, failed, unsuitable, seconds, failures}。
+    """
+    from sr_suggest import (group_fingerprint, load_done_registry,
+                            params_fingerprint, record_group)
+    say = log or print
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    kwargs = dict(process_kwargs or {})
+    pfp = params_fingerprint({k: v for k, v in kwargs.items() if k != 'threads'})
+    summary = {'ok': 0, 'skipped': 0, 'failed': 0, 'unsuitable': 0,
+               'seconds': 0.0, 'failures': []}
+    n = len(groups)
+    t_batch = time.time()
+    say(f"批量合成 {n} 组 → {out_dir}")
+
+    for k, (label, files) in enumerate(groups, 1):
+        if not label or '/' in label or '\\' in label:
+            raise ValueError(f"组标签不合法（须为不含路径分隔符的文件名前缀）：{label!r}")
+        fp = group_fingerprint([Path(p) for p in files])
+        reg = load_done_registry(out_dir)      # 每组重读：上一组刚原子改写过
+        entry = reg.get(fp) or {}
+        base = out_dir / label
+
+        # ---- 恢复判定：输入指纹已含文件名+大小，这里再核对参数与成品 ----
+        if entry.get('status') == 'ok':
+            if entry.get('params_fp') != pfp:
+                say(f"[{k}/{n}] {label}: 参数与上次不同，重新处理")
+            else:
+                paths = [Path(entry[key]) for key in ('jpg', 'tif') if entry.get(key)]
+                saved = entry.get('verify') or {}
+                bad = []
+                for p in paths:
+                    ok, info = verify_sr_output(p)
+                    if not ok:
+                        bad.append(f"{p.name}: {info}")
+                        continue
+                    rec = saved.get(p.name) or {}
+                    if (rec.get('width'), rec.get('height'), rec.get('bits')) != \
+                            (info['width'], info['height'], info['bits']):
+                        bad.append(f"{p.name}: 尺寸/位深与登记时不符（{info}）")
+                if not paths:
+                    bad.append("登记表里没有成品路径")
+                if not bad:
+                    last = entry.get('seconds')
+                    say(f"[{k}/{n}] {label}: 已完成且输出验收通过，跳过"
+                        + (f"（上次 {last:.0f}s）" if last else ""))
+                    summary['skipped'] += 1
+                    if progress:
+                        progress(k)
+                    continue
+                say(f"[{k}/{n}] {label}: 输出验收未通过，重新处理（{'；'.join(bad)}）")
+        elif entry.get('status') in ('failed', 'skipped'):
+            say(f"[{k}/{n}] {label}: 上次未完成（{entry.get('error', '原因不明')}），重试")
+
+        # ---- 处理单组 ----
+        say(f"[{k}/{n}] {label}: 合成中…（{len(files)} 帧）")
+        t0 = time.time()
+        try:
+            outputs = process(files=[Path(p) for p in files],
+                              output_path=str(base) + '.tif',
+                              compare_out=compare_out, **kwargs)
+        except ValueError as e:
+            # 不适用（内容在动/帧数不足等）：不是故障，登记原因后不再反复重试
+            summary['unsuitable'] += 1
+            summary['failures'].append((label, f"不适用：{e}"))
+            say(f"  [跳过] {e}")
+            record_group(out_dir, fp, status='skipped', params_fp=pfp,
+                         seconds=time.time() - t0, error=str(e), label=label,
+                         sources=[p.name for p in files])
+            if progress:
+                progress(k)
+            continue
+        except Exception as e:                                # noqa: BLE001
+            summary['failed'] += 1
+            reason = str(e) or type(e).__name__
+            summary['failures'].append((label, f"失败：{reason}"))
+            say(f"  [失败] {reason}")
+            record_group(out_dir, fp, status='failed', params_fp=pfp,
+                         seconds=time.time() - t0, error=reason, label=label,
+                         sources=[p.name for p in files])
+            if progress:
+                progress(k)
+            continue
+        secs = time.time() - t0
+
+        # ---- 收集成品路径：process 的真值返回优先，认不出再按命名式兜底 ----
+        outs = {}
+        if isinstance(outputs, dict) and outputs.get('jpg'):
+            outs['jpg'] = Path(outputs['jpg'])
+            if outputs.get('master'):
+                outs['master'] = Path(outputs['master'])
+        else:
+            # K14 外挂引擎等未改造的分支：按成品命名式匹配（标签前缀须唯一）
+            say("  [提示] process 未返回成品路径，按命名式匹配成品")
+            cands = sorted(out_dir.glob(f'{label}*.jpg'))
+            masters = sorted(out_dir.glob(f'{label}*.tif')) + \
+                sorted(out_dir.glob(f'{label}*.dng'))
+            if cands:
+                outs['jpg'] = cands[0]
+            if masters:
+                outs['master'] = masters[0]
+
+        # ---- 输出验收：可读 + 尺寸 + 位深，通过才记成功 ----
+        verify, bad = {}, []
+        for role, p in outs.items():
+            ok, info = verify_sr_output(p)
+            verify[p.name] = info if ok else {'error': str(info)}
+            if not ok:
+                bad.append(f"{p.name}: {info}")
+        if 'jpg' not in outs:
+            bad.append("找不到成品 JPG")
+        if bad:
+            reason = "输出验收未通过：" + "；".join(bad)
+            summary['failed'] += 1
+            summary['failures'].append((label, reason))
+            say(f"  [失败] {reason}")
+            record_group(out_dir, fp, status='failed', params_fp=pfp,
+                         seconds=secs, error=reason, verify=verify, label=label,
+                         sources=[p.name for p in files])
+            if progress:
+                progress(k)
+            continue
+
+        record_group(out_dir, fp, status='ok', jpg=outs['jpg'],
+                     tif=outs.get('master'), params_fp=pfp, seconds=secs,
+                     verify=verify, label=label,
+                     sources=[p.name for p in files])
+        summary['ok'] += 1
+        say(f"  完成 {secs:.0f}s -> {outs['jpg'].name}"
+            + (f" / {outs['master'].name}" if 'master' in outs else ""))
+        if progress:
+            progress(k)
+
+    summary['seconds'] = time.time() - t_batch
+    say("\n==== 批量收尾 ====")
+    say(f"成功 {summary['ok']} / 跳过(已完成) {summary['skipped']} / "
+        f"失败 {summary['failed']} / 不适用 {summary['unsuitable']}"
+        f"，总耗时 {summary['seconds']:.0f}s")
+    if summary['failures']:
+        say("未完成清单：")
+        for lbl, why in summary['failures']:
+            say(f"  {lbl}: {why}")
+    else:
+        say("全部组完成。")
+    return summary
 
 
 def main():
