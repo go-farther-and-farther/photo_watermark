@@ -109,6 +109,15 @@ def group_fingerprint(files):
     return hashlib.sha1("\n".join(names).encode("utf-8")).hexdigest()
 
 
+def params_fingerprint(params):
+    """参数指纹：process 关键字的稳定序列化哈希。
+
+    与组指纹配合构成断点恢复的跳过依据——输入一致且参数一致才允许跳过，
+    任何影响输出的参数变了都必须重跑（threads 等不影响输出的项由调用方剔除）。"""
+    blob = json.dumps(params, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()
+
+
 def load_done_registry(output_dir):
     """读输出文件夹的已完成清单；不存在或损坏返回空 dict"""
     p = Path(output_dir) / DONE_FILENAME
@@ -122,13 +131,37 @@ def load_done_registry(output_dir):
 
 def record_done(output_dir, fingerprint, jpg, tif=None):
     """合成成功后写入清单（临时文件+原子替换）"""
+    record_group(output_dir, fingerprint, status="ok", jpg=jpg, tif=tif)
+
+
+def record_group(output_dir, fingerprint, *, status, jpg=None, tif=None,
+                 params_fp=None, seconds=None, verify=None, error=None, **extra):
+    """登记一组的处理结果到 .sr_done.json（临时文件+原子替换，逐组即时落盘）。
+
+    断点恢复的数据源：status='ok' 且参数指纹一致且输出验收通过的组，下次
+    批量运行才允许跳过；failed/skipped 也登记（含原因），中断重跑时能分清
+    "没跑到的"和"跑过但失败的"。旧格式条目（无 status 字段）保持兼容：
+    judge_group 仍按 jpg 存在判 done，批量恢复则视为"参数不明"重新处理。
+    extra 接收 label 等描述字段，原样存档便于人读。"""
     output_dir = Path(output_dir)
     reg = load_done_registry(output_dir)
-    reg[fingerprint] = {
-        "jpg": str(jpg),
-        "tif": str(tif) if tif else None,
+    entry = reg.get(fingerprint, {})
+    entry.update({
+        "status": status,
+        "jpg": str(jpg) if jpg else entry.get("jpg"),
+        "tif": str(tif) if tif else entry.get("tif"),
         "time": datetime.datetime.now().isoformat(timespec="seconds"),
-    }
+    })
+    if params_fp:
+        entry["params_fp"] = params_fp
+    if seconds is not None:
+        entry["seconds"] = round(float(seconds), 1)
+    if verify is not None:
+        entry["verify"] = verify
+    if error:
+        entry["error"] = str(error)
+    entry.update(extra)
+    reg[fingerprint] = entry
     tmp = output_dir / (DONE_FILENAME + '.tmp')
     tmp.write_text(json.dumps(reg, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(output_dir / DONE_FILENAME)

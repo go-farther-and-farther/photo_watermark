@@ -38,7 +38,7 @@ from ui_common import apply_theme, place_window
 
 sys.path.insert(0, str(Path(__file__).parent))
 import sr_suggest
-from sr_suggest import scan_and_judge, group_fingerprint, record_done
+from sr_suggest import scan_and_judge
 
 # 判定 -> (表格显示, 着色 tag)
 STATUS_DISPLAY = {
@@ -447,24 +447,6 @@ class App:
         self._work = threading.Thread(target=work, daemon=True)
         self._work.start()
 
-    def _unique_base(self, dst, tstr, gi, scale, master, use_dng):
-        """输出名冲突时追加 _2/_3（已合成的组重做时会走到这里）"""
-        n = 1
-        while True:
-            suffix = '' if n == 1 else f'_{n}'
-            base = Path(dst) / f'组{gi:02d}_{tstr}{suffix}'
-            taken = [Path(f'{base}_{scale}x.jpg')]
-            if master:
-                # DNG 勾选但 JPG 组会回退 TIF：两种后缀都算占用
-                taken += [Path(f'{base}_{master}x.dng'), Path(f'{base}_{master}x.tif')]
-            elif use_dng:
-                taken += [Path(f'{base}_{scale}x.dng'), Path(f'{base}.tif')]
-            else:
-                taken.append(Path(f'{base}.tif'))
-            if not any(p.exists() for p in taken):
-                return base
-            n += 1
-
     def _pick_k14(self):
         f = filedialog.askopenfilename(
             title='选择 Jiangtherapee 的 jsr_fast_k14_backend.exe',
@@ -509,7 +491,6 @@ class App:
         # 2.0 == 输出倍率：process 视为不缩母版；命名标签与 process 的
         # f'{ms:g}x' 口径一致（1.5→'1.5x'、1.2→'1.2x'、2.0 走全尺寸分支）
         master = None if master_v >= scale else master_v
-        master_lbl = f'{master_v:g}'
         deghost = self.var_deghost.get()
         rl = self.var_rl.get()
         enhance = self.var_enhance.get()
@@ -545,66 +526,32 @@ class App:
         def work():
             try:
                 import contextlib
-                import re
-                from sr_process import process
-                total = len(sel)
-                for k, gi in enumerate(sel, 1):
+                from sr_process import run_batch
+                # 标签跨次运行必须稳定（组号+开始时间）：断点恢复靠标签和
+                # 登记表对号。不再用 _unique_base 追 _2/_3——同名=同一组，
+                # 重跑本就该覆盖旧成品（成品验收通过才会被跳过）。
+                groups = []
+                for gi in sel:
                     v = self.verdicts[gi - 1]
-                    fp = group_fingerprint(v.files)
                     tstr = datetime.datetime.fromtimestamp(v.start_time).strftime('%H%M%S') \
                         if v.start_time else f'{gi:02d}0000'
-                    base = self._unique_base(dst, tstr, gi, scale,
-                                             master_lbl if master else None, use_dng)
-                    self.q.put(f'[{k}/{total}] 组{gi:02d} {len(v.files)}帧: 合成中…')
-                    self.q.put(('pb', k - 1))
-                    buf = _LiveLog(self.q)      # 实时日志：完成行进日志、\r 进度进状态栏
-                    try:
-                        with contextlib.redirect_stdout(buf):
-                            # 文件清单直传：不再拷贝临时文件夹（省时省盘）
-                            process(files=list(v.files), output_path=str(base) + '.tif',
-                                    scale=scale,
-                                    max_frames=topk,
-                                    use_deghost=deghost,
-                                    sharpen=sharpen,
-                                    threads=threads,
-                                    master_scale=master,
-                                    output_dng=use_dng,
-                                    rl_sharpen=rl,
-                                    k14_backend=(k14 if use_k14 else None),
-                                    use_homography=enhance,
-                                    use_noise_weight=enhance,
-                                    use_local_align=enhance,
-                                    compare_out=compare_out)
-                        m = re.search(r'耗时: ([\d.]+)', buf.getvalue())
-                        t = f'{float(m.group(1)):.0f}s' if m else '?'
-                    except ValueError as e:
-                        self.q.put(f'  [跳过] {e}')
-                        continue
-                    except Exception as e:
-                        # 个别异常 str() 为空（裸 RuntimeError 等），补类型名避免日志只剩"[失败] "
-                        self.q.put(f'  [失败] {e or type(e).__name__}')
-                        continue
-                    finally:
-                        self.q.put(('pb', k))
-                    jpg = Path(f'{base}_{scale}x.jpg')
-                    kept_master = None
-                    if master:
-                        # DNG 组出 .dng，JPG 组回退 .tif：按实际存在取
-                        cands = [Path(f'{base}_{master_lbl}x.dng'),
-                                 Path(f'{base}_{master_lbl}x.tif')]
-                        kept_master = next((p for p in cands if p.exists()), None)
-                    elif use_dng:
-                        p = Path(f'{base}_{scale}x.dng')
-                        kept_master = p if p.exists() else None
-                    else:
-                        # 母版倍率 2.0 的非 DNG 组：全尺寸 TIF 就是用户要的母版，
-                        # 无条件保留（不再有"选了 2.0 却被删掉"的矛盾）
-                        p = Path(f'{base}.tif')
-                        kept_master = p if p.exists() else None
-                    record_done(dst, fp, jpg, kept_master)
-                    master_name = kept_master.name if kept_master else '无母版'
-                    self.q.put(f'  完成 {t} -> {jpg.name} / {master_name}')
-                self.q.put('全部完成！输出在: ' + dst)
+                    groups.append((f'组{gi:02d}_{tstr}', [Path(p) for p in v.files]))
+                kw = dict(scale=scale, max_frames=topk, use_deghost=deghost,
+                          sharpen=sharpen, threads=threads, master_scale=master,
+                          output_dng=use_dng, rl_sharpen=rl,
+                          k14_backend=(k14 if use_k14 else None),
+                          use_homography=enhance, use_noise_weight=enhance,
+                          use_local_align=enhance)
+
+                def _pb(done):
+                    self.q.put(('pb', done))
+
+                # 恢复判定/登记/输出验收/失败汇总都在 run_batch（可测的主线逻辑）；
+                # redirect 只为把 process 的过程日志接进界面
+                with contextlib.redirect_stdout(_LiveLog(self.q)):
+                    run_batch(groups, dst, kw, log=self.q.put, progress=_pb,
+                              compare_out=compare_out)
+                self.q.put(f'输出在: {dst}（登记表 .sr_done.json，中断后重跑只补没完成的组）')
                 self.q.put('__DONE__')
             except Exception:
                 self.q.put('失败:\n' + traceback.format_exc())
