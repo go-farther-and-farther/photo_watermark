@@ -51,6 +51,7 @@ class App:
         self.folder = tk.StringVar()
         self.ratio = tk.StringVar(value=f'{bc.DEFAULT_RATIO:.2f}')
         self.gap = tk.StringVar(value=f'{bc.DEFAULT_GAP:g}')
+        self.max_keep = tk.StringVar(value='0')
         self.after = tk.StringVar()
         self.del_sidecar = tk.BooleanVar(value=True)
         self.status = tk.StringVar(value='选一个文件夹，先扫描出报告 —— 扫描不会删任何文件')
@@ -86,6 +87,10 @@ class App:
         tk.Spinbox(opt, from_=2, to=600, increment=5, width=5,
                    textvariable=self.gap).pack(side='left', padx=(4, 2))
         tk.Label(opt, text='秒').pack(side='left')
+        tk.Label(opt, text='   每组保留').pack(side='left')
+        tk.Spinbox(opt, from_=0, to=200, increment=1, width=5,
+                   textvariable=self.max_keep).pack(side='left', padx=(4, 2))
+        tk.Label(opt, text='张（0=不限；超出部分标"多余"，默认勾选待删）').pack(side='left')
 
         opt2 = tk.Frame(body)
         opt2.pack(fill='x', pady=(6, 0))
@@ -172,8 +177,9 @@ class App:
         try:
             ratio = float(self.ratio.get())
             gap = float(self.gap.get())
+            max_keep = int(self.max_keep.get())
         except ValueError:
-            messagebox.showwarning('参数不对', '删除线和组间隔都要是数字。')
+            messagebox.showwarning('参数不对', '删除线、组间隔、每组保留都要是数字。')
             return
         if not 0.3 <= ratio <= 1.0:
             messagebox.showwarning('删除线', '删除线请填 0.30 ~ 1.00 之间的数。')
@@ -181,6 +187,9 @@ class App:
         # 修首版遗漏：范围校验弹完警告必须回来，不能带着越界值开扫
         if not 1 <= gap <= 3600:
             messagebox.showwarning('组间隔', '组间隔请填 1 ~ 3600 之间的秒数。')
+            return
+        if not 0 <= max_keep <= 500:
+            messagebox.showwarning('每组保留', '每组保留请填 0 ~ 500（0=不限）。')
             return
 
         self.busy = True
@@ -193,11 +202,11 @@ class App:
         self._write(f'扫描 {folder}')
         self._write('（逐帧解码 RAW，几十张要一两分钟；右侧出报告后可逐帧确认）')
         self._worker_thread = threading.Thread(
-            target=self._worker, args=(folder, ratio, gap, self.after.get().strip()),
+            target=self._worker, args=(folder, ratio, gap, self.after.get().strip(), max_keep),
             daemon=True)
         self._worker_thread.start()
 
-    def _worker(self, folder, ratio, gap, after):
+    def _worker(self, folder, ratio, gap, after, max_keep):
         try:
             raws = bc.filter_files(bc.scan_folder(folder), after=after or None)
             if not raws:
@@ -208,7 +217,7 @@ class App:
                             on_progress=lambda i, t, f: self.q.put(('progress', i, t, f.name)))
             groups = bc.group_by_time(frames, gap=gap)
             bc.assign_relative(groups)
-            bc.decide(groups, ratio=ratio)
+            bc.decide(groups, ratio=ratio, max_keep=max_keep)
             out_dir = bc.default_out_dir(folder)
             bc.write_csv(frames, out_dir / '糊片报告.csv')
             bc.write_contact_sheet(frames, out_dir / '糊片报告_联系表.jpg')
@@ -265,19 +274,25 @@ class App:
                             f'结论请结合联系表看')
         blur = [f for f in frames if f.decision == bc.DEC_BLUR]
         soft = [f for f in frames if f.decision == bc.DEC_SOFT]
+        extra = [f for f in frames if f.decision == bc.DEC_EXTRA]
         self._write('')
-        self._write(f'判定：糊 {len(blur)} 张 / 软 {len(soft)} 张（默认不删）/ '
-                    f'保留 {len(frames) - len(blur) - len(soft)} 张')
+        judgment = f'判定：糊 {len(blur)} 张 / 软 {len(soft)} 张（默认不删）'
+        if extra:
+            judgment += f' / 多余 {len(extra)} 张（超出每组保留，默认勾选）'
+        judgment += f' / 保留 {len(frames) - len(blur) - len(soft) - len(extra)} 张'
+        self._write(judgment)
         self._write('')
         self._write(f'报告：{out_dir / "糊片报告.csv"}')
         self._write(f'联系表：{out_dir / "糊片报告_联系表.jpg"}')
         self.btn_open.config(state='normal')
 
-        self._build_review(blur, soft)
-        if blur:
-            self._write('右边已列出糊/软帧：确认勾选后按「移入回收站」，软帧想删自己勾上。')
+        self._build_review(blur, soft, extra)
+        if blur or extra:
+            self._write('右边已列出待删帧：糊/多余默认勾选，软帧想删自己勾上，'
+                        '确认后按「移入回收站」。')
             self.btn_del.config(state='normal')
-            self.status.set(f'糊 {len(blur)} 张已勾选待确认；右侧缩略图可逐帧取舍')
+            self.status.set(f'糊 {len(blur)} + 多余 {len(extra)} 张已勾选待确认；'
+                            '右侧缩略图可逐帧取舍')
         else:
             self.btn_del.config(state='disabled')
             self.status.set('没有判为糊的帧，不用删')
@@ -290,16 +305,22 @@ class App:
         self._review_gen += 1         # 旧代缩略图消息到达时按此丢弃
         self.review_title.config(text='待删确认（出报告后列在这里）')
 
-    def _build_review(self, blur, soft):
+    def _build_review(self, blur, soft, extra=()):
         self._clear_review()
-        rows = [(f, True) for f in blur] + [(f, False) for f in soft]
+        rows = ([(f, True, '糊') for f in blur]
+                + [(f, False, '软') for f in soft]
+                + [(f, True, '多余') for f in extra])
         if not rows:
-            self.review_title.config(text='待删确认（没有糊/软帧）')
+            self.review_title.config(text='待删确认（没有糊/软/多余帧）')
             self._sync_del_btn()
             return
-        self.review_title.config(text=f'待删确认：糊 {len(blur)}（已勾）+ 软 {len(soft)}（未勾）'
-                                       '——勾谁删谁')
-        for f, checked in rows:
+        parts = [f'糊 {len(blur)}（已勾）']
+        if soft:
+            parts.append(f'软 {len(soft)}（未勾）')
+        if extra:
+            parts.append(f'多余 {len(extra)}（已勾）')
+        self.review_title.config(text='待删确认：' + ' + '.join(parts) + '——勾谁删谁')
+        for f, checked, tag in rows:
             var = tk.BooleanVar(value=checked)
             r = tk.Frame(self.inner, bg='#ffffff', bd=1, relief='solid')
             r.pack(fill='x', pady=3, padx=4)
@@ -309,8 +330,7 @@ class App:
             thumb.pack(side='left', padx=6, pady=4)
             info = tk.Frame(r, bg='#ffffff')
             info.pack(side='left', fill='x', expand=True, pady=4)
-            tag = '糊' if f.decision == bc.DEC_BLUR else '软'
-            color = '#c22' if tag == '糊' else '#b70'
+            color = {'糊': '#c22', '软': '#b70', '多余': '#862d9e'}[tag]
             tk.Label(info, text=f'{tag} {f.rel * 100:4.1f}%', fg=color, bg='#ffffff',
                      font=('Microsoft YaHei UI', 10, 'bold'), anchor='w').pack(fill='x')
             tk.Label(info, text=f.name, bg='#ffffff', anchor='w',

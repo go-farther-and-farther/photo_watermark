@@ -23,8 +23,9 @@ tifffile = pytest.importorskip("tifffile")
 
 import sr_process  # noqa: E402
 
-# 真实 Z6 测试帧（Z6 用户的机器上有；CI/其他机器自动跳过）
-Z6_NEF = Path(r'C:\Users\LQL\Pictures\raw\100NCZ_6\DSC_0020.NEF')
+# 真实 Z6 测试帧（Z6 用户的机器上有；CI/其他机器自动跳过）。
+# 用长期保留的学校跨ISO参考帧——原 0020 是 10-16 组01 的帧，随测试清理删掉了
+Z6_NEF = Path(r'C:\Users\LQL\Pictures\raw\100NCZ_6\DSC_0608.NEF')
 
 Z6_MATRIX = [[0.9943, -0.3269, -0.0839],
              [-0.5323, 1.3269, 0.2259],
