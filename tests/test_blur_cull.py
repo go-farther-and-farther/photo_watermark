@@ -228,3 +228,62 @@ def test_write_csv_and_sheet(tmp_path):
     head = csv_path.read_text(encoding="utf-8-sig").splitlines()[0]
     assert "相对锐度%" in head and "判定" in head
     assert cv2.imread(str(sheet_path)) is not None
+
+
+# ---------- 每组最大保留（配额） ----------
+
+def _ladder(ratio=0.80, review=0.90, max_keep=0):
+    """四帧 1000/900/700/400：阈值 0.80/0.90 下为 保留/保留/糊/糊。"""
+    fs = [_frame("a.RW2", 0.0, 1000), _frame("b.RW2", 1.0, 900),
+          _frame("c.RW2", 2.0, 700), _frame("d.RW2", 3.0, 400)]
+    groups = bc.group_by_time(fs, gap=30)
+    bc.assign_relative(groups)
+    bc.decide(groups, ratio=ratio, review=review, max_keep=max_keep)
+    return fs
+
+
+def test_quota_marks_lowest_beyond_limit():
+    """保留档超出每组保留数的、锐度最低的帧改判多余；糊的照旧。"""
+    fs = _ladder(max_keep=1)
+    got = {f.name: f.decision for f in fs}
+    assert got == {"a.RW2": bc.DEC_KEEP, "b.RW2": bc.DEC_EXTRA,
+                   "c.RW2": bc.DEC_BLUR, "d.RW2": bc.DEC_BLUR}
+
+
+def test_quota_zero_is_noop():
+    fs = _ladder(max_keep=0)
+    assert all(f.decision != bc.DEC_EXTRA for f in fs)
+
+
+def test_quota_does_not_count_blur_or_soft():
+    """糊/软已各归各类，不占配额，也不会被二次改判成多余。"""
+    # 850 → 软（0.85 在 0.80–0.90 之间），配额=1 时保留档只有 a 一帧
+    fs = [_frame("a.RW2", 0.0, 1000), _frame("s.RW2", 1.0, 850),
+          _frame("c.RW2", 2.0, 700), _frame("d.RW2", 3.0, 400)]
+    groups = bc.group_by_time(fs, gap=30)
+    bc.assign_relative(groups)
+    bc.decide(groups, ratio=0.80, review=0.90, max_keep=1)
+    got = {f.name: f.decision for f in fs}
+    assert got == {"a.RW2": bc.DEC_KEEP, "s.RW2": bc.DEC_SOFT,
+                   "c.RW2": bc.DEC_BLUR, "d.RW2": bc.DEC_BLUR}
+
+
+def test_quota_smaller_group_untouched():
+    fs = [_frame(f"g{n}.RW2", float(n), 100.0 + n) for n in range(4)]
+    groups = bc.group_by_time(fs, gap=30)
+    bc.assign_relative(groups)
+    bc.decide(groups, ratio=0.80, review=0.90, max_keep=16)
+    assert all(f.decision == bc.DEC_KEEP for f in fs)
+
+
+def test_quota_never_marks_unscored():
+    """解码失败的帧 score=0 按锐度必然垫底，但绝不判多余、也不占配额。"""
+    fs = [_frame("a.RW2", 0.0, 1000), _frame("b.RW2", 1.0, 950),
+          _unscored("bad.RW2", 2.0), _frame("c.RW2", 3.0, 900)]
+    groups = bc.group_by_time(fs, gap=30)
+    bc.assign_relative(groups)
+    bc.decide(groups, ratio=0.80, review=0.90, max_keep=2)
+    got = {f.name: f.decision for f in fs}
+    assert got["bad.RW2"] == bc.DEC_KEEP          # 永不删
+    assert got["c.RW2"] == bc.DEC_EXTRA           # 锐度最低的保留档让位
+    assert got["a.RW2"] == got["b.RW2"] == bc.DEC_KEEP

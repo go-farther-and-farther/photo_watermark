@@ -11,6 +11,10 @@
     --ratio ≤ 相对 < --review       软：只标记，不删
     相对锐度 < --ratio (0.80)       糊：删除
 
+另有 --max-keep（每组最大保留数）：糊/软筛完之后，"保留"档若还超出张数，
+组内锐度最低的超出部分标记为"多余"——帧本身不糊，只是超出了配额。
+命令行只标记不删（锐利帧的删除一律过一遍逐帧确认）；GUI 里默认勾选。
+
 为什么要先 2×2 合并再算拉普拉斯：夜景高感时，全分辨率拉普拉斯方差会被噪点
 抬高。实测同一场景 1/10s 与 1/20s 两批，全分辨率差 80%、4× 降采样后只差 3%，
 直接在全分辨率上比会把"噪点最多的那张"误判成最锐。2×2 合并把噪声压 2 倍，
@@ -44,13 +48,15 @@ RAW_EXTS = ('.nef', '.nrw', '.arw', '.cr2', '.cr3', '.orf', '.raf', '.dng',
             '.rw2', '.pef', '.srw', '.x3f', '.raw')
 SIDECAR_EXTS = ('.jpg', '.jpeg')
 
-DEC_KEEP, DEC_SOFT, DEC_BLUR = 'keep', 'soft', 'blur'
-DEC_LABEL = {DEC_KEEP: '保留', DEC_SOFT: '软', DEC_BLUR: '糊'}
-DEC_COLOR = {DEC_KEEP: (90, 90, 90), DEC_SOFT: (0, 165, 255), DEC_BLUR: (0, 0, 255)}
+DEC_KEEP, DEC_SOFT, DEC_BLUR, DEC_EXTRA = 'keep', 'soft', 'blur', 'extra'
+DEC_LABEL = {DEC_KEEP: '保留', DEC_SOFT: '软', DEC_BLUR: '糊', DEC_EXTRA: '多余'}
+DEC_COLOR = {DEC_KEEP: (90, 90, 90), DEC_SOFT: (0, 165, 255), DEC_BLUR: (0, 0, 255),
+             DEC_EXTRA: (200, 0, 200)}
 
 DEFAULT_RATIO = 0.80
 DEFAULT_REVIEW = 0.90
 DEFAULT_GAP = 30.0
+DEFAULT_MAX_KEEP = 0      # 每组最大保留张数，0 = 不限
 
 
 # ---------------------------------------------------------------- 数据结构
@@ -251,8 +257,13 @@ def assign_relative(groups: Sequence[Sequence[Frame]]) -> None:
 
 
 def decide(groups: Sequence[Sequence[Frame]], ratio: float = DEFAULT_RATIO,
-           review: float = DEFAULT_REVIEW) -> None:
-    """按相对锐度落判定。单帧组没有同场景对照、算不出锐度的帧都不判糊。"""
+           review: float = DEFAULT_REVIEW, max_keep: int = 0) -> None:
+    """按相对锐度落判定。单帧组没有同场景对照、算不出锐度的帧都不判糊。
+
+    max_keep > 0 时做配额pass：糊/软筛完之后，"保留"档超出张数的、组内
+    锐度最低的那些帧改判"多余"（帧不糊，只是超出每组保留数）。已判糊/软
+    的帧不占配额、也不会被二次改判；解码失败的帧永不参与。
+    """
     for g in groups:
         for f in g:
             if not f.scored or len(g) < 2:
@@ -263,6 +274,12 @@ def decide(groups: Sequence[Sequence[Frame]], ratio: float = DEFAULT_RATIO,
                 f.decision = DEC_SOFT
             else:
                 f.decision = DEC_KEEP
+        if max_keep > 0:
+            keeps = [f for f in g if f.decision == DEC_KEEP and f.scored]
+            if len(keeps) > max_keep:
+                by_score = sorted(keeps, key=lambda f: f.score)
+                for f in by_score[:len(keeps) - max_keep]:
+                    f.decision = DEC_EXTRA
 
 
 def exposure_conflicts(group: Sequence[Frame]) -> list[str]:
@@ -429,10 +446,11 @@ def build_frames(folder: Path, after=None, first=None, last=None,
 
 def report(frames: Sequence[Frame], out_dir: Path, apply: bool, recycle: bool,
            with_sidecar: bool, gap: float, ratio: float,
-           review: float = DEFAULT_REVIEW, confirm: bool = False) -> int:
+           review: float = DEFAULT_REVIEW, max_keep: int = 0,
+           confirm: bool = False) -> int:
     groups = group_by_time(frames, gap=gap)
     assign_relative(groups)
-    decide(groups, ratio=ratio, review=review)
+    decide(groups, ratio=ratio, review=review, max_keep=max_keep)
 
     print(f'\n分组：{len(groups)} 组（组内间隔 ≤ {gap:g}s）')
     for gi, g in enumerate(groups, 1):
@@ -447,10 +465,12 @@ def report(frames: Sequence[Frame], out_dir: Path, apply: bool, recycle: bool,
 
     blur = [f for f in frames if f.decision == DEC_BLUR]
     soft = [f for f in frames if f.decision == DEC_SOFT]
+    extra = [f for f in frames if f.decision == DEC_EXTRA]
     keep = [f for f in frames if f.decision == DEC_KEEP]
     print(f'\n判定：糊 {len(blur)} 张（<{ratio * 100:.0f}%）'
           f'  软 {len(soft)} 张（{ratio * 100:.0f}–{review * 100:.0f}%）'
-          f'  保留 {len(keep)} 张')
+          + (f'  多余 {len(extra)} 张（超出每组保留 {max_keep}）' if extra else '')
+          + f'  保留 {len(keep)} 张')
     if blur:
         print('待删：')
         for f in blur:
@@ -458,6 +478,10 @@ def report(frames: Sequence[Frame], out_dir: Path, apply: bool, recycle: bool,
     if soft:
         print('偏软（不删，自己看要不要处理）：')
         for f in soft:
+            print(f'  {f.name}  相对 {f.rel * 100:5.1f}%  {f.shutter}')
+    if extra:
+        print(f'超出每组保留 {max_keep} 张（锐利帧，命令行不自动删；GUI 里默认勾选）：')
+        for f in extra:
             print(f'  {f.name}  相对 {f.rel * 100:5.1f}%  {f.shutter}')
     unknown = [f for f in frames if not f.scored]
     if unknown:
@@ -517,6 +541,9 @@ def parse_args(argv=None):
                     help=f'删除线：相对锐度低于它判糊（默认 {DEFAULT_RATIO}）')
     ap.add_argument('--review', type=float, default=DEFAULT_REVIEW,
                     help=f'软帧上限：低于它只标记（默认 {DEFAULT_REVIEW}）')
+    ap.add_argument('--max-keep', type=int, default=DEFAULT_MAX_KEEP,
+                    help=f'每组最大保留张数，超出部分标记为多余（0=不限，'
+                         f'默认 {DEFAULT_MAX_KEEP}）；命令行只标记不删')
     ap.add_argument('--apply', action='store_true', help='真的删除（默认只出报告）')
     ap.add_argument('--confirm', action='store_true',
                     help='出完报告后交互确认再删除（清糊片.bat 用这个）')
@@ -540,6 +567,8 @@ USAGE = """糊片清理：连拍里明显糊的帧移入回收站
 
 默认 dry-run。判据：同场景连拍（默认 30 秒内、2 张以上）组内相对锐度
 低于 --ratio（默认 0.80）判糊；单张孤立的照片不会被判糊。
+加 --max-keep 16 可给每组限量：糊/软之外还超出的、锐度最低的帧标记为
+"多余"（命令行只标记；GUI 里默认勾选、逐帧确认后删）。
 """
 
 
@@ -568,7 +597,7 @@ def main(argv=None) -> int:
     out_dir = Path(args.out) if args.out else default_out_dir(folder)
     return report(frames, out_dir, apply=args.apply, recycle=not args.hard,
                   with_sidecar=not args.keep_jpg, gap=args.gap, ratio=args.ratio,
-                  review=args.review, confirm=args.confirm)
+                  review=args.review, max_keep=args.max_keep, confirm=args.confirm)
 
 
 if __name__ == '__main__':
