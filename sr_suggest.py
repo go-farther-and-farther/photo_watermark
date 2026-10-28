@@ -130,11 +130,19 @@ def load_done_registry(output_dir):
 
 
 def record_done(output_dir, fingerprint, jpg, tif=None):
-    """合成成功后写入清单（临时文件+原子替换）"""
+    """合成成功后写入清单（临时文件+原子替换）
+
+    tif=None 会**明确清空**母版字段（新结果没有母版时不许残留旧路径，
+    否则断点恢复会拿着失效路径误判——2026-10-28 修）。"""
     record_group(output_dir, fingerprint, status="ok", jpg=jpg, tif=tif)
 
 
-def record_group(output_dir, fingerprint, *, status, jpg=None, tif=None,
+# "未提供"哨兵：与 None（明确清空）区分。tif 传 None 是"这次结果没有母版"，
+# 必须清掉旧值；不传（保持哨兵）才是"这个字段这次不更新"。
+_UNSET = object()
+
+
+def record_group(output_dir, fingerprint, *, status, jpg=_UNSET, tif=_UNSET,
                  params_fp=None, seconds=None, verify=None, error=None, **extra):
     """登记一组的处理结果到 .sr_done.json（临时文件+原子替换，逐组即时落盘）。
 
@@ -142,16 +150,21 @@ def record_group(output_dir, fingerprint, *, status, jpg=None, tif=None,
     批量运行才允许跳过；failed/skipped 也登记（含原因），中断重跑时能分清
     "没跑到的"和"跑过但失败的"。旧格式条目（无 status 字段）保持兼容：
     judge_group 仍按 jpg 存在判 done，批量恢复则视为"参数不明"重新处理。
+
+    jpg/tif 是两态参数：传 None = **明确清空**该字段（参数变了重跑后新结果
+    没有母版，旧 DNG 路径必须清掉）；不传（哨兵）= 保留旧值。
     extra 接收 label 等描述字段，原样存档便于人读。"""
     output_dir = Path(output_dir)
     reg = load_done_registry(output_dir)
     entry = reg.get(fingerprint, {})
     entry.update({
         "status": status,
-        "jpg": str(jpg) if jpg else entry.get("jpg"),
-        "tif": str(tif) if tif else entry.get("tif"),
         "time": datetime.datetime.now().isoformat(timespec="seconds"),
     })
+    if jpg is not _UNSET:
+        entry["jpg"] = str(jpg) if jpg else None
+    if tif is not _UNSET:
+        entry["tif"] = str(tif) if tif else None
     if params_fp:
         entry["params_fp"] = params_fp
     if seconds is not None:

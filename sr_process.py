@@ -197,11 +197,14 @@ def _write_jpg(path, rgb_u8, quality=90):
 
 
 def verify_sr_output(path):
-    """成品验收：可读 + 尺寸 + 位深。断点恢复据此判断"输出验收通过"才允许跳过。
+    """成品验收：可读 + 尺寸 + 位深 + 数据区完整。断点恢复据此判断"输出验收通过"
+    才允许跳过。
 
     JPG/PNG 全解码（十几 MB，代价可忽略）；TIF/DNG 只读头部元数据——
-    数百 MB 的 16bit 母版不必为验收整载。DNG 特别要求存在 16bit 序列
-    （LinearRaw 丢了就只剩预览，等于废品）。
+    数百 MB 的 16bit 母版不必为验收整载，但**必须核对数据区边界**：头里声明的
+    最后一个 tile/strip 的"偏移+字节数"不得超过文件实际大小，否则是写入中断
+    留下的截断文件（头元数据完好、尺寸位深全对，只读头拦不住）。
+    DNG 特别要求存在 16bit 序列（LinearRaw 丢了就只剩预览，等于废品）。
     返回 (True, info) / (False, 原因)；info = {"width","height","bits","bytes"}。"""
     path = Path(path)
     try:
@@ -217,6 +220,7 @@ def verify_sr_output(path):
             bits = 8
         else:
             import tifffile
+            fsize = path.stat().st_size
             with tifffile.TiffFile(str(path)) as tf:
                 if suffix == '.dng':
                     series = [s for s in tf.series
@@ -230,6 +234,17 @@ def verify_sr_output(path):
                 s = max(series, key=lambda s: int(np.prod(s.shape)))
                 h, w = int(s.shape[0]), int(s.shape[1])
                 bits = int(s.dtype.itemsize * 8) if s.dtype else 0
+                # 数据区完整性：所有图像序列（含 DNG 的 SubIFD）里声明的
+                # 最后一字节都必须真实落盘。走 series.pages——pg.subifds 在
+                # 部分 tifffile 版本返回的是 IFD 偏移列表而非页对象，不可靠。
+                for sr in tf.series:
+                    for pg in sr.pages:
+                        end = max((o + b for o, b in zip(pg.dataoffsets or (),
+                                                         pg.databytecounts or ())),
+                                  default=0)
+                        if end > fsize:
+                            return False, (f"文件截断：数据区需要 {end} 字节，"
+                                           f"实际只有 {fsize} 字节（写入中断或传输不完整）")
     except OSError as exc:
         return False, f"读取失败：{exc}"
     except Exception as exc:                              # noqa: BLE001

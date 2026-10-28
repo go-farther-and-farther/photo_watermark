@@ -159,6 +159,32 @@ def test_crop_same_position_scaling(tmp_path):
     assert Path(c['对比图']).is_file()
 
 
+def test_fractional_master_crop_map(tmp_path):
+    """1.5x 母版：裁切按 1.5 换算（回归：倍率曾 int(round) 成 2，坐标错到 [40,40,20,20]）"""
+    ref = _scene(100, 100)
+    res = cv2.resize(ref, (150, 150), interpolation=cv2.INTER_NEAREST)
+
+    rep = sa.compare_arrays(ref, res, tmp_path / '一五母版输出',
+                            crops=[(20, 20, 10, 10)], kind='landscape')
+
+    assert rep['成品']['实际倍率'] == pytest.approx(1.5)
+    c = rep['裁切'][0]
+    assert c['坐标_ref1x'] == [20, 20, 10, 10]
+    assert c['坐标_成品网格'] == [30, 30, 15, 15]        # 1.5 倍网格，不是 2 倍
+
+
+def test_axis_ratio_mismatch_warns(tmp_path):
+    """宽/高比例不一致（成品另行裁切过）：报告提示，裁切按各自轴比例换算"""
+    ref = _scene(100, 100)
+    res = cv2.resize(ref, (160, 150), interpolation=cv2.INTER_NEAREST)  # 宽1.6 高1.5
+
+    rep = sa.compare_arrays(ref, res, tmp_path / '比例输出',
+                            crops=[(10, 10, 10, 10)], kind='landscape')
+
+    assert '比例提示' in rep and '1.6' in rep['比例提示'] and '1.5' in rep['比例提示']
+    assert rep['裁切'][0]['坐标_成品网格'] == [16, 15, 16, 15]
+
+
 # ================================================================ 4. compare_paths 集成
 
 def test_compare_paths_tiff_and_jpg_readonly(tmp_path):

@@ -310,11 +310,11 @@ def _render_crop(disp_ref, disp_res, ref_xywh, res_xywh, scale, zoom,
     zoom_note = '' if z == int(zoom) else f'（zoom 限幅 {int(zoom)}→{z}）'
     panels = [
         (f'{ref_label} 1x 网格 ({x},{y},{w},{h})', cv2.cvtColor(ref_z, cv2.COLOR_RGB2BGR)),
-        (f'{result_label} ({xs},{ys},{ws},{hs}) {scale}x 网格',
+        (f'{result_label} ({xs},{ys},{ws},{hs}) {scale:g}x 网格',
          cv2.cvtColor(res_z, cv2.COLOR_RGB2BGR)),
     ]
     title = (f'裁切{idx + 1}  坐标(参考1x)=({x}, {y}, {w}, {h})  '
-             f'显示放大 ×{z}（{scale}x 网格同视野）{zoom_note} —— 自动指标仅参考，不作为删片依据')
+             f'显示放大 ×{z}（{scale:g}x 网格同视野）{zoom_note} —— 自动指标仅参考，不作为删片依据')
     canvas = quad_compare.compose_grid(panels, title=title)
     png = Path(out_dir) / f'裁切{idx + 1:02d}_x{x}_y{y}_w{w}_h{h}.png'
     canvas.save(str(png))       # PIL 存图，中文路径无障碍（cv2.imwrite 才有坑）
@@ -358,13 +358,21 @@ def compare_arrays(ref_lin, result_lin, out_dir, scale=None, crops=None, kind='a
     gray_ref = ref.mean(axis=2)
     gray_res = res.mean(axis=2)
 
-    # 实际倍率：按高度比推断（超分成品是整数倍网格；宽度比不一致时提示）
-    ratio = res.shape[0] / ref.shape[0]
-    scale_eff = max(1, int(round(ratio)))
-    if abs(ratio - scale_eff) > 0.02:
-        print(f'  [提示] 成品/参考高度比 {ratio:.3f} 不是整数，裁切按 {scale_eff} 倍网格取')
-    if scale is not None and abs(scale - scale_eff) > max(1, 0.02 * scale):
-        print(f'  [提示] 传入 scale={scale} 与实际尺寸比 {scale_eff} 不符，按实际 {scale_eff} 取')
+    # 实际倍率：按宽/高各自比例推断，**支持小数倍率**（1.5x 母版是常规产物，
+    # 取整到 2 会把裁切整体错到别处）。两轴比例不一致说明成品裁切区域与参考帧
+    # 不成整比，同位换算只能近似——明确提示，并按各自轴比例换算（少错一轴）。
+    sy = res.shape[0] / ref.shape[0]
+    sx = res.shape[1] / ref.shape[1]
+    scale_eff = max(1.0, sy)
+    ratio_note = None
+    if abs(sx - sy) > 0.02 * sy:
+        print(f'  [提示] 成品/参考 宽比例 {sx:.3f} 与 高比例 {sy:.3f} 不一致'
+              '（成品可能裁切了不同区域），裁切按各自轴比例换算')
+        ratio_note = (f'宽比例 {sx:.3f} ≠ 高比例 {sy:.3f}：成品裁切区域与参考帧'
+                      '不成整比，同位换算按各自轴比例，对照时注意视野偏差')
+    if scale is not None and abs(scale - scale_eff) > 0.05 * scale:
+        print(f'  [提示] 传入 scale={scale} 与实际尺寸比 {scale_eff:g} 不符，'
+              f'按实际 {scale_eff:g} 取')
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -426,9 +434,10 @@ def compare_arrays(ref_lin, result_lin, out_dir, scale=None, crops=None, kind='a
     crop_pngs = []
     for i, c in enumerate(crops):
         x, y, w, h = _clamp_crop(c, *gray_ref.shape)
-        xs, ys = x * scale_eff, y * scale_eff
-        ws = min(w * scale_eff, res.shape[1] - xs)
-        hs = min(h * scale_eff, res.shape[0] - ys)
+        xs = int(round(x * sx))
+        ys = int(round(y * sy))
+        ws = min(int(round(w * sx)), res.shape[1] - xs)
+        hs = min(int(round(h * sy)), res.shape[0] - ys)
         if ws < 1 or hs < 1:
             print(f'  [提示] 裁切 {c} 换算到成品网格后越界，跳过')
             continue
@@ -496,13 +505,16 @@ def compare_arrays(ref_lin, result_lin, out_dir, scale=None, crops=None, kind='a
                    '数据域': '线性(nocam)' if domain == 'linear' else '显示(sRGB)'},
         '成品': {'标签': result_label, '尺寸': [int(res.shape[0]), int(res.shape[1])],
                  '数据域': '线性(nocam)' if domain == 'linear' else '显示(sRGB)',
-                 '实际倍率': int(scale_eff)},
+                 '实际倍率': float(scale_eff),
+                 '宽比例': float(sx), '高比例': float(sy)},
         '月亮': moon_sec,
         '整幅指标': {'参考帧': full_ref, '成品': full_res,
                      '注': '整幅指标受场景结构影响大，仅供整体参考；逐裁切数字更有意义'},
         '裁切来源': crop_source,
         '裁切': crop_items,
     }
+    if ratio_note:
+        report['比例提示'] = ratio_note
 
     # ---- 落盘：整幅对比 + 指标 JSON（一次写全，含输出索引）----
     title_full = title or f'{ref_label} vs {result_label} —— 同一渲染管线整幅对照（自动指标仅参考）'
@@ -524,7 +536,7 @@ def _print_summary(rep):
     rf, rr = rep['参考帧'], rep['成品']
     print(f"  参考帧: {rf['标签']}  {rf['尺寸'][1]}x{rf['尺寸'][0]}  {rf['数据域']}")
     print(f"  成品:   {rr['标签']}  {rr['尺寸'][1]}x{rr['尺寸'][0]}  {rr['数据域']}"
-          f"  {rr['实际倍率']}x")
+          f"  {rr['实际倍率']:g}x")
     print(f"  口径: {rep['判定口径']}（{rep['裁切来源']}）")
     if rep.get('月亮'):
         for side in ('参考帧', '成品'):
@@ -660,7 +672,7 @@ def main(argv=None):
     ap.add_argument('--ref', required=True, help='参考帧（RAW 或普通图）')
     ap.add_argument('--result', required=True, help='成品（.dng/.tif/.tiff/.jpg/.png）')
     ap.add_argument('--out', required=True, help='输出目录（对比图与指标.json 写到这里）')
-    ap.add_argument('--scale', type=int, default=2, help='预期倍率（实际按尺寸推断，不符时提示）')
+    ap.add_argument('--scale', type=float, default=2, help='预期倍率，支持小数（如 1.5 母版）；实际按尺寸推断，不符时提示')
     ap.add_argument('--crop', action='append', default=[],
                     help='裁切 x,y,w,h（参考帧 1x 网格），可多次；不给则自动挑 3 处')
     ap.add_argument('--kind', choices=['auto', 'moon', 'landscape'], default='auto',

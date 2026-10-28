@@ -235,6 +235,31 @@ def test_verify_sr_output(tmp_path):
     assert not okv
 
 
+def test_verify_catches_truncated_tif(tmp_path):
+    """截断 TIF 必须拒收（回归：只读头时，删掉尾部的文件头元数据完好、照样过验收，
+    断点恢复就会跳过损坏成品）"""
+    import tifffile
+    p = tmp_path / 'master.tif'
+    tifffile.imwrite(str(p), np.zeros((64, 64, 3), np.uint16))
+    okv, _ = sr_process.verify_sr_output(p)
+    assert okv                                   # 完整文件本身通过
+    p.write_bytes(p.read_bytes()[:-8192])        # 模拟写入中断/传输不完整
+    okv, why = sr_process.verify_sr_output(p)
+    assert not okv and '截断' in why
+
+
+def test_record_group_clears_stale_master(tmp_path):
+    """新结果没有母版必须清掉登记表旧路径（回归：tif=None 曾保留旧值，
+    恢复时拿着失效路径误判）；不传 tif 字段才保留旧值——区分"明确清空"与"不更新" """
+    from sr_suggest import record_group
+    record_done(tmp_path, 'fp', 'a.jpg', tif='旧.dng')
+    record_group(tmp_path, 'fp', status='ok', jpg='a2.jpg')      # 不传 tif：保留
+    assert load_done_registry(tmp_path)['fp']['tif'] == '旧.dng'
+    record_group(tmp_path, 'fp', status='ok', jpg='a3.jpg', tif=None)   # None：清空
+    entry = load_done_registry(tmp_path)['fp']
+    assert entry['tif'] is None and entry['jpg'] == 'a3.jpg'
+
+
 def test_real_burst_resume_skips_second_run(tmp_path, monkeypatch):
     """真 process 端到端：首轮处理并登记，重跑零调用全跳过（JPG 输入走 TIF 分支）"""
     from test_sr_reconstruct_branches import _make_burst
