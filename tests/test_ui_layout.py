@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """真实 Tk 窗口的布局、操作状态与弹窗归属回归，不读取用户照片。"""
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -65,6 +66,48 @@ def test_sr_blank_table_click_does_not_toggle_previous_row(root):
     app.tree.selection_set('1')
     app._on_tree_click(SimpleNamespace(x=20, y=10000))
     assert app.checked == {1}
+
+
+def test_sr_parallel_choices_and_stop_action(root):
+    """常用并行数可选也可手填，停止只在合成阶段可点且不打断当前组。"""
+    from sr_gui import App
+    app = App(root)
+    assert '24' in app.thread_picker.cget('values')
+    assert str(app.thread_picker.cget('state')) != 'readonly'
+    app.var_threads.set('16')
+    assert app._read_threads() == 16
+    app.var_threads.set('自动')
+    assert app._read_threads() == 0
+    app.var_threads.set('-1')
+    with pytest.raises(ValueError):
+        app._read_threads()
+    assert app.btn_stop.instate(['disabled'])
+    app._composing = True
+    app._set_buttons(False)
+    app._batch_started = time.monotonic()
+    app._group_info = (1, 12, '组01_153833', app._batch_started)
+    app._phase = '融合并行: 请求 24，实际 12（按任务数及可用内存分配）'
+    app._update_run_status()
+    root.geometry('900x680')
+    root.update_idletasks()
+    assert app.pbar.winfo_rootx() + app.pbar.winfo_width() <= root.winfo_rootx() + root.winfo_width()
+    assert app.btn_stop.winfo_viewable()
+    assert not app.btn_stop.instate(['disabled'])
+    app.btn_stop.invoke()
+    assert app._stop_after_group.is_set()
+    assert app.btn_stop.instate(['disabled'])
+    assert '本组完成后停止' in app.var_status.get()
+    app.q.put(('batch_done', {'stopped': True, 'remaining': 2, 'failed': 0,
+                             'ok': 1, 'skipped': 0, 'unsuitable': 0}))
+    app._poll()
+    assert not app._busy and not app._composing
+    assert '已停止' in app.var_status.get() and '2' in app.var_status.get()
+    app._composing = True
+    app._set_buttons(False)
+    app.q.put(('batch_error', '模拟写盘失败'))
+    app._poll()
+    assert '失败' in app.var_status.get()
+    assert not app._busy and not app._composing
 
 
 def test_sr_compose_disabled_until_groups_are_checked(root):
