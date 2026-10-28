@@ -12,7 +12,7 @@ import os
 import sys
 import configparser
 
-# 必须在导入 numpy 系依赖之前读配置并限制 BLAS/OpenMP 线程（控功耗；8=P核）
+# 导入依赖前读取上次设置；线程数量不代表绑定到特定物理核心。
 _cfg = configparser.ConfigParser()
 _exe_dir = os.path.dirname(sys.executable if getattr(sys, 'frozen', False) else __file__)
 try:
@@ -29,6 +29,7 @@ import datetime
 import io
 import queue
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -97,6 +98,11 @@ class App:
         self.checked = set()        # 勾选的组号（1 起）
         self._cancel = False
         self._scanning = False      # 取消按钮只对扫描有意义
+        self._composing = False
+        self._stop_after_group = threading.Event()
+        self._group_info = None
+        self._phase = ''
+        self._batch_started = 0.0
         self._work = None           # 当前工作线程句柄（关窗确认用）
         self._busy = False
         self._dst_auto = True       # 输出目录是自动填的才跟随源文件夹变化
@@ -145,19 +151,26 @@ class App:
         self.var_scale = tk.IntVar(value=2)
         self.var_sharpen = tk.DoubleVar(value=0.3)
         self.var_deghost = tk.BooleanVar(value=True)
-        self.var_threads = tk.IntVar(value=max(_threads_cfg, 0))
+        self.var_threads = tk.StringVar(value=str(_threads_cfg) if _threads_cfg > 0 else '自动')
         for index, (lab, var, w, tip) in enumerate([
             ('组内最大间隔(秒)', self.var_gap, 6, '连拍组内相邻两帧的最大时间间隔；大于此间隔算新的一组'),
             ('每组最少帧数', self.var_min, 5, '少于此帧数的组不进表格（计入散照）'),
             ('每组最多用帧', self.var_topk, 5, '合成时每组最多用的帧数（自动选最锐的）'),
             ('放大倍率', self.var_scale, 5, '输出 = 输入分辨率 × 倍率'),
             ('锐化强度', self.var_sharpen, 5, '0-1，0 为不锐化'),
-            ('核心数', self.var_threads, 5, '0=全部核心；填 8 只用 P 核，功耗温度大幅下降'),
+            ('并行数', self.var_threads, 5,
+             f'本机 {os.cpu_count() or 4} 个逻辑处理器；自动或 0 按任务数和可用内存分配。\n'
+             '可选择或手填；更多线程不一定更快，实际并行数在运行日志显示。'),
         ]):
             cell = ttk.Frame(f3)
             cell.grid(row=index // 3, column=index % 3, sticky='ew', padx=8, pady=4)
             ttk.Label(cell, text=lab).pack(side='left')
-            e = ttk.Entry(cell, textvariable=var, width=w + 2, justify='center')
+            if var is self.var_threads:
+                e = self.thread_picker = ttk.Combobox(
+                    cell, textvariable=var, width=w + 2, justify='center',
+                    values=('自动', '4', '8', '12', '16', '24'))
+            else:
+                e = ttk.Entry(cell, textvariable=var, width=w + 2, justify='center')
             e.pack(side='right', padx=(8, 0))
             ToolTip(e, tip)
 
@@ -239,13 +252,21 @@ class App:
         btn_cancel.pack(side='left', padx=4)
         btn_cancel.skip_set = True  # 扫描中其他按钮禁用时它必须可用
         self.btn_cancel = btn_cancel
+        self.btn_stop = ttk.Button(f4, text='本组完成后停止', command=self._request_stop,
+                                   state='disabled', style='PW.Secondary.TButton')
+        self.btn_stop.pack(side='left', padx=4)
+        self.btn_stop.skip_set = True
         self.var_status = tk.StringVar(value='就绪')
         status_bar = ttk.Frame(self.root)
         status_bar.pack(fill='x', padx=12, pady=(0, 4))
-        ttk.Label(status_bar, textvariable=self.var_status, foreground='#2b579a').pack(side='left')
+        self.status_label = ttk.Label(status_bar, textvariable=self.var_status,
+                                      foreground='#2b579a', wraplength=650)
+        self.status_label.pack(side='left', fill='x', expand=True)
         # 合成进度条：逐组推进（此前合成几分钟内状态栏只有一句"合成中…"）
         self.pbar = ttk.Progressbar(status_bar, length=200, mode='determinate')
         self.pbar.pack(side='right', padx=8)
+        status_bar.bind('<Configure>', lambda e: self.status_label.configure(
+            wraplength=max(240, e.width - 230)))
 
         self.var_summary = tk.StringVar(value='先「① 扫描并判定」，可超分的组默认勾选')
         ttk.Label(self.root, textvariable=self.var_summary,
@@ -316,12 +337,34 @@ class App:
                 if msg == '__DONE__':
                     self.var_status.set('完成')
                     self._scanning = False
+                    self._composing = False
                     self.pbar.config(value=0)
                     self._set_buttons(True)
                 elif isinstance(msg, tuple) and msg[0] == '__VERDICTS__':
                     self._populate(msg[1], msg[2], msg[3])
                 elif isinstance(msg, tuple) and msg[0] == 'status':
-                    self.var_status.set(msg[1])      # \r 覆写式进度（融合: 3/48 块）
+                    self._phase = msg[1]
+                    if not self._composing:
+                        self.var_status.set(msg[1])
+                elif isinstance(msg, tuple) and msg[0] == 'group_started':
+                    self._group_info = (*msg[1:], time.monotonic())
+                    self._phase = '准备处理'
+                elif isinstance(msg, tuple) and msg[0] == 'batch_done':
+                    result = msg[1]
+                    self._composing = False
+                    self._group_info = None
+                    text = (f"已停止，剩余 {result['remaining']} 组，下次开始可继续"
+                            if result['stopped'] else
+                            f"完成：成功 {result['ok']} / 已完成跳过 {result['skipped']} / "
+                            f"失败 {result['failed']} / 不适用 {result['unsuitable']}")
+                    self.var_status.set(text)
+                    self._set_buttons(True)
+                elif isinstance(msg, tuple) and msg[0] == 'batch_error':
+                    self._composing = False
+                    self._group_info = None
+                    self.log('合成失败：\n' + msg[1])
+                    self.var_status.set('合成失败，详见运行日志；可重新开始')
+                    self._set_buttons(True)
                 elif isinstance(msg, tuple) and msg[0] == 'pb':
                     self.pbar.config(value=msg[1])   # 合成逐组推进
                 else:
@@ -337,7 +380,37 @@ class App:
                 self.log('处理消息出错：\n' + _tb.format_exc(limit=3))
             except Exception:                          # noqa: BLE001
                 pass
+        if self._composing:
+            self._update_run_status()
         self.root.after(150, self._poll)
+
+    def _update_run_status(self):
+        """主线程更新组号、阶段和实际已用时间；不虚构剩余时间。"""
+        elapsed = int(time.monotonic() - self._batch_started)
+        if self._group_info:
+            index, total, label, started = self._group_info
+            text = (f'[{index}/{total}] {label} · {self._phase} · '
+                    f'本组 {int(time.monotonic() - started)}s / 总计 {elapsed}s')
+        else:
+            text = f'准备合成 · 总计 {elapsed}s'
+        if self._stop_after_group.is_set():
+            text += ' · 本组完成后停止'
+        self.var_status.set(text)
+
+    def _read_threads(self):
+        """自动兼容旧配置的 0；手填必须为非负整数。"""
+        value = self.var_threads.get().strip()
+        threads = 0 if value == '自动' else int(value)
+        if threads < 0:
+            raise ValueError('并行数不能为负数')
+        return threads
+
+    def _request_stop(self):
+        """仅请求组间停止，当前组仍完成输出验收与断点登记。"""
+        if self._composing:
+            self._stop_after_group.set()
+            self._sync_actions()
+            self._update_run_status()
 
     def _set_buttons(self, on):
         self._busy = not on
@@ -354,6 +427,8 @@ class App:
         """按钮状态反映当前步骤，避免空选、重复提交或无效取消。"""
         self.btn_compose.state(['!disabled'] if self.checked and not self._busy else ['disabled'])
         self.btn_cancel.state(['!disabled'] if self._scanning and not self._cancel else ['disabled'])
+        self.btn_stop.state(['!disabled'] if self._composing and not self._stop_after_group.is_set()
+                            else ['disabled'])
 
     def _cancel_scan(self):
         if not self._scanning:
@@ -472,9 +547,9 @@ class App:
             scale = self.var_scale.get()
             topk = self.var_topk.get()
             sharpen = self.var_sharpen.get()
-            threads = self.var_threads.get()
-        except tk.TclError:
-            messagebox.showerror('参数错误', '倍率 / 帧数上限 / 锐化 / 线程数必须是数字', parent=self.root)
+            threads = self._read_threads()
+        except (tk.TclError, ValueError):
+            messagebox.showerror('参数错误', '倍率 / 帧数上限 / 锐化必须是数字；并行数请填自动或非负整数', parent=self.root)
             return
         if scale < 1:
             messagebox.showerror('参数错误', '放大倍率至少为 1（1 = 不放大只降噪）', parent=self.root)
@@ -519,6 +594,10 @@ class App:
         except Exception:
             pass
         self.var_status.set('合成中…')
+        self._stop_after_group.clear()
+        self._composing = True
+        self._group_info = None
+        self._batch_started = time.monotonic()
         self._set_buttons(False)
         self.btn_cancel.state(['disabled'])   # 合成没有取消钩子，别留可点的取消
         self.pbar.config(maximum=len(sel), value=0)
@@ -549,13 +628,14 @@ class App:
                 # 恢复判定/登记/输出验收/失败汇总都在 run_batch（可测的主线逻辑）；
                 # redirect 只为把 process 的过程日志接进界面
                 with contextlib.redirect_stdout(_LiveLog(self.q)):
-                    run_batch(groups, dst, kw, log=self.q.put, progress=_pb,
-                              compare_out=compare_out)
+                    result = run_batch(
+                        groups, dst, kw, log=self.q.put, progress=_pb, compare_out=compare_out,
+                        stop_requested=self._stop_after_group.is_set,
+                        group_started=lambda i, n, label: self.q.put(('group_started', i, n, label)))
                 self.q.put(f'输出在: {dst}（登记表 .sr_done.json，中断后重跑只补没完成的组）')
-                self.q.put('__DONE__')
+                self.q.put(('batch_done', result))
             except Exception:
-                self.q.put('失败:\n' + traceback.format_exc())
-                self.q.put('__DONE__')
+                self.q.put(('batch_error', traceback.format_exc()))
         self._work = threading.Thread(target=work, daemon=True)
         self._work.start()
 
@@ -590,6 +670,10 @@ class _LiveLog(io.StringIO):
             self._q.put(('status', s.strip() or '…'))
         elif s.strip():
             self._q.put(s.rstrip())
+            text = s.strip()
+            if (text.startswith(('[1/4]', '[2/4]', '[3/4]', '[4/4]'))
+                    or '并行:' in text or text.startswith('读入帧缓存')):
+                self._q.put(('status', text))
         return len(s)
 
 

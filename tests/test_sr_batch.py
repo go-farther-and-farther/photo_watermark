@@ -65,6 +65,37 @@ def fake_process(monkeypatch):
     return install
 
 
+@pytest.mark.parametrize('failed', [False, True])
+def test_stop_after_current_group_records_then_resumes(tmp_path, fake_process, failed):
+    """停止请求不打断当前组登记；下次开始只补未完成组。"""
+    groups = _groups(tmp_path, count=3)
+    calls = fake_process(fail={groups[0][0]} if failed else frozenset())
+    starts = []
+    out = tmp_path / '输出'
+    result = sr_process.run_batch(
+        groups, out, log=lambda _: None, stop_requested=lambda: bool(calls),
+        group_started=lambda index, total, label: starts.append((index, total, label)))
+    assert calls == [groups[0][0]]
+    assert result['stopped'] and result['remaining'] == 2
+    assert result['failed' if failed else 'ok'] == 1
+    assert len(load_done_registry(out)) == 1
+    assert starts == [(1, 3, groups[0][0])]
+    calls = fake_process()
+    resumed = sr_process.run_batch(groups, out, log=lambda _: None)
+    assert resumed['ok'] == (3 if failed else 2)
+    assert resumed['skipped'] == (0 if failed else 1)
+    assert not resumed['stopped'] and resumed['remaining'] == 0
+
+
+def test_stop_before_first_group_does_not_process(tmp_path, fake_process):
+    """启动前已请求停止，不写虚假的失败登记。"""
+    calls = fake_process()
+    result = sr_process.run_batch(_groups(tmp_path), tmp_path / '输出',
+                                  log=lambda _: None, stop_requested=lambda: True)
+    assert calls == []
+    assert result['stopped'] and result['remaining'] == 2
+
+
 def test_first_run_records_and_verifies(tmp_path, fake_process):
     """首轮全处理：登记表带状态/参数指纹/验收信息；目录无 .part 残留"""
     calls = fake_process()

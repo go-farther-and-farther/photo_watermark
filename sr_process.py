@@ -12,6 +12,8 @@ import gc
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -391,10 +393,57 @@ def derive_camera_to_srgb(ref_path):
         return None
 
 
-def _worker_count(threads):
-    """并行块数：threads>0 用之，0=全部核心；上限 8（每 worker 峰值内存数百 MB）"""
-    n = threads if threads and threads > 0 else (os.cpu_count() or 4)
-    return max(1, min(int(n), 8))
+def _available_memory_bytes():
+    """查询系统当前可用物理内存；查询失败时由调用方保守分配。"""
+    try:
+        if os.name == 'nt':
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [
+                    (name, ctypes.c_ulonglong) for name in
+                    ('total', 'available', 'page_total', 'page_available',
+                     'virtual_total', 'virtual_available', 'extended')]
+
+            state = MemoryStatus()
+            state.length = ctypes.sizeof(state)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
+                return int(state.available)
+        else:
+            return int(os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE'))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def _worker_count(threads, *, jobs=None, bytes_per_worker=128 * 1024**2,
+                  available_bytes=None):
+    """按请求、逻辑处理器、任务数和剩余内存确定并行量，留出四成内存余量。"""
+    cpu = os.cpu_count() or 4
+    requested = int(threads or 0)
+    if requested < 0:
+        raise ValueError('并行数不能为负数（0 表示自动）')
+    n = min(requested or cpu, cpu, jobs if jobs is not None else cpu)
+    available = _available_memory_bytes() if available_bytes is None else available_bytes
+    memory_limit = (int(available * 0.6) // max(1, bytes_per_worker)
+                    if available is not None else 8)
+    return max(1, min(n, memory_limit))
+
+
+def _bounded_map(executor, function, items, limit):
+    """限制在途任务数；按提交顺序收结果，避免大量分块结果积压内存。"""
+    source = iter(items)
+    pending = deque()
+    for _ in range(limit):
+        item = next(source, None)
+        if item is None:
+            break
+        pending.append(executor.submit(function, item))
+    while pending:
+        yield pending.popleft().result()
+        item = next(source, None)
+        if item is not None:
+            pending.append(executor.submit(function, item))
 
 
 def rl_deconvolve_u16(arr_u16, iterations=12, sigma=1.0, tile=1024, halo=48, workers=0):
@@ -411,40 +460,47 @@ def rl_deconvolve_u16(arr_u16, iterations=12, sigma=1.0, tile=1024, halo=48, wor
     h, w = est.shape[:2]
     eps = 1e-4
     blocks = [(y0, x0) for y0 in range(0, h, tile) for x0 in range(0, w, tile)]
-    nw = _worker_count(workers)
+    block_pixels = min(h, tile + 2 * halo) * min(w, tile + 2 * halo)
+    nw = _worker_count(workers, jobs=len(blocks), bytes_per_worker=block_pixels * 3 * 4 * 8)
+    print(f"  锐化并行: 请求 {workers or '自动'}，实际 {nw}（按任务数及可用内存分配）")
     cv_prev = cv2.getNumThreads()
-    if nw > 1:
-        cv2.setNumThreads(1)   # 块间并行，块内 cv2 不再叠线程（避免超订）
+    cv2.setNumThreads(1)       # 块内不叠线程；请求 1 时也不能暗中使用全部核心
     try:
-        for _ in range(iterations):
-            prev = est
-            est = np.empty_like(est)
+        # 各轮有数据依赖，但同一线程池可复用；数组不含循环引用，无需逐轮全量 GC。
+        with (ThreadPoolExecutor(max_workers=nw) if nw > 1 else nullcontext()) as ex:
+            for step in range(iterations):
+                prev = est
+                est = np.empty_like(est)
 
-            def rl_block(y0, x0):
-                y1, x1 = min(y0 + tile, h), min(x0 + tile, w)
-                ya, yb = max(0, y0 - halo), min(h, y1 + halo)
-                xa, xb = max(0, x0 - halo), min(w, x1 + halo)
-                e = prev[ya:yb, xa:xb]
-                o = obs[ya:yb, xa:xb]
-                dist = cv2.GaussianBlur(e, (0, 0), sigma)
-                ratio = np.minimum(o / np.maximum(dist, eps), 4.0)   # 上限防暗部噪声被逐轮放大
-                corr = cv2.GaussianBlur(ratio, (0, 0), sigma)
-                return y0, x0, np.clip(
-                    e[y0-ya:y1-ya, x0-xa:x1-xa] * corr[y0-ya:y1-ya, x0-xa:x1-xa],
-                    0.0, 1.0)
+                def rl_block(y0, x0):
+                    y1, x1 = min(y0 + tile, h), min(x0 + tile, w)
+                    ya, yb = max(0, y0 - halo), min(h, y1 + halo)
+                    xa, xb = max(0, x0 - halo), min(w, x1 + halo)
+                    e = prev[ya:yb, xa:xb]
+                    o = obs[ya:yb, xa:xb]
+                    dist = cv2.GaussianBlur(e, (0, 0), sigma)
+                    # 复用卷积结果作比例缓冲，避免每块每轮分配三份浮点临时数组。
+                    np.maximum(dist, eps, out=dist)
+                    np.divide(o, dist, out=dist)
+                    np.minimum(dist, 4.0, out=dist)  # 上限仍为 4，不改变暗部噪声约束
+                    corr = cv2.GaussianBlur(dist, (0, 0), sigma)
+                    block = (e[y0-ya:y1-ya, x0-xa:x1-xa]
+                             * corr[y0-ya:y1-ya, x0-xa:x1-xa])
+                    np.clip(block, 0.0, 1.0, out=block)
+                    return y0, x0, block
 
-            if nw > 1:
-                with ThreadPoolExecutor(max_workers=nw) as ex:
-                    for y0, x0, blk in ex.map(lambda b: rl_block(b[0], b[1]), blocks):
+                if nw > 1:
+                    for y0, x0, blk in _bounded_map(ex, lambda b: rl_block(b[0], b[1]), blocks, nw):
                         est[y0:y0 + min(tile, h - y0), x0:x0 + min(tile, w - x0)] = blk
-            else:
-                for y0, x0 in blocks:
-                    _, _, blk = rl_block(y0, x0)
-                    est[y0:y0 + min(tile, h - y0), x0:x0 + min(tile, w - x0)] = blk
-            del prev
-            gc.collect()
+                else:
+                    for y0, x0 in blocks:
+                        _, _, blk = rl_block(y0, x0)
+                        est[y0:y0 + min(tile, h - y0), x0:x0 + min(tile, w - x0)] = blk
+                del prev
+                print(f"\r  锐化: {step + 1}/{iterations} 轮", end='', flush=True)
     finally:
         cv2.setNumThreads(cv_prev)
+    print()
     return (est * 65535.0 + 0.5).astype(np.uint16)
 
 
@@ -1099,7 +1155,8 @@ def registration_outliers(rms_list, ref_std, max_ratio=REG_RMS_RATIO):
 def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_meta,
                         as_shot_neutral, et, pad=SUBJECT_PAD, max_frames=16,
                         deconv_iters=24, sharpen_preview=True,
-                        wavelet_gains=SUBJECT_WAVELET_GAINS, local_contrast=SUBJECT_LOCAL_CONTRAST):
+                        wavelet_gains=SUBJECT_WAVELET_GAINS, local_contrast=SUBJECT_LOCAL_CONTRAST,
+                        workers=0):
     """暗背景亮小主体（月亮/行星/日面）的 ROI 堆栈
 
     与通用管线的差别（为什么值得单开一条路）：
@@ -1278,7 +1335,8 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
 
     preview_master = _render(fused_u16)
     if sharpen_preview and deconv_iters > 0:
-        dec_u16 = rl_deconvolve_u16(fused_u16, iterations=deconv_iters, sigma=sigma_sr)
+        dec_u16 = rl_deconvolve_u16(fused_u16, iterations=deconv_iters, sigma=sigma_sr,
+                                    workers=workers)
         final = _render(dec_u16, enhance=True)
     else:
         final = preview_master
@@ -1618,7 +1676,11 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         names = ','.join(raw_files[i].stem for i in usable if proj[i])
         print(f"  透视warp生效帧: {names}")
     tile_jobs = [(ty, tx) for ty in range(0, sr_h, tile) for tx in range(0, sr_w, tile)]
-    nw = _worker_count(workers)
+    # 帧栈、鲁棒中位数/残差、权重及坐标临时量均纳入估计；已载入帧缓存
+    # 不再重复扣除，因为此时查询的是剩余可用内存。
+    per_worker = min(tile, sr_h) * min(tile, sr_w) * (len(usable) * 68 + 96)
+    nw = _worker_count(workers, jobs=len(tile_jobs), bytes_per_worker=per_worker)
+    print(f"  融合并行: 请求 {workers or '自动'}，实际 {nw}（按任务数及可用内存分配）")
 
     def fuse_tile(ty, tx):
         th = min(tile, sr_h - ty)
@@ -1675,27 +1737,25 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         # 兜底：某像素所有帧都被原生裁切时良曝度权重全 0，没有这份底权重
         # 会输出黑斑（该用的值是 65535 本身）；权重非 0 时底值在求和比里约掉
         wmat = wmat + np.float32(1e-4)
-        val = (S * wmat[..., None]).sum(axis=0) / wmat.sum(axis=0)[..., None]
+        # 帧栈在此之后不再使用，原位乘权避免再分配一整份帧栈；求和顺序不变。
+        S *= wmat[..., None]
+        val = S.sum(axis=0) / wmat.sum(axis=0)[..., None]
         return ty, tx, np.clip(val + 0.5, 0, 65535).astype(np.uint16)
 
     cv_prev = cv2.getNumThreads()
     done = 0
-    if nw > 1:
-        cv2.setNumThreads(1)   # 块间并行，块内 cv2 不再叠线程（避免超订）
-        try:
-            with ThreadPoolExecutor(max_workers=nw) as ex:
-                for ty, tx, blk in ex.map(lambda t: fuse_tile(t[0], t[1]), tile_jobs):
-                    out[ty:ty + min(tile, sr_h - ty), tx:tx + min(tile, sr_w - tx)] = blk
-                    done += 1
-                    print(f"\r  融合: {done}/{len(tile_jobs)} 块", end="", flush=True)
-        finally:
-            cv2.setNumThreads(cv_prev)
-    else:
-        for ty, tx in tile_jobs:
-            rty, rtx, blk = fuse_tile(ty, tx)
-            out[rty:rty + min(tile, sr_h - rty), rtx:rtx + min(tile, sr_w - rtx)] = blk
-            done += 1
-            print(f"\r  融合: {done}/{len(tile_jobs)} 块", end="", flush=True)
+    cv2.setNumThreads(1)       # 单块内部也遵守并行预算，避免线程层层叠加
+    try:
+        with (ThreadPoolExecutor(max_workers=nw) if nw > 1 else nullcontext()) as ex:
+            function = lambda t: fuse_tile(t[0], t[1])
+            results = (_bounded_map(ex, function, tile_jobs, nw) if ex is not None
+                       else map(function, tile_jobs))
+            for ty, tx, blk in results:
+                out[ty:ty + min(tile, sr_h - ty), tx:tx + min(tile, sr_w - tx)] = blk
+                done += 1
+                print(f"\r  融合: {done}/{len(tile_jobs)} 块", end="", flush=True)
+    finally:
+        cv2.setNumThreads(cv_prev)
     print()
     print(f"  [计时] 融合 {time.time() - _tf:.1f}s")
     del frames
@@ -2120,7 +2180,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                     wavelet_gains=(SUBJECT_WAVELET_GAINS
                                    if subject_enhance else ()),
                     local_contrast=(SUBJECT_LOCAL_CONTRAST
-                                    if subject_enhance else 0.0))
+                                    if subject_enhance else 0.0),
+                    workers=threads)
             except Exception as _exc:                     # noqa: BLE001
                 print(f"  [回退] 主体 ROI 路径异常（{_exc or type(_exc).__name__}），"
                       "改用通用管线")
@@ -2428,7 +2489,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
 
 
 def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
-              log=None, progress=None):
+              log=None, progress=None, stop_requested=None, group_started=None):
     """断点可恢复的逐组批量合成：GUI 与外部编排共用的主线入口。
 
     groups: [(标签, [帧文件路径...]), ...]。标签即成品文件名前缀（如 "组01_153833"），
@@ -2438,6 +2499,8 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
     threads 不参与参数指纹（只影响快慢，不影响输出内容）。
     compare_out: 是否顺带生成同管线对比图（不参与指纹与验收）。
     log: 逐行日志回调（默认 print）；progress: 每组结束回调(已完成组数)。
+    stop_requested: 组间停止回调；当前组输出及登记完成后才响应。
+    group_started: 开始处理当前组时回调(序号, 总数, 标签)，用于界面计时。
 
     恢复规则（每组独立判定，详见 devdocs/批量恢复.md）：
       - 登记表 .sr_done.json 中 status=ok、参数指纹一致、且全部成品通过
@@ -2458,12 +2521,16 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
     kwargs = dict(process_kwargs or {})
     pfp = params_fingerprint({k: v for k, v in kwargs.items() if k != 'threads'})
     summary = {'ok': 0, 'skipped': 0, 'failed': 0, 'unsuitable': 0,
-               'seconds': 0.0, 'failures': []}
+               'seconds': 0.0, 'failures': [], 'stopped': False, 'remaining': 0}
     n = len(groups)
     t_batch = time.time()
     say(f"批量合成 {n} 组 → {out_dir}")
 
     for k, (label, files) in enumerate(groups, 1):
+        if stop_requested and stop_requested():
+            summary.update(stopped=True, remaining=n - k + 1)
+            say(f"已停止，剩余 {summary['remaining']} 组未处理；已完成组已登记。")
+            break
         if not label or '/' in label or '\\' in label:
             raise ValueError(f"组标签不合法（须为不含路径分隔符的文件名前缀）：{label!r}")
         fp = group_fingerprint([Path(p) for p in files])
@@ -2503,6 +2570,8 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
             say(f"[{k}/{n}] {label}: 上次未完成（{entry.get('error', '原因不明')}），重试")
 
         # ---- 处理单组 ----
+        if group_started:
+            group_started(k, n, label)
         say(f"[{k}/{n}] {label}: 合成中…（{len(files)} 帧）")
         t0 = time.time()
         try:
@@ -2590,7 +2659,7 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
         say("未完成清单：")
         for lbl, why in summary['failures']:
             say(f"  {lbl}: {why}")
-    else:
+    elif not summary['stopped']:
         say("全部组完成。")
     return summary
 
