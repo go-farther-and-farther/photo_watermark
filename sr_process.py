@@ -234,6 +234,17 @@ def verify_sr_output(path):
                     if not series:
                         return False, "TIF 中没有图像序列"
                 s = max(series, key=lambda s: int(np.prod(s.shape)))
+                if suffix == '.dng':
+                    raw = s.pages[0]
+                    if raw.photometric != 34892 or raw.samplesperpixel != 3:
+                        return False, 'DNG 的 LinearRaw 必须包含三个颜色通道'
+                    if raw.extrasamples:
+                        return False, 'DNG 的颜色通道误标为附加通道（ExtraSamples），Lightroom 无法读取'
+                    if not tf.pages[0].subifds:
+                        return False, 'DNG 缺少 LinearRaw 子图结构'
+                    required = {50706, 50708, 50721, 50728}
+                    if not all(code in tf.pages[0].tags for code in required):
+                        return False, 'DNG 缺少版本、相机型号或色彩元数据'
                 h, w = int(s.shape[0]), int(s.shape[1])
                 bits = int(s.dtype.itemsize * 8) if s.dtype else 0
                 # 数据区完整性：所有图像序列（含 DNG 的 SubIFD）里声明的
@@ -691,12 +702,17 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
                      compressionargs=prev_args,
                      planarconfig='CONTIG', subfiletype=1, subifds=1,
                      resolution=(72, 72))
-            tw.write(arr_u16, photometric=34892, compression=compression,
+            # 先按三颜色通道写像素，再由 ExifTool 设置 LinearRaw。
+            # tifffile 2026.6 起把 LinearRaw 默认视为单通道，即使 CONTIG
+            # 仍会把 G/B 标为两个 ExtraSamples，导致 Lightroom 拒收。
+            # RGB 写法兼容新旧 tifffile，避免依赖新版独有的 extrasamples=False。
+            tw.write(arr_u16, photometric=2, compression=compression,
                      compressionargs=compressionargs,
                      planarconfig='CONTIG', subfiletype=0, tile=(tile, tile))
         m = ' '.join(f'{float(v):.6g}' for v in np.asarray(color_matrix).ravel())
         n = ' '.join(f'{float(v):.6g}' for v in as_shot_neutral)
         cmd = [f'-DNGVersion={dng_version}',
+               '-SubIFD:PhotometricInterpretation#=34892',
                f'-DNGBackwardVersion={dng_version}',
                f'-UniqueCameraModel={camera_model}',
                f'-ColorMatrix1={m}',
@@ -775,9 +791,6 @@ def select_best_frames(raw_files, shifts, ref_idx, max_frames=16, max_shift=150.
             ref_idx = order.index(ref_idx)
             n = len(raw_files)
 
-    if n <= max_frames:
-        return list(origin), raw_files, shifts, ref_idx
-
     # 过滤位移太大的帧
     candidates = []
     for i in range(n):
@@ -796,7 +809,7 @@ def select_best_frames(raw_files, shifts, ref_idx, max_frames=16, max_shift=150.
     if len(candidates) <= max_frames:
         selected_indices = sorted(candidates)
     else:
-        shift_arr = np.array(shifts)
+        phase_arr = np.mod(np.asarray(shifts, dtype=np.float64), 1.0)
         selected = [ref_idx]
         while len(selected) < max_frames:
             best_idx = -1
@@ -805,7 +818,8 @@ def select_best_frames(raw_files, shifts, ref_idx, max_frames=16, max_shift=150.
                 if i in selected:
                     continue
                 min_dist = min(
-                    np.linalg.norm(shift_arr[i] - shift_arr[j])
+                    np.linalg.norm(np.minimum(np.abs(phase_arr[i] - phase_arr[j]),
+                                              1.0 - np.abs(phase_arr[i] - phase_arr[j])))
                     for j in selected
                 )
                 if min_dist > best_min_dist:
@@ -1367,7 +1381,7 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
 
 def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camera_linear=False,
               blur_gate=True, use_homography=True, use_noise_weight=True,
-              use_local_align=True, use_exposure_weight=True, workers=0):
+              use_local_align=True, use_exposure_weight=True, workers=0, metadata=None):
     """
     超分辨率重建 v2：SR 网格直接融合
 
@@ -1661,6 +1675,17 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         crop_w, crop_h = w, h
 
     sr_h, sr_w = crop_h * scale, crop_w * scale
+    if metadata is not None:
+        # 与融合使用同一份几何信息，验收不再按尺寸比例猜裁切偏移。
+        metadata.update(
+            crop_xywh=[crop_x0, crop_y0, crop_w, crop_h],
+            source_size=[w, h], output_size=[sr_w, sr_h],
+            reference_frame=str(Path(raw_files[ref_idx]).resolve()),
+            used_frames=[str(Path(raw_files[i]).resolve()) for i in usable],
+            frame_transforms={str(Path(raw_files[i]).resolve()): warps[i].tolist() for i in usable},
+            photometric={str(Path(raw_files[i]).resolve()):
+                         [float(g), float(b)] for i, g, b in zip(usable, gains_u, biases_u)},
+            local_fields={str(Path(raw_files[i]).resolve()): field.tolist() for i, field in fields.items()})
     print(f"  原始: {w}x{h}")
     print(f"  重叠区域: ({crop_x0},{crop_y0}) {crop_w}x{crop_h}")
     print(f"  超分输出: {sr_w}x{sr_h}")
@@ -2036,7 +2061,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             use_homography=True, use_noise_weight=True, use_local_align=True,
             exposure_weight=True,
             files=None, use_subject_roi=True, subject_deconv_iters=24,
-            subject_enhance=True, compare_out=False, compare_long_side=2200):
+            subject_enhance=True, compare_out=False, compare_long_side=2200,
+            archive_ratio=None):
     """output_dng：True/False 显式控制；None=自动（全 RAW 组 + ExifTool 可用则 DNG）。
 
     DNG 模式：线性相机域融合，输出 Linear DNG 母版 + sRGB JPG 预览，
@@ -2049,6 +2075,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     管线），写到 SR对比图/<批次>/ 镜像目录（SR输出 会被 LR 整目录扫描，
     对比图不能放进去；不在该结构下时退到与 JPG 同目录）。
     主体 ROI（月亮）与 K14 外挂引擎路径不生成对比图。
+    archive_ratio：归档模式的总字节比例（GUI/CLI 为 0.5）；DNG、JPG 和
+    一张最佳 RAW 一起计费，母版最低 1 倍。另写本机复核清单，永不自动删片。
     """
     if threads and threads > 0:
         # 限制计算线程数（如只用 P 核 8 线程，控制功耗温度；0 = 全部核心）
@@ -2067,6 +2095,37 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             raise ValueError("未提供输入：files 为空且未指定 input_folder")
         raw_files = find_input_files(input_folder)
     n = len(raw_files)
+    archive_sources = list(raw_files)
+    archive_best = None
+    geometry = {}
+
+    def finish(outputs):
+        """归档清单只登记预算与结构状态，永不自动授权删除。"""
+        if archive_ratio is None:
+            return outputs
+        import json
+        from sr_archive import archive_report
+        report = archive_report(archive_sources, archive_best,
+                                outputs['master'], outputs['jpg'], ratio=archive_ratio,
+                                verify=verify_sr_output)
+        report.update(reference_frame=str(Path(raw_files[ref_idx]).resolve()),
+                      geometry=geometry,
+                      parameters={'scale': scale, 'master_scale_requested': master_scale,
+                                  'max_frames': max_frames, 'archive_ratio': archive_ratio})
+        report_path = Path(_output_base(output_path) + '_归档清单.json')
+        _atomic_write(report_path, lambda tmp: Path(tmp).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8'))
+        print(f"  归档清单: {report_path}（含最佳RAW {report['total_ratio']:.1%}，待人工复核，不删除原片）")
+        if report['status'] == 'blocked':
+            raise ValueError('归档验收未通过：实际体积超限或成品结构不合格，原片全部保留')
+        return dict(outputs, archive=str(report_path), best_raw=str(archive_best))
+
+    if archive_ratio is not None:
+        from sr_archive import _ratio
+        archive_ratio = _ratio(archive_ratio)
+        if (output_dng is False or use_legacy or k14_backend
+                or any(p.suffix.lower() not in RAW_EXTS for p in raw_files)):
+            raise ValueError('归档模式需要 RAW 素材和内置 DNG 底片管线')
     if n == 0:
         raise ValueError("输入文件数为 0：没有可合成的帧")
     if n < 4:
@@ -2090,6 +2149,9 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     _t1 = time.time()
     ref_idx = find_best_ref_frame(raw_files, half_size=True)
     shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True)
+    if archive_ratio is not None:
+        archive_best = archive_sources[int(np.argmax(sharp_scores))].resolve()
+        print(f'  最佳保留原片: {archive_best.name}（独立于对齐参考帧；原片不移动、不删除）')
     ref_score = sharp_scores[ref_idx] if sharp_scores else None
     print(f"  [计时] 预对齐 {time.time() - _t1:.1f}s")
 
@@ -2149,6 +2211,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                     with _rp.imread(str(raw_files[ref_idx])) as _raw:
                         as_shot_neutral = neutral_from_cam_mul(_raw.camera_whitebalance)
                 use_dng = as_shot_neutral is not None
+    if archive_ratio is not None and not use_dng:
+        raise ValueError('归档模式的 DNG 母版不可用：请检查 ExifTool 和 RAW 元数据，不回退 TIFF')
     # ===== 小主体 ROI 路径（月亮/行星：暗背景上的亮小目标）=====
     # 通用链路是为"整帧都有内容"的手持风景连拍设计的：对齐/光度/去鬼影/预览
     # 拉伸全部按整帧统计。月亮这类画面 99% 是黑天空、主体只有几百像素时，
@@ -2187,7 +2251,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                       "改用通用管线")
             else:
                 if _roi:
-                    return
+                    return finish(_roi)
                 print("  [回退] 主体 ROI 路径未完成，改用通用管线")
 
     if k14_backend and use_dng and scale == 2 and len(all_frames) < K14_MAX_FRAMES:
@@ -2256,7 +2320,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                                                   use_noise_weight=use_noise_weight,
                                                   use_local_align=use_local_align,
                                                   use_exposure_weight=exposure_weight,
-                                                  workers=threads)
+                                                  workers=threads,
+                                                  metadata=(geometry if archive_ratio is not None else None))
     print(f"  [计时] 重建合计 {time.time() - _t3:.1f}s")
 
     base = _output_base(output_path)
@@ -2273,9 +2338,29 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         transform = derive_camera_to_srgb(ref_frame)
         if transform is None:
             transform = (np.eye(3), np.zeros(3))  # 极端兜底（仅观感退化，不阻断输出）
-        # 母版倍率：默认与输出同倍率；master_scale=1.5 时在 2x 融合结果上
-        # 按线性光降采样（4×6 -> 6×9，体积约 56%，仍保留超采样收益）。
-        mw, mh, ms = _master_output_size(out_w, out_h, scale, master_scale)
+        # JPG 先落盘，归档预算按它的实际大小分配母版空间。
+        jpg_path = base + f'_{scale}x.jpg'
+        if rl_sharpen:
+            print("  JPG:  RL 反卷积锐化（12 iter, σ=1.0）...")
+            preview_jpg_src = rl_deconvolve_u16(arr_u16, workers=threads
+                                                ).astype(np.float32) / 65535.0
+        else:
+            preview_jpg_src = sr_result
+        preview = render_srgb_preview(preview_jpg_src, transform, stretch=True)
+        _write_jpg(jpg_path, preview)
+        copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
+        jpg_mb = Path(jpg_path).stat().st_size / (1024*1024)
+        print(f"  JPG:  {jpg_path} ({jpg_mb:.0f}MB, sRGB 预览)")
+        if archive_ratio is not None:
+            from sr_archive import plan_master
+            plan = plan_master(out_w, out_h, scale, master_scale,
+                               source_bytes=sum(p.stat().st_size for p in archive_sources),
+                               best_raw_bytes=archive_best.stat().st_size,
+                               jpg_bytes=Path(jpg_path).stat().st_size, ratio=archive_ratio)
+            mw, mh, ms = plan['width'], plan['height'], plan['scale']
+            print(f'  归档预算: 母版最多 {ms:g}x（含 JPG 和一张最佳 RAW ≤ {archive_ratio:.0%}）')
+        else:
+            mw, mh, ms = _master_output_size(out_w, out_h, scale, master_scale)
         if (mw, mh) == (out_w, out_h):
             master_u16 = arr_u16
             master_label = f'{scale}x'
@@ -2298,25 +2383,12 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         else:
             print(f"  DNG:  {dng_path} ({mw}x{mh}, {dng_mb:.0f}MB, Linear DNG 母版)")
 
-        jpg_path = base + f'_{scale}x.jpg'
-        if rl_sharpen:
-            print("  JPG:  RL 反卷积锐化（12 iter, σ=1.0）...")
-            # arr_u16 已在上面算好（母版同源数据），别再整图重算一遍
-            preview_jpg_src = rl_deconvolve_u16(arr_u16, workers=threads
-                                                ).astype(np.float32) / 65535.0
-        else:
-            preview_jpg_src = sr_result
-        preview = render_srgb_preview(preview_jpg_src, transform, stretch=True)
-        _write_jpg(jpg_path, preview)
-        copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
-        jpg_mb = Path(jpg_path).stat().st_size / (1024*1024)
-        print(f"  JPG:  {jpg_path} ({jpg_mb:.0f}MB, sRGB 预览)")
-
         if compare_out:
             _tc = time.time()
             try:
-                med = _median_sharp_frame(sharp_scores, raw_files, ref_idx)
-                print(f"  对比: 单帧取 {med.name}（中位锐度，同管线渲染）...")
+                med = archive_best or _median_sharp_frame(sharp_scores, raw_files, ref_idx)
+                quality_label = '最佳保留帧' if archive_ratio is not None else '中位锐度'
+                print(f"  对比: 单帧取 {med.name}（{quality_label}，同管线渲染）...")
                 # 放大到合成尺寸再渲染会造 ~900MB 的 float32 中间图；改为原生解码、
                 # 同一色彩变换与渲染口径，交由 _render_compare 统一缩放（内容尺度一致）
                 single = read_raw_camera_linear(med).astype(np.float32)
@@ -2324,7 +2396,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                 del single
                 cmp_png = _render_compare(
                     single_prev, preview,
-                    (f'单帧（中位锐度 {Path(med).stem}）', f'{len(raw_files)} 帧合成',
+                    (f'单帧（{quality_label} {Path(med).stem}）', f'{len(raw_files)} 帧合成',
                      f'{Path(base).name} —— 左：单帧；右：{len(raw_files)} 帧合成（同一渲染管线）'),
                     _compare_output_path(jpg_path), compare_long_side)
                 print(f"  对比: {cmp_png}（{time.time() - _tc:.1f}s）")
@@ -2338,7 +2410,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
               f"{mw}x{mh} (DNG 母版)")
         print(f"耗时: {elapsed:.1f} 秒")
         print(f"{'=' * 60}")
-        return {'jpg': jpg_path, 'master': dng_path}
+        return finish({'jpg': jpg_path, 'master': dng_path})
 
     # 后处理
     print("\n[4/4] 后处理...")
@@ -2546,6 +2618,10 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
                 paths = [Path(entry[key]) for key in ('jpg', 'tif') if entry.get(key)]
                 saved = entry.get('verify') or {}
                 bad = []
+                if kwargs.get('archive_ratio') is not None:
+                    archive_path = entry.get('archive')
+                    if not archive_path or not Path(archive_path).is_file():
+                        bad.append('归档清单缺失')
                 for p in paths:
                     ok, info = verify_sr_output(p)
                     if not ok:
@@ -2628,6 +2704,10 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
                 bad.append(f"{p.name}: {info}")
         if 'jpg' not in outs:
             bad.append("找不到成品 JPG")
+        archive_path = outputs.get('archive') if isinstance(outputs, dict) else None
+        if kwargs.get('archive_ratio') is not None and (
+                not archive_path or not Path(archive_path).is_file()):
+            bad.append('找不到归档清单')
         if bad:
             reason = "输出验收未通过：" + "；".join(bad)
             summary['failed'] += 1
@@ -2643,6 +2723,8 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
         record_group(out_dir, fp, status='ok', jpg=outs['jpg'],
                      tif=outs.get('master'), params_fp=pfp, seconds=secs,
                      verify=verify, label=label,
+                     archive=archive_path,
+                     best_raw=(outputs.get('best_raw') if isinstance(outputs, dict) else None),
                      sources=[p.name for p in files])
         summary['ok'] += 1
         say(f"  完成 {secs:.0f}s -> {outs['jpg'].name}"
@@ -2676,6 +2758,8 @@ def main():
                         help="调色母版倍率（如 1.5 = 4×6→6×9；默认与 --scale 相同）")
     parser.add_argument("--no-dng", action="store_true",
                         help="不输出 Linear DNG 母版，回退 sRGB 16bit TIF")
+    parser.add_argument("--archive", action="store_true",
+                        help="归档模式：DNG＋JPG＋最佳RAW不超过原组总字节50%%，生成复核清单，不删除原片")
     parser.add_argument("--no-deghost", action="store_true", help="禁用去鬼影")
     parser.add_argument("--sharpen", type=float, default=0.3, help="锐化强度")
     parser.add_argument("--denoise", action="store_true", help="启用降噪")
@@ -2714,6 +2798,7 @@ def main():
         use_subject_roi=not args.no_subject_roi,
         subject_deconv_iters=args.subject_deconv_iters,
         subject_enhance=not args.no_subject_enhance,
+        archive_ratio=(0.5 if args.archive else None),
     )
 
 

@@ -56,7 +56,8 @@ def fake_process(monkeypatch):
             assert ok
             jpg = base.parent / f'{base.name}_2x.jpg'
             jpg.write_bytes(buf.tobytes())
-            master = base.parent / f'{base.name}_1.5x.dng'
+            # 用真实的 16 位 TIFF 作为假件，不能把裸 TIFF 改后缀冒充有效 DNG。
+            master = base.parent / f'{base.name}_1.5x.tif'
             tifffile.imwrite(str(master), arr.astype(np.uint16))
             return {'jpg': str(jpg), 'master': str(master)}
         monkeypatch.setattr(sr_process, 'process', fake)
