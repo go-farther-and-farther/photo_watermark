@@ -21,6 +21,7 @@ except Exception:
     pass
 _threads_cfg = _cfg.getint('run', 'threads', fallback=0)
 _k14_cfg = _cfg.get('run', 'k14_backend', fallback='')
+_archive_cfg = _cfg.getboolean('run', 'archive', fallback=False)
 if _threads_cfg > 0:
     for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
         os.environ[_v] = str(_threads_cfg)
@@ -155,7 +156,7 @@ class App:
         for index, (lab, var, w, tip) in enumerate([
             ('组内最大间隔(秒)', self.var_gap, 6, '连拍组内相邻两帧的最大时间间隔；大于此间隔算新的一组'),
             ('每组最少帧数', self.var_min, 5, '少于此帧数的组不进表格（计入散照）'),
-            ('每组最多用帧', self.var_topk, 5, '合成时每组最多用的帧数（自动选最锐的）'),
+            ('每组最多用帧', self.var_topk, 5, '先剔除明显糊片，再按位移和亚像素分布挑选；最佳保留原片单独标记'),
             ('放大倍率', self.var_scale, 5, '输出 = 输入分辨率 × 倍率'),
             ('锐化强度', self.var_sharpen, 5, '0-1，0 为不锐化'),
             ('并行数', self.var_threads, 5,
@@ -214,8 +215,16 @@ class App:
         self.var_compare = tk.BooleanVar(value=True)
         c = ttk.Checkbutton(f3b, text='出对比图(单帧vs合成)', variable=self.var_compare)
         c.pack(side='left', padx=(14, 2))
-        ToolTip(c, '合成完成后自动生成一张双图对比：中位锐度单帧 vs 合成结果，\n'
+        ToolTip(c, '合成完成后自动生成双图对比：归档模式用最佳保留帧，其他模式用中位锐度帧。\n'
                    '同一渲染管线（色调可比），输出到 SR输出 同级的 SR对比图/<批次>/ 目录。')
+
+        fa = ttk.Frame(self.root); fa.pack(fill='x', **pad)
+        self.var_archive = tk.BooleanVar(value=_archive_cfg)
+        c = ttk.Checkbutton(fa, text='归档模式：母版＋JPG＋最佳RAW不超过原组50%', variable=self.var_archive)
+        c.pack(side='left', padx=(14, 2))
+        ToolTip(c, '用于内置 RAW → DNG 合成：母版在所填倍率以内自动缩小，最低 1 倍。\n'
+                   '空间不足会明确提示；另存最佳保留帧及复核清单，原片不会被移动或删除。\n'
+                   '文件完整和体积达标后仍需人工检查画质，并在 Lightroom 中验证。')
 
         # 第二行：画质增强 + 外部引擎（语义分组，也不再受窗宽裁切）
         f3c = ttk.Frame(self.root); f3c.pack(fill='x', **pad)
@@ -570,6 +579,7 @@ class App:
         rl = self.var_rl.get()
         enhance = self.var_enhance.get()
         compare_out = self.var_compare.get()
+        archive = self.var_archive.get()
         use_k14 = self.var_engine14.get()
         k14 = self.var_k14.get().strip() or None
         if use_k14 and not k14:
@@ -588,6 +598,7 @@ class App:
         try:
             _c2 = configparser.ConfigParser()
             _c2['run'] = {'threads': str(threads),
+                          'archive': str(archive),
                           'k14_backend': self.var_k14.get().strip()}
             with open(os.path.join(_exe_dir, 'sr_gui.ini'), 'w', encoding='utf-8') as f:
                 _c2.write(f)
@@ -620,7 +631,8 @@ class App:
                           output_dng=use_dng, rl_sharpen=rl,
                           k14_backend=(k14 if use_k14 else None),
                           use_homography=enhance, use_noise_weight=enhance,
-                          use_local_align=enhance)
+                          use_local_align=enhance,
+                          archive_ratio=(0.5 if archive else None))
 
                 def _pb(done):
                     self.q.put(('pb', done))

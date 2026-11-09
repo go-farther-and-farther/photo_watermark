@@ -1,0 +1,173 @@
+# -*- coding: utf-8 -*-
+"""归档预算使用合成尺寸和字节数，不读取真实照片。"""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+def test_master_budget_counts_tiles_preview_jpg_and_retained_raw():
+    """16 帧组应降低母版倍率，并把最佳 RAW 与 JPG 一起计入预算。"""
+    from sr_archive import plan_master
+    plan = plan_master(12044, 7988, 2, 1.5, source_bytes=481878147,
+                       best_raw_bytes=30131509, jpg_bytes=10870364, ratio=0.5)
+    assert plan['scale'] == pytest.approx(1.0)
+    assert (plan['width'], plan['height']) == (6022, 3994)
+    assert plan['estimated_total_bytes'] <= 481878147 * 0.5
+
+
+def test_cannot_meet_budget_without_reducing_below_native_size():
+    """帧数少时不能为了报成功擅自把母版缩到低于原始像素数。"""
+    from sr_archive import plan_master
+    with pytest.raises(ValueError, match='预算不足'):
+        plan_master(12044, 7988, 2, 1.5, source_bytes=120000000,
+                    best_raw_bytes=30000000, jpg_bytes=10000000, ratio=0.5)
+
+
+@pytest.mark.parametrize('ratio', [0, -0.1, 1.1, float('nan')])
+def test_invalid_budget_ratio_is_rejected(ratio):
+    from sr_archive import plan_master
+    with pytest.raises(ValueError):
+        plan_master(128, 96, 2, 1, source_bytes=10000000,
+                    best_raw_bytes=1000, jpg_bytes=1000, ratio=ratio)
+
+
+def test_final_report_never_authorizes_deletion(tmp_path):
+    """合成成功和体积达标均不能冒充人工画质/Lightroom 验收。"""
+    from sr_archive import archive_report
+    sources = []
+    for i in range(4):
+        p = tmp_path / f'frame{i}.nef'
+        p.write_bytes(bytes([i]) * 1000)
+        sources.append(p)
+    master = tmp_path / 'master.dng'
+    jpg = tmp_path / 'preview.jpg'
+    master.write_bytes(b'd' * 500)
+    jpg.write_bytes(b'j' * 100)
+    report = archive_report(sources, sources[2], master, jpg, ratio=0.5,
+                            verify=lambda p: (True, {'bytes': p.stat().st_size}))
+    assert report['budget_ok']
+    assert report['total_bytes'] == 1600
+    assert report['best_raw'] == str(sources[2].resolve())
+    assert report['status'] == 'pending_review'
+    assert not report['cleanup_allowed']
+    assert report['review_candidates'] == [str(p.resolve()) for p in sources if p != sources[2]]
+
+
+def test_bad_output_or_budget_overrun_blocks_archive(tmp_path):
+    from sr_archive import archive_report
+    src = tmp_path / 'a.nef'
+    master = tmp_path / 'm.dng'
+    jpg = tmp_path / 'p.jpg'
+    src.write_bytes(b'a' * 1000)
+    master.write_bytes(b'd' * 800)
+    jpg.write_bytes(b'j' * 200)
+    for valid in [True, False]:
+        rep = archive_report([src], src, master, jpg, ratio=0.5,
+                             verify=lambda p: (valid, {} if valid else '损坏'))
+        assert rep['status'] == 'blocked'
+        assert not rep['cleanup_allowed']
+        assert not rep['budget_ok']
+
+
+@pytest.fixture
+def synthetic_raw_pipeline(tmp_path, monkeypatch):
+    """替换 RAW 解码与外部写入，保留真实预算、文件统计和归档登记路径。"""
+    import numpy as np
+    import sr_process as sp
+    files = []
+    for i in range(4):
+        p = tmp_path / f'frame{i}.nef'
+        p.write_bytes(bytes([i]) * 2000000)
+        files.append(p)
+    monkeypatch.setattr(sp, 'find_best_ref_frame', lambda *a, **kw: 0)
+    monkeypatch.setattr(sp, 'align_all_frames', lambda *a, **kw: ([(0, 0)] * 4, [0.4, 0.9, 0.6, 0.5]))
+    monkeypatch.setattr('exif_reader.find_exiftool', lambda: 'synthetic')
+    monkeypatch.setattr(sp, 'extract_dng_metadata', lambda p: {'matrix': np.eye(3).tolist(), 'model': '合成相机'})
+    monkeypatch.setattr(sp, 'measure_as_shot_neutral', lambda p: [1, 1, 1])
+    monkeypatch.setattr(sp, 'derive_camera_to_srgb', lambda p: (np.eye(3), np.zeros(3)))
+    monkeypatch.setattr(sp, 'copy_exif_from_frame', lambda *a, **kw: True)
+    monkeypatch.setattr(sp, 'verify_sr_output', lambda p: (True, {
+        'bytes': Path(p).stat().st_size, 'width': 128, 'height': 96, 'bits': 16}))
+    def reconstruct(*args, metadata=None, **kwargs):
+        if metadata is not None:
+            metadata.update(crop_xywh=[1, 2, 128, 96], used_frames=[str(p) for p in files])
+        return np.full((192, 256, 3), 0.2, np.float32), (128, 96)
+    monkeypatch.setattr(sp, 'reconstruct', reconstruct)
+    def write(path, *a, **kw):
+        Path(path).write_bytes(b'd' * 1000)
+        return True
+    monkeypatch.setattr(sp, 'write_linear_dng', write)
+    return sp, files
+
+
+def test_process_reports_best_raw_independently_of_reference(synthetic_raw_pipeline, tmp_path):
+    import json
+    sp, files = synthetic_raw_pipeline
+    result = sp.process(files=files, output_path=str(tmp_path / 'result.tif'),
+                        max_shift=10, use_subject_roi=False, rl_sharpen=False,
+                        master_scale=1.5, archive_ratio=0.5)
+    report = json.loads(Path(result['archive']).read_text(encoding='utf-8'))
+    assert report['best_raw'] == str(files[1].resolve())
+    assert report['reference_frame'] == str(files[0].resolve())
+    assert report['geometry']['crop_xywh'] == [1, 2, 128, 96]
+    assert report['budget_ok'] and not report['cleanup_allowed']
+
+
+def test_archive_does_not_silently_fall_back_from_raw_to_tiff(synthetic_raw_pipeline, tmp_path, monkeypatch):
+    sp, files = synthetic_raw_pipeline
+    monkeypatch.setattr('exif_reader.find_exiftool', lambda: None)
+    with pytest.raises(ValueError, match='DNG'):
+        sp.process(files=files, output_path=str(tmp_path / 'result.tif'),
+                   max_shift=10, use_subject_roi=False, archive_ratio=0.5)
+
+
+def test_shift_filter_also_applies_below_frame_limit():
+    import sr_process as sp
+    files = [Path(f'f{i}.nef') for i in range(5)]
+    _, selected, _, _ = sp.select_best_frames(
+        files, [(0, 0), (0.2, 0.3), (0.5, 0.6), (0.8, 0.9), (500, 500)],
+        0, max_frames=16, max_shift=50)
+    assert selected == files[:4]
+
+
+def test_diverse_phase_selection_ignores_integer_translation():
+    import sr_process as sp
+    files = [Path(f'f{i}.nef') for i in range(4)]
+    _, selected, _, _ = sp.select_best_frames(
+        files, [(0, 0), (100, 0), (2.45, 0.45), (2.1, 0.1)],
+        0, max_frames=2, max_shift=500)
+    assert selected == [files[0], files[2]]
+
+
+def test_sample_size_is_not_the_suggested_burst_size(monkeypatch):
+    import numpy as np
+    import sr_suggest as suggest
+    from test_sr import _base_image
+    gray = _base_image().mean(axis=2).astype(np.float32)
+    files = [Path(f'f{i:02}.nef') for i in range(16)]
+    monkeypatch.setattr(suggest, 'read_raw_as_gray', lambda *a, **kw: gray)
+    monkeypatch.setattr(suggest, 'estimate_shift', lambda *a, **kw: (0.25, 0.2, 1.0))
+    verdict = suggest.judge_group(files, sample_frames=8)
+    assert verdict.status == 'ok'
+    assert verdict.suggested_frames == 16
+    assert verdict.metrics['sampled_frames'] == 8
+    assert verdict.metrics['suggested_is_estimate']
+
+
+def test_archive_resume_requires_saved_manifest(synthetic_raw_pipeline, tmp_path):
+    from sr_suggest import load_done_registry
+    sp, files = synthetic_raw_pipeline
+    output = tmp_path / '输出'
+    groups = [('组01', files)]
+    kwargs = dict(max_shift=10, use_subject_roi=False, rl_sharpen=False,
+                  master_scale=1.5, archive_ratio=0.5)
+    result = sp.run_batch(groups, output, kwargs, compare_out=False)
+    assert result['ok'] == 1
+    entry, = load_done_registry(output).values()
+    assert entry.get('archive'), '归档清单必须登记，恢复时不能只看 DNG 和 JPG'
+    Path(entry['archive']).unlink()
+    resumed = sp.run_batch(groups, output, kwargs, compare_out=False)
+    assert resumed['ok'] == 1 and resumed['skipped'] == 0

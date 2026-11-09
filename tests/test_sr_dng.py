@@ -119,6 +119,49 @@ def _read_subifd_raw(dng_path):
 
 
 class TestWriteLinearDng:
+    @pytest.mark.parametrize('photometric', [34892, 2])
+    def test_verify_rejects_invalid_raw_channel_description(self, tmp_path, photometric):
+        """有完整 16 位数据仍可能不是有效 DNG，不能只检查文件长度。"""
+        dng = tmp_path / 'invalid_channels.dng'
+        with tifffile.TiffWriter(dng) as tw:
+            tw.write(np.zeros((8, 12, 3), np.uint8), photometric=2,
+                     subfiletype=1, subifds=1)
+            tw.write(np.zeros((32, 48, 3), np.uint16), photometric=2,
+                     planarconfig='CONTIG', subfiletype=0)
+        if photometric == 34892:
+            # 明确构造坏标签，避免旧版 tifffile 忽略 extrasamples 参数而漏掉回归。
+            with tifffile.TiffFile(dng) as tf:
+                offset = tf.pages[0].pages[0].offset
+            data = bytearray(dng.read_bytes())
+            count = struct.unpack_from('<H', data, offset)[0]
+            for index in range(count):
+                entry = offset + 2 + index * 12
+                code = struct.unpack_from('<H', data, entry)[0]
+                if code == 262:
+                    struct.pack_into('<H', data, entry + 8, 34892)
+                elif code == 284:
+                    struct.pack_into('<HHIHH', data, entry, 338, 3, 2, 0, 0)
+            dng.write_bytes(data)
+        ok, why = sr_process.verify_sr_output(dng)
+        assert not ok, '畸形的三通道描述不应通过断点恢复的成品验收'
+        assert 'LinearRaw' in why or '附加通道' in why
+
+    def test_three_color_channels_are_not_extra_samples(self, tmp_path):
+        """三通道 LinearRaw 不能把后两路颜色误标为附加通道，否则 LR 拒收。"""
+        et = _exiftool_or_skip()
+        arr = np.random.default_rng(1109).integers(0, 65536, (64, 48, 3), dtype=np.uint16)
+        dng = tmp_path / 'three_colors.dng'
+        assert sr_process.write_linear_dng(
+            dng, arr, Z6_MATRIX, [0.6337, 1.0, 0.6344],
+            camera_model='NIKON Z 6', exiftool=et)
+        with tifffile.TiffFile(dng) as tf:
+            raw = tf.pages[0].pages[0]
+            assert raw.photometric == 34892
+            assert raw.samplesperpixel == 3
+            assert not raw.extrasamples, 'RGB 三路均为颜色数据，不应出现 ExtraSamples'
+            np.testing.assert_array_equal(raw.asarray(), arr)
+        assert sr_process.verify_sr_output(dng)[0]
+
     def test_preview_resized_to_max_side(self, tmp_path):
         """内嵌预览按 preview_max_side 缩放（默认 4096）：Windows 资源管理器/
         照片应用显示的就是这层，太小会被当成"尺寸大画质低"（实测 1600 时

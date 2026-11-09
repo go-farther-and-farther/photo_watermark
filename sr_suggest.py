@@ -319,13 +319,16 @@ def _judge_sample(files, sample, start_time, max_shift, allow_extend):
                        "三脚架近零位移：合成只降噪、不增加细节",
                        metrics={"subpixel_spread_px": spread})
 
-    suggested = min(16, len(still))
+    estimated = len(sample) < len(files)
+    suggested = min(16, round(len(files) * len(still) / len(sample)))
     dropped = len(sample) - len(still)
     extra = f"，已剔除 {dropped} 帧" if dropped else ""
+    sampling_note = f'抽查 {len(sample)}/{len(files)} 帧，估计' if estimated else ''
     return Verdict(files, start_time, "ok",
-                   f"建议用 {suggested} 帧{extra}（画面移动 {max_dist:.1f}px，帧间抖动差异 {spread:.2f}px）",
+                   f"{sampling_note}建议用 {suggested} 帧{extra}（画面移动 {max_dist:.1f}px，帧间抖动差异 {spread:.2f}px）",
                    suggested_frames=suggested,
-                   metrics={"max_shift_px": max_dist, "subpixel_spread_px": spread})
+                   metrics={"max_shift_px": max_dist, "subpixel_spread_px": spread,
+                            "sampled_frames": len(sample), "suggested_is_estimate": estimated})
 
 
 def judge_group(files, done_registry=None, sample_frames=8, max_shift=0.0, start_time=0.0):
