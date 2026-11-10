@@ -24,21 +24,16 @@ def estimate_dng_bytes(width, height, preview_max_side=4096):
 
 def plan_master(out_width, out_height, scale, requested_scale, *, source_bytes,
                 best_raw_bytes, jpg_bytes, ratio=0.5):
-    """在用户倍率上限以内找最大可归档母版，最低保留原生尺寸。"""
+    """保留用户选择的母版尺寸；未压缩大小只作上界参考，不执行体积裁决。"""
     ratio = _ratio(ratio)
     limit = math.floor(source_bytes * ratio)
     ceiling = min(float(scale), float(requested_scale or scale))
     if ceiling < 1 or not math.isfinite(ceiling):
         raise ValueError('归档母版倍率至少为 1')
-    candidates = sorted({ceiling, 1.0, *[i / 20 for i in range(20, math.floor(ceiling * 20) + 1)]}, reverse=True)
-    for factor in candidates:
-        width = max(1, round(out_width * factor / scale))
-        height = max(1, round(out_height * factor / scale))
-        estimated = estimate_dng_bytes(width, height) + best_raw_bytes + jpg_bytes
-        if estimated <= limit:
-            return {'width': width, 'height': height, 'scale': factor,
-                    'limit_bytes': limit, 'estimated_total_bytes': estimated}
-    raise ValueError('归档预算不足：1 倍无压缩母版＋JPG＋最佳 RAW 仍超过上限；请保留最佳单帧或关闭归档模式')
+    width = max(1, round(out_width * ceiling / scale))
+    height = max(1, round(out_height * ceiling / scale))
+    return {'width': width, 'height': height, 'scale': ceiling, 'limit_bytes': limit,
+            'estimated_total_bytes': estimate_dng_bytes(width, height) + best_raw_bytes + jpg_bytes}
 
 
 def _sha256(path):
@@ -50,13 +45,16 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None):
+def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None, retained_raws=None):
     """记录实际占用及复核候选；文件可读不代表画质或软件兼容性已人工验收。"""
     ratio = _ratio(ratio)
     sources = [Path(p).resolve(strict=True) for p in sources]
     best_raw = Path(best_raw).resolve(strict=True)
     if best_raw not in sources:
         raise ValueError('最佳保留帧必须属于本组输入')
+    retained = list(dict.fromkeys(Path(p).resolve(strict=True) for p in (retained_raws or [best_raw])))
+    if best_raw not in retained or any(p not in sources for p in retained):
+        raise ValueError('保留原片必须属于本组，且包含最佳帧')
     master, jpg = Path(master).resolve(strict=True), Path(jpg).resolve(strict=True)
     if verify is None:
         from sr_process import verify_sr_output
@@ -64,20 +62,22 @@ def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None):
     checks = {str(p): verify(p) for p in (master, jpg)}
     source_bytes = sum(p.stat().st_size for p in sources)
     product_bytes = master.stat().st_size + jpg.stat().st_size
-    total = product_bytes + best_raw.stat().st_size
+    total = product_bytes + sum(p.stat().st_size for p in retained)
     budget_ok = total <= math.floor(source_bytes * ratio)
     valid = all(check[0] for check in checks.values())
-    return {'schema': 1, 'status': 'pending_review' if budget_ok and valid else 'blocked',
+    return {'schema': 2, 'status': 'pending_review' if valid else 'blocked',
             'cleanup_allowed': False, 'budget_ok': budget_ok, 'output_valid': valid,
             'ratio_limit': ratio, 'source_bytes': source_bytes,
             'limit_bytes': math.floor(source_bytes * ratio), 'product_bytes': product_bytes,
             'total_bytes': total, 'total_ratio': total / max(1, source_bytes),
             'best_raw': str(best_raw), 'master': str(master), 'jpg': str(jpg),
+            'retained_raws': [str(p) for p in retained],
+            'size_note': ('已达到省空间参考' if budget_ok else '超过省空间参考，保留所选像素和无损数据，不阻止输出'),
             'output_checks': checks,
             'sources': [{'path': str(p), 'bytes': p.stat().st_size,
                          'mtime_ns': p.stat().st_mtime_ns, 'sha256': _sha256(p)} for p in sources],
             'outputs': [{'path': str(p), 'bytes': p.stat().st_size,
                          'sha256': _sha256(p)} for p in (master, jpg)],
-            'review_candidates': [str(p) for p in sources if p != best_raw],
+            'review_candidates': [str(p) for p in sources if p not in retained],
             'required_review': ['同位置最佳单帧与合成画质对照', '运动区和高光检查',
                                 'Lightroom 实际打开及调色验证', '人工决定后另走回收站清理']}

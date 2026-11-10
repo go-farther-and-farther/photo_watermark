@@ -360,17 +360,26 @@ def judge_group(files, done_registry=None, sample_frames=8, max_shift=0.0, start
     return v
 
 
-def scan_and_judge(input_folder, output_dir=None, gap=2.0, min_frames=4,
-                   sample_frames=8, max_shift=0.0, progress_cb=None, cancel_cb=None):
+def scan_and_judge(input_folder=None, output_dir=None, gap=2.0, min_frames=4,
+                   sample_frames=8, max_shift=0.0, progress_cb=None, cancel_cb=None,
+                   files=None):
     """入口：快筛 + 逐组深判。返回 (verdicts, singles_count)。
 
     cancel_cb() 为 True 时停止（已判定的结果保留）；progress_cb(str) 收进度消息。
     """
     registry = load_done_registry(output_dir) if output_dir else {}
     if progress_cb:
-        progress_cb("第一层·EXIF 快筛...")
-    groups, singles = scan_photos(input_folder, gap=gap, min_frames=min_frames,
-                                  progress_cb=progress_cb, cancel_cb=cancel_cb)
+        progress_cb('只分析所选文件…' if files is not None else '第一层·EXIF 快筛…')
+    if files is not None:
+        # 用户多选的文件明确组成一个批次，不枚举父文件夹或夹带其他照片。
+        selected = selected_input_files(files)
+        if len(selected) < MIN_COMPOSE_FRAMES:
+            raise ValueError(f'请选择至少 {MIN_COMPOSE_FRAMES} 张连拍照片')
+        first = _read_timestamp(selected[0])
+        groups, singles = [(first[0] if first else 0.0, selected)], 0
+    else:
+        groups, singles = scan_photos(input_folder, gap=gap, min_frames=min_frames,
+                                      progress_cb=progress_cb, cancel_cb=cancel_cb)
     if progress_cb and groups:
         progress_cb(f"快筛完成：{len(groups)} 组候选，{singles} 张散照/小组")
     verdicts = []
@@ -383,3 +392,16 @@ def scan_and_judge(input_folder, output_dir=None, gap=2.0, min_frames=4,
                                     sample_frames=sample_frames, max_shift=max_shift,
                                     start_time=ts))
     return verdicts, singles
+
+
+def selected_input_files(files):
+    """验证并去重用户明确选中的路径，取消或输入无效时不能退回目录扫描。"""
+    selected = sorted({Path(p).resolve() for p in files})
+    if not selected:
+        raise ValueError('请先选择要处理的照片')
+    for path in selected:
+        if not path.is_file():
+            raise ValueError(f'所选照片不存在：{path}')
+        if path.suffix.lower() not in SCAN_EXTS + ('.png', '.tif', '.tiff'):
+            raise ValueError(f'不支持的照片格式：{path.name}')
+    return dedup_raw_jpg(selected)

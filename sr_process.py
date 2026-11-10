@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from contextlib import nullcontext
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -646,9 +647,22 @@ def render_srgb_preview(linear_nocam, cam_to_srgb, stretch=True):
     return (out * 255 + 0.5).astype(np.uint8)
 
 
+@lru_cache(maxsize=1)
+def _lossless_jpeg_supported():
+    """确认本机编码器支持三通道 16 位无损，而不只支持普通 8 位 JPG。"""
+    try:
+        import imagecodecs
+        probe = np.array([0, 1, 65535, 32768, 127, 1024] * 2, np.uint16).reshape(2, 2, 3)
+        encoded = imagecodecs.jpeg_encode(probe, lossless=True, bitspersample=16,
+                                          outcolorspace='RGB')
+        return np.array_equal(imagecodecs.jpeg_decode(encoded), probe)
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, OSError):
+        return False
+
+
 def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
                      exiftool, preview_rgb=None, orig_raw_name=None,
-                     compression=None, compressionargs=None,
+                     compression='jpeg_lossless', compressionargs=None,
                      dng_version='1.4.0.0', preview_max_side=4096,
                      preview_compression=None):
     """写 Linear DNG：Adobe 结构（IFD0 预览 + SubIFD LinearRaw 512 瓦片），ExifTool 补标签
@@ -658,7 +672,8 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
     （NewSubfileType=1）、raw 数据 512 瓦片分块——单 IFD 裸结构（raw 直接在 IFD0、
     单条巨 strip）Lightroom 一律拒收（实测同标签集下 Adobe 结构可导入、单 IFD 被拒）。
 
-    compression：None=无压缩（兼容性最稳）；'jpegxl_dng'=DNG 1.7 的 JPEG XL
+    compression：默认 jpeg_lossless=传统 JPEG 无损、保留全部 16 位；None=无压缩；
+    'jpegxl_dng'=DNG 1.7 的 JPEG XL
     （默认无损；compressionargs={'lossless': False, 'distance': 0.5} 为有损，
     体积可到无压缩的 1/20，LR 13+/ACR 16+ 支持）。
     Adobe Deflate 对 LinearRaw 会被 LR 拒收，不要用。
@@ -679,6 +694,14 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
     import subprocess
     import uuid
     path = Path(path)
+    lossless_jpeg = compression == 'jpeg_lossless'
+    if lossless_jpeg:
+        if _lossless_jpeg_supported():
+            compression = 'jpeg'
+            compressionargs = {'lossless': True, 'bitspersample': 16, 'outcolorspace': 'RGB'}
+        else:
+            print('  [体积提示] 缺少16位无损JPEG编码能力，回退无压缩DNG；安装/更新 imagecodecs 可减小母版')
+            compression, compressionargs, lossless_jpeg = None, None, False
     h, w = arr_u16.shape[:2]
     if preview_rgb is None:
         prev = (np.clip(arr_u16.astype(np.float32) / 65535.0, 0, 1) ** (1 / 2.2)
@@ -708,6 +731,8 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
             # RGB 写法兼容新旧 tifffile，避免依赖新版独有的 extrasamples=False。
             tw.write(arr_u16, photometric=2, compression=compression,
                      compressionargs=compressionargs,
+                     subsampling=((1, 1) if lossless_jpeg else None),
+                     maxworkers=1,
                      planarconfig='CONTIG', subfiletype=0, tile=(tile, tile))
         m = ' '.join(f'{float(v):.6g}' for v in np.asarray(color_matrix).ravel())
         n = ' '.join(f'{float(v):.6g}' for v in as_shot_neutral)
@@ -1170,7 +1195,7 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
                         as_shot_neutral, et, pad=SUBJECT_PAD, max_frames=16,
                         deconv_iters=24, sharpen_preview=True,
                         wavelet_gains=SUBJECT_WAVELET_GAINS, local_contrast=SUBJECT_LOCAL_CONTRAST,
-                        workers=0):
+                        workers=0, dng_compression='jpeg_lossless'):
     """暗背景亮小主体（月亮/行星/日面）的 ROI 堆栈
 
     与通用管线的差别（为什么值得单开一条路）：
@@ -1364,7 +1389,7 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
         if not write_linear_dng(dng_path, fused_u16, dng_meta['matrix'], as_shot_neutral,
                                 dng_meta['model'], et,
                                 preview_rgb=(preview_master * 255 + 0.5).astype(np.uint8),
-                                orig_raw_name=ref_frame.name):
+                                orig_raw_name=ref_frame.name, compression=dng_compression):
             raise RuntimeError(f"DNG 写入失败: {dng_path}")
         copy_exif_from_frame(et, ref_frame, dng_path, width=out_w, height=out_h)
         print(f"  DNG:  {dng_path} ({Path(dng_path).stat().st_size/1e6:.1f}MB, "
@@ -1639,7 +1664,7 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     # 噪声让权重闪烁——实测把 ISO3200 同曝光组的亮部压暗 ~4%、暗中间调
     # 提亮 ~2%（向 γ=0.5 收缩的 Mertens 偏置），纯劣化。
     wexp_active = use_exposure_weight and cross_exposure
-    # 噪声感知加权：实测残差定权（K14 显式噪声参数的等效实现，不需要机型噪声表）
+    # 噪声感知加权：实测残差定权（不需要机型噪声表）
     w_us = None
     if use_noise_weight and len(usable) >= 2:
         w_arr, w_ref = _noise_weights(blur_rms, usable, ref_idx)
@@ -1892,66 +1917,6 @@ def reconstruct_legacy(raw_files, shifts, ref_idx, scale, use_deghost):
     return sr_result, (w, h)
 
 
-# ===== Jiangtherapee Fast K14 外挂引擎（闭源，仅本机授权使用；商用/分发前须确认许可）=====
-
-K14_MAX_FRAMES = 14          # K14 = 14 帧神经融合
-K14_READ_NOISE_DEFAULT = 2.6 # e⁻，Z6 ISO800 量级（Z6 不在其 PTC 表，满阱用其默认 20000）
-
-
-def run_k14_engine(backend_exe, frame_paths, ref_path, out_dir, out_prefix='k14',
-                   black=1008, read_noise=K14_READ_NOISE_DEFAULT, fullwell=20000,
-                   timeout=1200):
-    """调用 Jiangtherapee Bridge 的 jsr_fast_k14_backend.exe（WGPU 神经重建）
-
-    CLI 坑（2.3.27 实测）：--inputs 是 **JSON 数组文件**（read_text 后 json.loads）；
-    --reference 是帧索引（int）；DNG 导出强制 LibRaw 矩阵（勿传 camera-model/
-    profile-source）；必须显式喂 --black/--read-noise/--fullwell。
-    black=None 时从参考帧 rawpy 元数据自动取。返回 (dng_path 或 None, 耗时秒)。
-    """
-    import json
-    import subprocess
-    import uuid
-    frame_paths = [Path(p) for p in frame_paths]
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if black is None:
-        import rawpy
-        with rawpy.imread(str(ref_path)) as raw:
-            black = int(np.median(np.asarray(raw.black_level_per_channel, np.float64)))
-    lst = out_dir / f'_k14_inputs_{uuid.uuid4().hex[:8]}.json'
-    lst.write_text(json.dumps([str(p) for p in frame_paths]), encoding='utf-8')
-    cmd = [str(backend_exe),
-           '--inputs', str(lst),
-           '--reference', str(frame_paths.index(Path(ref_path))),
-           '--black', str(int(black)),
-           '--read-noise', str(float(read_noise)),
-           '--fullwell', str(float(fullwell)),
-           '--output-dir', str(out_dir),
-           '--out-prefix', out_prefix,
-           '--out-dng', 'on', '--out-format', 'jpeg', '--jpeg-quality', '95']
-    t0 = time.time()
-    try:
-        r = subprocess.run(cmd, capture_output=True, timeout=timeout,
-                           cwd=str(Path(backend_exe).parent))
-        if r.returncode != 0:
-            print(f"  [K14] 后端退出码 {r.returncode}:")
-            print("  [K14][out] " + r.stdout.decode("utf-8", "replace")[-1500:])
-            print("  [K14][err] " + r.stderr.decode("utf-8", "replace")[-800:])
-    except (OSError, subprocess.TimeoutExpired) as e:
-        print(f"  [K14] 调用失败: {e}")
-        return None, time.time() - t0
-    finally:
-        lst.unlink(missing_ok=True)
-    dng = out_dir / f'{out_prefix}.dng'
-    meta_path = out_dir / 'RESULT.json'
-    ok = dng.exists()
-    try:
-        ok = ok and json.loads(meta_path.read_text(encoding='utf-8')).get('status') == 'COMPLETE'
-    except Exception:
-        pass
-    return (dng if ok else None), time.time() - t0
-
-
 def load_subifd_rgb(dng_path):
     """读 Adobe 结构 DNG 的 SubIFD（LinearRaw）为 RGB u16（tifffile 官方通道，
     兼容无损 JPEG 压缩的 SubIFD——手写瓦片解析器不支持压缩）
@@ -2057,12 +2022,12 @@ def _render_compare(single_rgb, composite_rgb, labels, out_png, long_side=2200):
 def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shift=0.0,
             use_deghost=True, sharpen=0.3, use_denoise=False, denoise_strength=5,
             use_legacy=False, tile=1024, threads=0, master_scale=None, output_dng=None,
-            rl_sharpen=True, blur_gate=True, sharp_gate=True, k14_backend=None,
+            rl_sharpen=True, blur_gate=True, sharp_gate=True,
             use_homography=True, use_noise_weight=True, use_local_align=True,
             exposure_weight=True,
             files=None, use_subject_roi=True, subject_deconv_iters=24,
             subject_enhance=True, compare_out=False, compare_long_side=2200,
-            archive_ratio=None):
+            archive_ratio=None, keep_raw_count=1, dng_compression='jpeg_lossless'):
     """output_dng：True/False 显式控制；None=自动（全 RAW 组 + ExifTool 可用则 DNG）。
 
     DNG 模式：线性相机域融合，输出 Linear DNG 母版 + sRGB JPG 预览，
@@ -2074,9 +2039,9 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     compare_out：成品之外再出一张双图对比（中位锐度单帧 vs 合成，同一渲染
     管线），写到 SR对比图/<批次>/ 镜像目录（SR输出 会被 LR 整目录扫描，
     对比图不能放进去；不在该结构下时退到与 JPG 同目录）。
-    主体 ROI（月亮）与 K14 外挂引擎路径不生成对比图。
-    archive_ratio：归档模式的总字节比例（GUI/CLI 为 0.5）；DNG、JPG 和
-    一张最佳 RAW 一起计费，母版最低 1 倍。另写本机复核清单，永不自动删片。
+    主体 ROI（月亮）路径不生成整幅对比图。
+    archive_ratio：归档体积参考（GUI/CLI 为 0.5），不强制缩小母版或阻止输出。
+    keep_raw_count：归档清单标记保留最好的 1 或 2 张 RAW；永不自动删片。
     """
     if threads and threads > 0:
         # 限制计算线程数（如只用 P 核 8 线程，控制功耗温度；0 = 全部核心）
@@ -2097,6 +2062,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     n = len(raw_files)
     archive_sources = list(raw_files)
     archive_best = None
+    archive_kept = []
     geometry = {}
 
     def finish(outputs):
@@ -2107,23 +2073,27 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         from sr_archive import archive_report
         report = archive_report(archive_sources, archive_best,
                                 outputs['master'], outputs['jpg'], ratio=archive_ratio,
-                                verify=verify_sr_output)
+                                verify=verify_sr_output, retained_raws=archive_kept)
         report.update(reference_frame=str(Path(raw_files[ref_idx]).resolve()),
                       geometry=geometry,
                       parameters={'scale': scale, 'master_scale_requested': master_scale,
-                                  'max_frames': max_frames, 'archive_ratio': archive_ratio})
+                                  'max_frames': max_frames, 'archive_ratio': archive_ratio,
+                                  'keep_raw_count': keep_raw_count, 'dng_compression': dng_compression})
         report_path = Path(_output_base(output_path) + '_归档清单.json')
         _atomic_write(report_path, lambda tmp: Path(tmp).write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8'))
-        print(f"  归档清单: {report_path}（含最佳RAW {report['total_ratio']:.1%}，待人工复核，不删除原片）")
+        print(f"  归档清单: {report_path}（含{len(archive_kept)}张保留RAW {report['total_ratio']:.1%}，{report['size_note']}；待人工复核）")
         if report['status'] == 'blocked':
-            raise ValueError('归档验收未通过：实际体积超限或成品结构不合格，原片全部保留')
-        return dict(outputs, archive=str(report_path), best_raw=str(archive_best))
+            raise ValueError('归档验收未通过：成品结构不合格，原片全部保留')
+        return dict(outputs, archive=str(report_path), best_raw=str(archive_best),
+                    retained_raws=[str(p) for p in archive_kept])
 
     if archive_ratio is not None:
+        if keep_raw_count not in (1, 2):
+            raise ValueError('保留RAW数量只能选择1或2张')
         from sr_archive import _ratio
         archive_ratio = _ratio(archive_ratio)
-        if (output_dng is False or use_legacy or k14_backend
+        if (output_dng is False or use_legacy
                 or any(p.suffix.lower() not in RAW_EXTS for p in raw_files)):
             raise ValueError('归档模式需要 RAW 素材和内置 DNG 底片管线')
     if n == 0:
@@ -2150,8 +2120,10 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     ref_idx = find_best_ref_frame(raw_files, half_size=True)
     shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True)
     if archive_ratio is not None:
-        archive_best = archive_sources[int(np.argmax(sharp_scores))].resolve()
-        print(f'  最佳保留原片: {archive_best.name}（独立于对齐参考帧；原片不移动、不删除）')
+        ranked = sorted(range(len(archive_sources)), key=lambda i: (-sharp_scores[i], str(archive_sources[i])))
+        archive_kept = [archive_sources[i].resolve() for i in ranked[:keep_raw_count]]
+        archive_best = archive_kept[0]
+        print(f'  建议保留原片: {", ".join(p.name for p in archive_kept)}（独立于对齐参考帧；不移动、不删除）')
     ref_score = sharp_scores[ref_idx] if sharp_scores else None
     print(f"  [计时] 预对齐 {time.time() - _t1:.1f}s")
 
@@ -2171,7 +2143,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
 
     # 选择最佳帧
     print(f"\n[2/4] 选择最佳 {max_frames} 帧...")
-    all_frames = list(raw_files)          # K14 等外挂引擎可能需要从全组补帧
+    all_frames = list(raw_files)          # 主体 ROI 路径保留全组候选
     selected_indices, raw_files, shifts, ref_idx = select_best_frames(
         raw_files, shifts, ref_idx, max_frames, max_shift,
         sharp=sharp_scores, sharp_gate=sharp_gate,
@@ -2219,7 +2191,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     # 这些统计全部失真（预览被拉成白饼、输出是 99.6% 黑的巨幅画布）。
     # 检测到该形态就切 ROI 路径：以主体为中心裁窗、平移+旋转亚像素配准、
     # 主体内光度归一、细网格融合、按主体中位定标渲染。
-    if use_subject_roi and not use_legacy and not k14_backend:
+    if use_subject_roi and not use_legacy:
         try:
             # 注意 ref_idx 是筛选后清单的下标：all_frames 是全组清单，
             # 混用会检测到别的帧上（锐度门控剔过中间帧时必然错位）
@@ -2245,7 +2217,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                                    if subject_enhance else ()),
                     local_contrast=(SUBJECT_LOCAL_CONTRAST
                                     if subject_enhance else 0.0),
-                    workers=threads)
+                    workers=threads, dng_compression=dng_compression)
             except Exception as _exc:                     # noqa: BLE001
                 print(f"  [回退] 主体 ROI 路径异常（{_exc or type(_exc).__name__}），"
                       "改用通用管线")
@@ -2253,55 +2225,6 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                 if _roi:
                     return finish(_roi)
                 print("  [回退] 主体 ROI 路径未完成，改用通用管线")
-
-    if k14_backend and use_dng and scale == 2 and len(all_frames) < K14_MAX_FRAMES:
-        # Fast K14 后端硬性要求恰好 14 帧：小组直接回退内置管线
-        print(f"  [K14] 组内仅 {len(all_frames)} 帧（引擎要求恰好 {K14_MAX_FRAMES} 帧），改用内置管线")
-    if k14_backend and use_dng and scale == 2 and len(all_frames) >= K14_MAX_FRAMES:
-        # ===== K14 外挂引擎流程：分组/选帧/EXIF/交付归我们，对齐重建交给 K14 =====
-        import shutil as _shutil
-        base = _output_base(output_path)
-        ref_frame = raw_files[ref_idx]
-        # K14 恰好吃 14 帧：从全组按高频能量（清晰度）排序取前 14，参考帧强制保留。
-        # 内置选帧滤掉的大位移帧也参与排名——K14 自带对齐（Fast 大位移），给它们机会。
-        scored = []
-        for f in all_frames:
-            g = read_raw_as_gray(f, half_size=True)
-            scored.append((float((g - cv2.GaussianBlur(g, (0, 0), 2.0)).std()), f))
-        scored.sort(key=lambda x: -x[0])
-        frames14 = [f for _, f in scored[:K14_MAX_FRAMES]]
-        if ref_frame not in frames14:
-            frames14[-1] = ref_frame
-        print(f"\n[3/4] K14 外挂引擎（{len(frames14)} 帧, 参考 {ref_frame.name}）...")
-        work = Path(base + '_k14work')
-        dng14, secs = run_k14_engine(k14_backend, frames14, ref_frame, work)
-        if dng14 is None:
-            raise RuntimeError("K14 引擎失败（见上方日志；确认 Bridge resources 目录与显卡 WGPU 可用）")
-        final = base + '_2x.dng'
-        _shutil.move(str(dng14), final)
-        big = load_subifd_rgb(final)
-        out_h, out_w = big.shape[:2]
-        if copy_exif_from_frame(et, ref_frame, final, width=out_w, height=out_h):
-            print(f"  DNG:  {final} ({Path(final).stat().st_size/(1024*1024):.0f}MB, K14 线性 DNG, 完整EXIF已继承)")
-        else:
-            print(f"  DNG:  {final} ({Path(final).stat().st_size/(1024*1024):.0f}MB, K14 线性 DNG)")
-        transform = derive_camera_to_srgb(ref_frame)
-        if transform is None:
-            transform = (np.eye(3), np.zeros(3))
-        jpg_path = base + f'_{scale}x.jpg'
-        print("  JPG:  RL 反卷积锐化（12 iter, σ=1.0）...")
-        big_rl = rl_deconvolve_u16(big, workers=threads)
-        prev = render_srgb_preview(big_rl.astype(np.float32) / 65535.0, transform, stretch=True)
-        del big, big_rl
-        _write_jpg(jpg_path, prev)
-        copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
-        print(f"  JPG:  {jpg_path} ({Path(jpg_path).stat().st_size/(1024*1024):.1f}MB, sRGB 预览)")
-        _shutil.rmtree(work, ignore_errors=True)
-        elapsed = time.time() - t0
-        print(f"\n{'=' * 60}")
-        print(f"完成！ {len(frames14)} 帧 K14 外挂引擎（内核耗时 {secs:.0f} 秒）")
-        print(f"耗时: {elapsed:.1f} 秒")
-        return
 
     if output_dng and not use_dng and not use_legacy:
         print("  提示: DNG 母版不可用（JPG 组 / 缺 ExifTool / 元数据异常），输出 sRGB TIF")
@@ -2338,7 +2261,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         transform = derive_camera_to_srgb(ref_frame)
         if transform is None:
             transform = (np.eye(3), np.zeros(3))  # 极端兜底（仅观感退化，不阻断输出）
-        # JPG 先落盘，归档预算按它的实际大小分配母版空间。
+        # JPG 与无损母版分别输出，归档只提示实际占用，不按比例牺牲像素。
         jpg_path = base + f'_{scale}x.jpg'
         if rl_sharpen:
             print("  JPG:  RL 反卷积锐化（12 iter, σ=1.0）...")
@@ -2351,16 +2274,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
         jpg_mb = Path(jpg_path).stat().st_size / (1024*1024)
         print(f"  JPG:  {jpg_path} ({jpg_mb:.0f}MB, sRGB 预览)")
-        if archive_ratio is not None:
-            from sr_archive import plan_master
-            plan = plan_master(out_w, out_h, scale, master_scale,
-                               source_bytes=sum(p.stat().st_size for p in archive_sources),
-                               best_raw_bytes=archive_best.stat().st_size,
-                               jpg_bytes=Path(jpg_path).stat().st_size, ratio=archive_ratio)
-            mw, mh, ms = plan['width'], plan['height'], plan['scale']
-            print(f'  归档预算: 母版最多 {ms:g}x（含 JPG 和一张最佳 RAW ≤ {archive_ratio:.0%}）')
-        else:
-            mw, mh, ms = _master_output_size(out_w, out_h, scale, master_scale)
+        mw, mh, ms = _master_output_size(out_w, out_h, scale, master_scale)
         if (mw, mh) == (out_w, out_h):
             master_u16 = arr_u16
             master_label = f'{scale}x'
@@ -2374,7 +2288,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         dng_path = base + f'_{master_label}.dng'
         if not write_linear_dng(dng_path, master_u16, dng_meta['matrix'], as_shot_neutral,
                                 dng_meta['model'], et,
-                                preview_rgb=preview_master, orig_raw_name=ref_frame.name):
+                                preview_rgb=preview_master, orig_raw_name=ref_frame.name,
+                                compression=dng_compression):
             raise RuntimeError(f"DNG 写入失败: {dng_path}")
         dng_mb = Path(dng_path).stat().st_size / (1024*1024)
         if copy_exif_from_frame(et, ref_frame, dng_path, width=mw, height=mh):
@@ -2685,7 +2600,7 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
             if outputs.get('master'):
                 outs['master'] = Path(outputs['master'])
         else:
-            # K14 外挂引擎等未改造的分支：按成品命名式匹配（标签前缀须唯一）
+            # 旧返回值分支：按成品命名式匹配（标签前缀须唯一）
             say("  [提示] process 未返回成品路径，按命名式匹配成品")
             cands = sorted(out_dir.glob(f'{label}*.jpg'))
             masters = sorted(out_dir.glob(f'{label}*.tif')) + \
@@ -2725,6 +2640,7 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
                      verify=verify, label=label,
                      archive=archive_path,
                      best_raw=(outputs.get('best_raw') if isinstance(outputs, dict) else None),
+                     retained_raws=(outputs.get('retained_raws') if isinstance(outputs, dict) else None),
                      sources=[p.name for p in files])
         summary['ok'] += 1
         say(f"  完成 {secs:.0f}s -> {outs['jpg'].name}"
@@ -2759,7 +2675,10 @@ def main():
     parser.add_argument("--no-dng", action="store_true",
                         help="不输出 Linear DNG 母版，回退 sRGB 16bit TIF")
     parser.add_argument("--archive", action="store_true",
-                        help="归档模式：DNG＋JPG＋最佳RAW不超过原组总字节50%%，生成复核清单，不删除原片")
+                        help="归档模式：标记最佳RAW并生成复核清单，50%%只作体积参考，不缩图、不删除原片")
+    parser.add_argument("--keep-raw", type=int, choices=(1, 2), default=1, help="归档建议保留的RAW数量")
+    parser.add_argument("--dng-compression", choices=('lossless', 'none'), default='lossless',
+                        help="DNG母版压缩：默认16位无损JPEG，none为无压缩兼容模式")
     parser.add_argument("--no-deghost", action="store_true", help="禁用去鬼影")
     parser.add_argument("--sharpen", type=float, default=0.3, help="锐化强度")
     parser.add_argument("--denoise", action="store_true", help="启用降噪")
@@ -2773,8 +2692,6 @@ def main():
     parser.add_argument("--no-local-align", action="store_true", help="关闭局部对齐（视差校正）")
     parser.add_argument("--no-exposure-weight", action="store_true",
                         help="关闭像素级良曝度融合权重（跨曝光/跨 ISO 融合用）")
-    parser.add_argument("--k14-backend", default=None,
-                        help="Jiangtherapee Fast K14 后端 exe 路径（外挂引擎，2x 专用）")
     parser.add_argument("--no-subject-roi", action="store_true",
                         help="关闭暗背景亮小主体（月亮/行星）ROI 堆栈路径")
     parser.add_argument("--subject-deconv-iters", type=int, default=24,
@@ -2790,7 +2707,6 @@ def main():
         output_dng=(False if args.no_dng else None),
         rl_sharpen=not args.no_rl_sharpen, blur_gate=not args.no_blur_gate,
         sharp_gate=not args.no_sharp_gate,
-        k14_backend=args.k14_backend,
         use_homography=not args.no_homography,
         use_noise_weight=not args.no_noise_weight,
         use_local_align=not args.no_local_align,
@@ -2799,6 +2715,8 @@ def main():
         subject_deconv_iters=args.subject_deconv_iters,
         subject_enhance=not args.no_subject_enhance,
         archive_ratio=(0.5 if args.archive else None),
+        keep_raw_count=args.keep_raw,
+        dng_compression=('jpeg_lossless' if args.dng_compression == 'lossless' else None),
     )
 
 
