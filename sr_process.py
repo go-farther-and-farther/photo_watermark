@@ -2475,7 +2475,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     return {'jpg': jpg_path, 'master': master_path or tiff_path}
 
 
-def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
+def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=False,
               log=None, progress=None, stop_requested=None, group_started=None):
     """断点可恢复的逐组批量合成：GUI 与外部编排共用的主线入口。
 
@@ -2484,7 +2484,7 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=True,
     其他组的标签为前缀（组号用两位数字保证）。
     process_kwargs: 透传 process() 的公共参数（scale/max_frames/use_deghost/...）；
     threads 不参与参数指纹（只影响快慢，不影响输出内容）。
-    compare_out: 是否顺带生成同管线对比图（不参与指纹与验收）。
+    compare_out: 是否生成同管线对比图，默认关闭（不参与指纹与验收）。
     log: 逐行日志回调（默认 print）；progress: 每组结束回调(已完成组数)。
     stop_requested: 组间停止回调；当前组输出及登记完成后才响应。
     group_started: 开始处理当前组时回调(序号, 总数, 标签)，用于界面计时。

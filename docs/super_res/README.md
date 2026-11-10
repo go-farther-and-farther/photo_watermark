@@ -48,6 +48,7 @@ python sr_process.py --input ./raw_burst/ --output ./result.tif --archive --keep
 # 兼容模式：--dng-compression none
 ```
 
+默认不生成对比图或 `SR对比图` 目录；需要时可在高级调整中主动勾选「生成对比图」。
 同名「归档清单.json」记录全部输入、保留候选、实际融合帧、裁切/几何变换、
 文件校验和及实际体积。包括保留 RAW 在内的占比超过 50% 也只给提示，文件结构
 与完整性不合格才阻止归档。始终需要人工检查同位置细节、运动区、高光以及
