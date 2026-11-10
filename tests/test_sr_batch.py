@@ -307,8 +307,9 @@ def test_real_burst_resume_skips_second_run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sr_process, 'process', counting)
     kw = {'scale': 2, 'max_frames': 4, 'max_shift': 50.0, 'sharpen': 0.0}
-    s = sr_process.run_batch(groups, out, kw, compare_out=False, log=lambda _: None)
+    s = sr_process.run_batch(groups, out, kw, log=lambda _: None)
     assert s['ok'] == 1 and len(calls) == 1
+    assert not (tmp_path / 'SR对比图').exists(), '批量合成默认只输出母版和JPG，不生成对比目录'
     reg = load_done_registry(out)
     (entry,) = reg.values()
     assert entry['status'] == 'ok'

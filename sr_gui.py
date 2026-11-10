@@ -218,12 +218,11 @@ class App:
         c = ttk.Checkbutton(f3b, text='JPG更锐利', variable=self.var_rl)
         c.pack(side='left', padx=(14, 2))
         ToolTip(c, '输出的 JPG 先做智能锐化，看起来更锐；只影响 JPG，DNG 底片保持原始数据')
-        # 合成完自动出双图对比：中位锐度单帧 vs 合成（同一渲染管线），
-        # 放到 SR输出 同级的 SR对比图/<批次>/，不进 SR输出（LR 会整目录扫描）
-        self.var_compare = tk.BooleanVar(value=True)
-        c = ttk.Checkbutton(f3b, text='出对比图(单帧vs合成)', variable=self.var_compare)
+        # 仅在用户明确勾选时生成，正常合成不增加对比图或目录。
+        self.var_compare = tk.BooleanVar(value=False)
+        c = ttk.Checkbutton(f3b, text='生成对比图（可选）', variable=self.var_compare)
         c.pack(side='left', padx=(14, 2))
-        ToolTip(c, '合成完成后自动生成双图对比：归档模式用最佳保留帧，其他模式用中位锐度帧。\n'
+        ToolTip(c, '仅勾选时额外生成双图对比：归档模式用最佳保留帧，其他模式用中位锐度帧。\n'
                    '同一渲染管线（色调可比），输出到 SR输出 同级的 SR对比图/<批次>/ 目录。')
 
         # 高级画质参数，默认折叠

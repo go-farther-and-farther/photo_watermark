@@ -166,6 +166,7 @@ def test_sr_simple_output_controls_and_no_external_engine(root, monkeypatch):
     assert app.var_keep_raw.get() == 1
     assert app.var_master.get() == '2.0'
     assert app.var_compression.get() == '无损压缩'
+    assert not app.var_compare.get(), '正常合成默认不生成额外的对比图'
     assert app.advanced_frame.winfo_manager() == ''
     app.var_advanced.set(True)
     app._toggle_advanced()
