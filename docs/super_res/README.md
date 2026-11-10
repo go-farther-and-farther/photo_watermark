@@ -8,7 +8,7 @@
 # 安装依赖
 pip install rawpy opencv-python numpy tifffile imagecodecs exifread piexif
 
-# 运行
+# 运行（省略 --output 时写在原片旁，按起止文件名命名）
 python sr_process.py --input ./你的RAW文件夹/ --output result.tif
 ```
 
@@ -17,16 +17,29 @@ python sr_process.py --input ./你的RAW文件夹/ --output result.tif
 ```bash
 python sr_process.py \
   --input ./raw_burst/ \       # 输入文件夹（支持 RAW/JPG/PNG/TIFF）
-  --output result.tif \         # 输出路径（自动同时输出 TIFF + JPG）
+  --output result.tif \         # 输出路径；省略时写在原片旁 <起止名>_2x.dng/.jpg
+  --profile balanced \          # 性能/均衡/质量三档（默认均衡）
   --scale 2 \                   # 超分倍率（默认 2）
-  --max-frames 16 \             # 最大使用帧数（默认 16）
-  --max-shift 50 \              # 最大允许位移/像素（默认 50）
+  --max-frames 16 \             # 最大使用帧数（默认随档位：8/16/24）
+  --max-shift 50 \              # 最大允许位移/像素（默认自动：画面最大边 8%，保底 150）
   --master 1.5 \                # 调色母版倍率（1.5=4×6→6×9；默认与 --scale 相同）
   --sharpen 0.5 \               # 锐化强度 0-1（默认 0.3）
   --denoise                     # 启用降噪
 ```
 
 ## 输出
+
+### 输出位置与命名
+
+不指定 `--output` / 输出文件夹时，成品写在原片所在目录，使用本组起止文件名：
+`DSC_0950-DSC_0965_2x.dng`、`DSC_0950-DSC_0965_2x.jpg`。名称排序时成品紧邻
+原片，不再默认创建 `SR输出/批次` 或 `SR对比图` 目录；用户明确选择其他输出
+位置时仍按该位置保存。
+
+每组同时写一份 `_质量排序.txt`（UTF-8 BOM，记事本可直接打开），控制台打印
+同样内容：本组每一张照片的排名、相对最佳百分比和锐度参考分，并说明分数接近
+时视为同档候选。它只供用户决定保留几张，不作为自动删片依据；程序不复制、
+移动或删除原片。
 
 ### 选择本次连拍并保留原片建议
 
@@ -84,6 +97,25 @@ Linear DNG 写入已兼容新版 tifffile 的通道解释变化：三个颜色�
 快门、ISO、焦距等——整体拷入 DNG/TIF 和 JPG（尺寸标签改写为输出实际值）。Lightroom 打开后
 依据 LensModel **自动挂镜头矫正配置**，拍摄信息完整可检索。连拍各帧参数一致，取参考帧即可。
 ExifTool 不可用时回退：JPG 写基础字段（piexif），TIFF 只写 Make/Model/DateTime（tifffile extratags）。
+
+### 计算档位（性能 / 均衡 / 质量）
+
+| 档位 | 最多帧数 | 启用步骤 | 适用 |
+|------|----------|----------|------|
+| 性能 | 8 | 快速全局对齐；不做单应精修、局部校正和 JPG 反卷积 | 先看效果、机器较慢 |
+| 均衡 | 16 | 全局精修（欧氏/单应，均需残差改善才采用）+ JPG 锐化 | 日常手持连拍（默认） |
+| 质量 | 24 | 在均衡基础上增加局部校正（视差） | 静态细节；耗时和内存更多 |
+
+档位只控制计算深度，不修改 `--scale`、母版倍率、位深或 DNG 压缩格式；
+`--max-frames` 可显式覆盖档位帧数。三档都保留基础糊片门控、去鬼影和噪声
+加权。质量档 24 张高像素 RAW 的 uint16 帧缓存约数 GB；读帧前会按当前可用
+内存给出提示，但不会自动减帧、缩图或改变你的设置。
+
+档位不是画质保证：固定 12 帧、按光学采样生成的小型合成场景里，三档输出可以
+完全一致——单应精修和局部校正都被各自的残差门控拒绝时，多出的步骤只增加耗时
+（质量档约多 35%～40%）。上一版测量中整图 RMSE 不随档位单调改善，主要来自
+帧数与场景差异，不能据此宣传"质量档更锐"。需要对比时请固定帧数和其他参数，
+看同位置的边缘、纹理和降噪权衡，而不是只看噪声或 RMSE 一个数字。
 
 ## 算法概述
 
@@ -143,7 +175,7 @@ ExifTool 不可用时回退：JPG 写基础字段（piexif），TIFF 只写 Make
   位移或运动超限的帧**按剔除制处理**（与合成管线一致），抽样不足以下结论时自动全组重估
 - 四档判定：**✅ 可超分**（默认勾选）/ **🧊 仅降噪**（三脚架近零位移）/ **❌ 不可**
   （帧数不足 4、剔除后可用帧仍不足）/ **✔️ 已完成**（输出目录 `.sr_done.json` 清单命中，
-  组指纹=文件名+大小哈希，与组号无关；手动勾选=重做，输出名自动 _2/_3 唯一化）
+  组指纹=文件名+大小哈希，与组号无关；手动勾选=重做，同标签覆盖旧成品）
 - 命令行等价入口：`from sr_suggest import scan_and_judge`（见 tests/test_sr_suggest.py 用法）
 
 ## 拍摄建议
@@ -163,14 +195,17 @@ ExifTool 不可用时回退：JPG 写基础字段（piexif），TIFF 只写 Make
 photo_watermark/
 ├── sr_process.py          # 主程序入口（v2: SR网格鲁棒融合; --legacy 为旧算法）
 ├── sr_gui.py              # 连拍分组版 GUI（水印工具标题栏「🔬 超分」按钮打开同一窗口）
+├── sr_suggest.py          # 连拍扫描与判定、组指纹、.sr_done.json 登记
+├── sr_profiles.py         # 性能/均衡/质量三档参数（不改输出尺寸与格式）
+├── sr_archive.py          # 起止范围命名、质量排序、归档体积参考
 ├── align.py               # 帧间对齐（相位相关）
-├── burst_tools.py         # 连拍自动分组 + 选帧（按拍摄时间/清晰度）
-├── super_res.py           # 锐化/降噪后处理（reconstruct_sr 已废弃未用）
+├── super_res.py           # 非 DNG 输出路径的锐化/降噪
 └── docs/super_res/        # 本目录：README / 算法设计文档 / 算法升级记录 / 技术实现分享 / 修复记录
 ```
 
-> 搬运时未带走 `deghost.py`、`raw_reader.py`、`config.py`（三个均为死代码，
-> 见 docs/super_res/修复记录.md 第五节）；v2 的去鬼影已内置于 sr_process 的鲁棒融合。
+> 原 `burst_tools.py` 已并入 `sr_suggest.py` 后删除；`deghost.py`、`raw_reader.py`、
+> `config.py` 未搬运（均为死代码，见 docs/super_res/修复记录.md 第五节），v2 的
+> 去鬼影已内置于 sr_process 的鲁棒融合。
 
 ## 测试数据
 

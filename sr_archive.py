@@ -41,6 +41,48 @@ def ranking_text(rows):
     return '\n'.join(lines) + '\n'
 
 
+def restore_ranking(entry, log=None):
+    """已登记组的质量排序 TXT 被删时，用登记表里的排名数据补写。
+
+    断点恢复跳过已完成组时调用：登记表已有 quality_ranking，补 TXT 不需要
+    重新解码 RAW。已有非空 TXT 时不覆盖（用户可能手工改过）；没有排名数据
+    或写不进去时返回 None，由调用方保持原流程。
+    """
+    rows = entry.get('quality_ranking') if isinstance(entry, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    path = entry.get('ranking')
+    if not path:
+        # 早期条目没登记 TXT 路径：按组标签还原到成品同目录（与 process 同名式）
+        label, product = entry.get('label'), entry.get('jpg') or entry.get('tif')
+        if not label or not product:
+            return None
+        path = Path(product).parent / f'{label}_质量排序.txt'
+    path = Path(path)
+    if path.is_file() and path.stat().st_size > 0:
+        return None
+    clean = []
+    for i, row in enumerate(rows, 1):
+        if not isinstance(row, dict) or not row.get('name'):
+            continue
+        clean.append({'name': row['name'], 'rank': row.get('rank', i),
+                      'score': row.get('score'),
+                      'relative_percent': row.get('relative_percent')})
+    if not clean:
+        return None
+    body = ranking_text(clean) + '（本文件由已完成批次的登记表排名数据恢复，未重新合成。）\n'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + '.part')
+        tmp.write_text(body, encoding='utf-8-sig')
+        tmp.replace(path)
+    except OSError:
+        return None
+    if log:
+        log(f'  质量排序已从登记表补写: {path.name}')
+    return path
+
+
 def _ratio(value):
     """体积比例必须是有限的 0~1 正数。"""
     value = float(value)

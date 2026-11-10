@@ -164,28 +164,40 @@ class App:
         ttk.Label(profile_row, textvariable=self.var_profile_hint, foreground='#555',
                   wraplength=680).pack(side='left', fill='x', expand=True)
         self.var_keep_raw = tk.IntVar(value=_keep_raw_cfg if _keep_raw_cfg in (1, 2) else 1)
-        ttk.Label(plan, text='优先标记RAW').grid(row=1, column=0, sticky='w', padx=4)
-        self.keep_raw_picker = ttk.Combobox(plan, textvariable=self.var_keep_raw, values=(1, 2),
-                                            state='readonly', width=3)
-        self.keep_raw_picker.grid(row=1, column=1, padx=(0, 14))
         self.var_compression = tk.StringVar(value='无压缩' if _compression_cfg == 'none' else '无损压缩')
-        ttk.Label(plan, text='DNG母版').grid(row=1, column=2, sticky='w', padx=4)
-        ttk.Combobox(plan, textvariable=self.var_compression, values=('无损压缩', '无压缩'),
-                     state='readonly', width=9).grid(row=1, column=3, padx=(0, 14))
         self.var_master = tk.StringVar(value='2.0')
-        ttk.Label(plan, text='母版倍率').grid(row=1, column=4, sticky='w', padx=4)
-        ttk.Spinbox(plan, from_=1.0, to=2.0, increment=0.1, width=4,
-                     textvariable=self.var_master).grid(row=1, column=5, padx=4)
-        for column, advice in [(0, 'TXT列出全部排名，可自行多留几张'),
-                               (2, '推荐无损；需要兼容时选无压缩'),
-                               (4, 'Z7可从1–1.25倍试；Z6可试1–1.5倍')]:
-            ttk.Label(plan, text=advice, foreground='#555', wraplength=260).grid(
-                row=2, column=column, columnspan=2, sticky='w', pady=(4, 0))
+        options = ttk.Frame(plan)
+        options.grid(row=1, column=0, columnspan=6, sticky='w')
+
+        def option_cell(title, advice, wrap=300):
+            """控件与其正下方建议一组；列间留空，三条建议不能连成一句话。"""
+            cell = ttk.Frame(options)
+            cell.pack(side='left', anchor='n', padx=(0, 36))
+            row = ttk.Frame(cell)
+            row.pack(fill='x')
+            ttk.Label(row, text=title).pack(side='left', padx=(0, 6))
+            hint = ttk.Label(cell, text=advice, foreground='#555', wraplength=wrap)
+            hint.pack(anchor='w', pady=(3, 0))
+            return row, hint
+
+        row, self.keep_raw_hint = option_cell('优先标记RAW', '仅建议保留张数；TXT仍列全部排名')
+        self.keep_raw_picker = ttk.Combobox(row, textvariable=self.var_keep_raw, values=(1, 2),
+                                            state='readonly', width=3)
+        self.keep_raw_picker.pack(side='left')
+
+        row, self.dng_hint = option_cell('DNG母版', '推荐无损；需要兼容时选无压缩')
+        ttk.Combobox(row, textvariable=self.var_compression, values=('无损压缩', '无压缩'),
+                     state='readonly', width=9).pack(side='left')
+
+        row, self.master_hint = option_cell('母版倍率', 'Z7可从1–1.25倍试；Z6可试1–1.5倍')
+        ttk.Spinbox(row, from_=1.0, to=2.0, increment=0.1, width=4,
+                    textvariable=self.var_master).pack(side='left')
+
         self.var_archive = tk.BooleanVar(value=_archive_cfg)
         ttk.Checkbutton(plan, text='生成归档复核清单（原片不自动删除）',
-                         variable=self.var_archive).grid(row=3, column=0, columnspan=6, sticky='w', pady=(6, 0))
+                         variable=self.var_archive).grid(row=2, column=0, columnspan=6, sticky='w', pady=(8, 0))
         ttk.Label(plan, text='1倍=原像素；1.5倍=2.25倍像素；2倍=4倍像素。50%仅为体积参考，不强制缩图。',
-                  foreground='#555', wraplength=900).grid(row=4, column=0, columnspan=6, sticky='w', pady=(4, 0))
+                  foreground='#555', wraplength=900).grid(row=3, column=0, columnspan=6, sticky='w', pady=(4, 0))
         self.var_advanced = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.root, text='高级调整（连拍分组、锐化、并行等）',
                          variable=self.var_advanced, command=self._toggle_advanced).pack(anchor='w', padx=12, pady=4)
