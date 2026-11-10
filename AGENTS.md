@@ -18,7 +18,7 @@
 
 ```bash
 # 1. 升版本号：photo_watermark.py 顶部 VERSION
-# 2. 打包（自动生成 dist\photo_watermark_v2.2.2.exe 并同步根目录）
+# 2. 打包（默认只生成 dist\photo_watermark_v2.2.2.exe；要根目录固定名加 -RootSync）
 powershell -NoProfile -ExecutionPolicy Bypass -File build_release.ps1 -Python "C:\Users\LQL\AppData\Local\Programs\Python\Python312\python.exe"
 # 3. 发布
 git push origin main
