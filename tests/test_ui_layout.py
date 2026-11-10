@@ -137,6 +137,47 @@ def test_sr_compose_disabled_until_groups_are_checked(root):
     assert compose.instate(['disabled'])
 
 
+def test_sr_selected_file_picker_analyzes_only_explicit_files(root, monkeypatch, tmp_path):
+    """选照片后直接分析本批；取消选择不改变已有输入。"""
+    import sr_gui
+    app = sr_gui.App(root)
+    files = [tmp_path / f'frame{i}.nef' for i in range(4)]
+    for path in files:
+        path.write_bytes(b'fake')
+    calls = []
+    monkeypatch.setattr(sr_gui.filedialog, 'askopenfilenames', lambda **kw: [str(p) for p in files[::-1]])
+    monkeypatch.setattr(app, '_detect', lambda: calls.append(list(app.selected_files)))
+    app._pick_files()
+    assert app.selected_files == files
+    assert calls == [files]
+    assert '4' in app.var_src.get()
+    monkeypatch.setattr(sr_gui.filedialog, 'askopenfilenames', lambda **kw: ())
+    app._pick_files()
+    assert app.selected_files == files and len(calls) == 1
+
+
+def test_sr_simple_output_controls_and_no_external_engine(root, monkeypatch):
+    """保留数量、压缩与高级设置分开，外部引擎不再显示。"""
+    from tkinter import ttk
+    import sr_gui
+    monkeypatch.setattr(sr_gui, '_keep_raw_cfg', 1)
+    monkeypatch.setattr(sr_gui, '_compression_cfg', 'jpeg_lossless')
+    app = sr_gui.App(root)
+    assert app.var_keep_raw.get() == 1
+    assert app.var_master.get() == '2.0'
+    assert app.var_compression.get() == '无损压缩'
+    assert app.advanced_frame.winfo_manager() == ''
+    app.var_advanced.set(True)
+    app._toggle_advanced()
+    assert app.advanced_frame.winfo_manager() == 'pack'
+    def texts(widget):
+        for child in widget.winfo_children():
+            if isinstance(child, (ttk.Label, ttk.Button, ttk.Checkbutton)):
+                yield str(child.cget('text'))
+            yield from texts(child)
+    assert not any('K14' in text for text in texts(root))
+
+
 @pytest.mark.parametrize('tool', ['sr', 'blur'])
 def test_tool_validation_dialog_belongs_to_its_window(root, monkeypatch, tool, tmp_path):
     """输入错误提示归属于当前工具，避免跑到主窗口后面。"""

@@ -8,22 +8,21 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
-def test_master_budget_counts_tiles_preview_jpg_and_retained_raw():
-    """16 帧组应降低母版倍率，并把最佳 RAW 与 JPG 一起计入预算。"""
+def test_size_reference_does_not_reduce_requested_master():
+    """50% 只作参考，不能自动降低用户选择的母版像素数。"""
     from sr_archive import plan_master
     plan = plan_master(12044, 7988, 2, 1.5, source_bytes=481878147,
                        best_raw_bytes=30131509, jpg_bytes=10870364, ratio=0.5)
-    assert plan['scale'] == pytest.approx(1.0)
-    assert (plan['width'], plan['height']) == (6022, 3994)
-    assert plan['estimated_total_bytes'] <= 481878147 * 0.5
+    assert plan['scale'] == pytest.approx(1.5)
+    assert (plan['width'], plan['height']) == (9033, 5991)
 
 
-def test_cannot_meet_budget_without_reducing_below_native_size():
-    """帧数少时不能为了报成功擅自把母版缩到低于原始像素数。"""
+def test_reference_overrun_is_a_hint_not_an_error():
+    """少量连拍也应输出母版，体积参考不能拦住处理。"""
     from sr_archive import plan_master
-    with pytest.raises(ValueError, match='预算不足'):
-        plan_master(12044, 7988, 2, 1.5, source_bytes=120000000,
-                    best_raw_bytes=30000000, jpg_bytes=10000000, ratio=0.5)
+    plan = plan_master(12044, 7988, 2, 1.5, source_bytes=120000000,
+                       best_raw_bytes=30000000, jpg_bytes=10000000, ratio=0.5)
+    assert plan['scale'] == 1.5
 
 
 @pytest.mark.parametrize('ratio', [0, -0.1, 1.1, float('nan')])
@@ -67,9 +66,24 @@ def test_bad_output_or_budget_overrun_blocks_archive(tmp_path):
     for valid in [True, False]:
         rep = archive_report([src], src, master, jpg, ratio=0.5,
                              verify=lambda p: (valid, {} if valid else '损坏'))
-        assert rep['status'] == 'blocked'
+        assert rep['status'] == ('pending_review' if valid else 'blocked')
         assert not rep['cleanup_allowed']
         assert not rep['budget_ok']
+
+
+def test_two_retained_raws_are_counted_and_excluded_from_cleanup(tmp_path):
+    from sr_archive import archive_report
+    frames = [tmp_path / f'{i}.nef' for i in range(4)]
+    for p in frames:
+        p.write_bytes(b'x' * 1000)
+    dng, jpg = tmp_path / 'm.dng', tmp_path / 'p.jpg'
+    dng.write_bytes(b'x' * 200); jpg.write_bytes(b'x' * 100)
+    rep = archive_report(frames, frames[0], dng, jpg, retained_raws=frames[:2],
+                         verify=lambda p: (True, {}))
+    assert rep['total_bytes'] == 2300
+    assert rep['retained_raws'] == [str(p.resolve()) for p in frames[:2]]
+    assert rep['review_candidates'] == [str(p.resolve()) for p in frames[2:]]
+    assert rep['status'] == 'pending_review'
 
 
 @pytest.fixture
@@ -114,6 +128,19 @@ def test_process_reports_best_raw_independently_of_reference(synthetic_raw_pipel
     assert report['reference_frame'] == str(files[0].resolve())
     assert report['geometry']['crop_xywh'] == [1, 2, 128, 96]
     assert report['budget_ok'] and not report['cleanup_allowed']
+
+
+def test_process_retains_two_candidates_without_forcing_a_smaller_master(synthetic_raw_pipeline, tmp_path):
+    import json
+    sp, files = synthetic_raw_pipeline
+    result = sp.process(files=files, output_path=str(tmp_path / 'two.tif'), max_shift=10,
+                        use_subject_roi=False, rl_sharpen=False, master_scale=2,
+                        archive_ratio=0.05, keep_raw_count=2)
+    report = json.loads(Path(result['archive']).read_text(encoding='utf-8'))
+    assert report['retained_raws'] == [str(files[1].resolve()), str(files[2].resolve())]
+    assert not report['budget_ok'] and report['status'] == 'pending_review'
+    assert result['master'].endswith('_2x.dng')
+    assert str(files[2].resolve()) not in report['review_candidates']
 
 
 def test_archive_does_not_silently_fall_back_from_raw_to_tiff(synthetic_raw_pipeline, tmp_path, monkeypatch):

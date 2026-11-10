@@ -6,7 +6,7 @@
 
 ```bash
 # 安装依赖
-pip install rawpy opencv-python numpy tifffile exifread piexif
+pip install rawpy opencv-python numpy tifffile imagecodecs exifread piexif
 
 # 运行
 python sr_process.py --input ./你的RAW文件夹/ --output result.tif
@@ -28,26 +28,32 @@ python sr_process.py \
 
 ## 输出
 
-### 连拍归档模式
+### 选择本次连拍并保留原片建议
 
-超分窗口勾选「归档模式」，或命令行添加 `--archive`：
+超分窗口优先使用「选择照片…」：多选本次连拍后自动分析，只处理所选文件，
+不会扫描所在文件夹。手动选择的一批照片按一组分析；要按拍摄时间批量分组，
+再使用「选择文件夹…」和「分析当前输入」。切换输入会清空旧分析，取消选择则保留原状。
+
+「成品与原片」集中显示保留 RAW 数量（1 或 2 张）、DNG 无损压缩/无压缩和母版倍率。
+高级参数默认折叠。选择 RAW 照片时默认生成归档复核清单，标记组内最好的 1–2 张原片，
+与用于配准的稳定参考帧分开记录。原片不自动复制、移动或删除，需复核后人工清理。
+
+**50% 仅是省空间参考**，不再为了达标自动缩小母版或拒绝输出。默认以传统 JPEG
+无损压缩保存三通道 16 位线性 DNG，保留全部像素值和调色数据；它不是普通有损 JPG。
+压缩能力缺失时会明确提示并回退无压缩，也可手动选无压缩兼容模式。压缩率取决于
+画面与噪声，不能保证每组或每种分辨率都落在固定 MB 数内。
 
 ```bash
-python sr_process.py --input ./raw_burst/ --output ./result.tif --master 1.5 --archive
+python sr_process.py --input ./raw_burst/ --output ./result.tif --archive --keep-raw 2
+# 兼容模式：--dng-compression none
 ```
 
-适用于内置 RAW→DNG 管线。按整组 RAW 的实际字节数设 50% 上限，把
-**DNG 母版＋JPG＋一张最佳 RAW** 一起计入；母版倍率在用户设置以内自动降低，
-最低保留 1 倍尺寸。预算计入瓦片补齐、内嵌预览和元数据，最终再核对实际体积。
-空间不足会明确提示，不会自动降到低于原生尺寸，也不会悄悄换成 sRGB TIFF。
+同名「归档清单.json」记录全部输入、保留候选、实际融合帧、裁切/几何变换、
+文件校验和及实际体积。包括保留 RAW 在内的占比超过 50% 也只给提示，文件结构
+与完整性不合格才阻止归档。始终需要人工检查同位置细节、运动区、高光以及
+Lightroom 实际打开效果；程序不把可解码当作已通过 Lightroom 导入验证。
 
-同名「归档清单.json」保存最佳保留帧、对齐参考帧、实际融合帧、裁切与几何变换、
-输入和输出校验和、体积及结构检查。最佳帧与稳定参考帧分别记录；自动对比在归档
-模式下改用最佳保留帧。抽样扫描会标明抽查数量与估计推荐数量。
-
-清单的成功状态仅为「待人工复核」：还需检查同位置细节、运动区与高光，并在
-Lightroom 中实际打开。程序不自动移动或删除原片；后续清理仍走现有回收站流程。
-归档模式首次需手动勾选，选择会保存在本机设置中。原有模式不受影响。
+外部闭源融合引擎的界面、配置、命令行参数和调用已移除，仅保留内置融合管线。
 
 Linear DNG 写入已兼容新版 tifffile 的通道解释变化：三个颜色通道不能带
 `ExtraSamples` 标签；成品验收也会拦截这种格式异常，避免把能解码的坏 DNG
@@ -59,18 +65,16 @@ Linear DNG 写入已兼容新版 tifffile 的通道解释变化：三个颜色�
 | 16-bit TIFF | JPG 组 / 无 ExifTool / `--no-dng` 时的回退输出 |
 | JPG | sRGB 预览（WB→XYZ→sRGB 渲染，quality 90） |
 
-**母版倍率（6×9 档）**：默认在 2x 网格融合（保留全部亚相位信息），再按线性光
-`INTER_AREA` 降到 1.5x（`--master 1.5` 或 GUI「1.5x母版(6×9)」）。4×6 照片的 2x
-是 8×12、1.5x 是 6×9；1.5x 母版体积约为 2x 的 56%（101MP Linear DNG ≈ 600MB），
-而 JPG 始终按 2x 全尺寸输出。降采样本身就是一次超采样，比直接在 1.5x 网格融合更干净。
+**母版倍率**：默认保留完整 2x 母版及 2x JPG。需要较小尺寸时，用户可以明确
+选择 1.5x 或其他倍率，程序才在线性光域降采样；体积参考不会改变这个选择。
 
 **Linear DNG 细节**（设计：`docs/superpowers/specs/2026-10-16-linear-dng-design.md`）：
 
 - 帧以线性相机原生色彩空间解码（`ColorSpace.raw`、无 as-shot 白平衡、无 gamma），融合保持线性
 - 色彩矩阵 `ColorMatrix1` 与机型从 RAW 自带元数据提取（rawpy/libraw，零硬编码机身表）；
   `AsShotNeutral` 由同一帧两种 WB 解码的通道中位数比值实测——LR 的"拍摄时白平衡"精确还原
-- **无压缩**存储（24MP×2 约 580MB）：Lightroom 对 LinearRaw 只稳定支持 JPEG-LL/无压缩，
-  Deflate 压缩会被拒收；图像数据 tifffile 写、DNG 标签集由 ExifTool 补齐
+- 默认 **16 位 JPEG 无损**存储（DNG Compression=7），像素逐位可读回；
+  无压缩作为兼容选项。预览仍采用已有兼容结构，不使用会影响兼容性的 Deflate。
 - JPG 预览经**实测回归**的相机→sRGB 矩阵渲染（libraw 矩阵约定与理论公式不一致，
   理论路线会洋红偏色），对比工具 `devtests/sr_compare.py`（色彩比率+拉普拉斯方差细节指数）
 - libraw 自身不支持读 Linear DNG（rawpy 打不开属正常），目标消费方是 LR/ACR

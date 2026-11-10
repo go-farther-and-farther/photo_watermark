@@ -119,6 +119,33 @@ def _read_subifd_raw(dng_path):
 
 
 class TestWriteLinearDng:
+    def test_missing_lossless_codec_falls_back_with_a_size_hint(self, tmp_path, monkeypatch, capsys):
+        """编码器缺失时允许兼容输出，但不能假称已压缩。"""
+        et = _exiftool_or_skip()
+        monkeypatch.setattr(sr_process, '_lossless_jpeg_supported', lambda: False)
+        arr = np.full((32, 48, 3), 30000, np.uint16)
+        dng = tmp_path / 'fallback.dng'
+        assert sr_process.write_linear_dng(dng, arr, Z6_MATRIX, [1, 1, 1], '合成相机', et)
+        with tifffile.TiffFile(dng) as tf:
+            assert tf.pages[0].pages[0].compression == 1
+            np.testing.assert_array_equal(tf.pages[0].pages[0].asarray(), arr)
+        assert '回退无压缩' in capsys.readouterr().out
+
+    def test_default_is_16bit_lossless_jpeg(self, tmp_path):
+        """默认无损压缩母版，保存像素数量和所有 16 位值。"""
+        et = _exiftool_or_skip()
+        y, x = np.mgrid[:160, :192]
+        arr = np.stack([x * 300, y * 400, (x + y) * 180], axis=-1).astype(np.uint16)
+        dng = tmp_path / 'lossless.dng'
+        assert sr_process.write_linear_dng(dng, arr, Z6_MATRIX, [0.6, 1, 0.6],
+                                           camera_model='合成相机', exiftool=et)
+        with tifffile.TiffFile(dng) as tf:
+            raw = tf.pages[0].pages[0]
+            assert raw.compression == 7
+            assert raw.photometric == 34892 and not raw.extrasamples
+            np.testing.assert_array_equal(raw.asarray(), arr)
+        assert dng.stat().st_size < arr.nbytes
+
     @pytest.mark.parametrize('photometric', [34892, 2])
     def test_verify_rejects_invalid_raw_channel_description(self, tmp_path, photometric):
         """有完整 16 位数据仍可能不是有效 DNG，不能只检查文件长度。"""
@@ -192,7 +219,7 @@ class TestWriteLinearDng:
         assert sr_process.write_linear_dng(
             dng, arr, Z6_MATRIX, [0.6337, 1.0, 0.6344],
             camera_model="NIKON Z 6", exiftool=et, preview_rgb=preview,
-            orig_raw_name="DSC_0001.NEF")
+            orig_raw_name="DSC_0001.NEF", compression=None)
 
         # exiftool 识别为 DNG 且关键标签齐全；必须无压缩（Deflate 会被 LR 拒收）
         r = subprocess.run([et, '-FileType', '-DNGVersion', '-ColorMatrix1',

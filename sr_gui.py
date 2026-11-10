@@ -20,8 +20,9 @@ try:
 except Exception:
     pass
 _threads_cfg = _cfg.getint('run', 'threads', fallback=0)
-_k14_cfg = _cfg.get('run', 'k14_backend', fallback='')
-_archive_cfg = _cfg.getboolean('run', 'archive', fallback=False)
+_archive_cfg = _cfg.getboolean('run', 'archive', fallback=True)
+_keep_raw_cfg = _cfg.getint('run', 'keep_raw', fallback=1)
+_compression_cfg = _cfg.get('run', 'dng_compression', fallback='jpeg_lossless')
 if _threads_cfg > 0:
     for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
         os.environ[_v] = str(_threads_cfg)
@@ -95,6 +96,7 @@ class App:
         root.title('手持多帧超分辨率合成（连拍分组版）')
         apply_theme(root)
         self.q = queue.Queue()
+        self.selected_files = []    # 明确多选时不扫描父目录
         self.verdicts = []          # sr_suggest.Verdict 列表（与表格行号一一对应）
         self.checked = set()        # 勾选的组号（1 起）
         self._cancel = False
@@ -127,14 +129,15 @@ class App:
         head.pack(fill='x')
         tk.Label(head, text='🔬 超分合成', font=('Microsoft YaHei UI', 15, 'bold'),
                  bg='#1e3a5f', fg='#ffffff').pack(side='left', padx=14, pady=10)
-        tk.Label(head, text='手持连拍多帧超分辨率：扫描分组 → 勾选 → 合成（DNG底片 + 2x JPG）',
+        tk.Label(head, text='选择本次连拍 → 分析 → 合成（保留RAW建议 + 可调色DNG + JPG）',
                  font=('Microsoft YaHei UI', 9), bg='#1e3a5f', fg='#9db4d0').pack(side='left')
         pad = dict(padx=8, pady=4)
         f1 = ttk.Frame(self.root); f1.pack(fill='x', **pad)
-        ttk.Label(f1, text='照片文件夹:').pack(side='left')
-        self.var_src = tk.StringVar(value=str(Path.home() / 'Pictures'))
-        ttk.Entry(f1, textvariable=self.var_src).pack(side='left', fill='x', expand=True, padx=6)
-        ttk.Button(f1, text='浏览…', command=self._pick_src).pack(side='left')
+        ttk.Label(f1, text='输入照片:').pack(side='left')
+        self.var_src = tk.StringVar(value='请先选择本次要处理的照片')
+        ttk.Entry(f1, textvariable=self.var_src, state='readonly').pack(side='left', fill='x', expand=True, padx=6)
+        ttk.Button(f1, text='选择照片…', command=self._pick_files, style='PW.Primary.TButton').pack(side='left', padx=4)
+        ttk.Button(f1, text='选择文件夹…', command=self._pick_src).pack(side='left')
 
         f2 = ttk.Frame(self.root); f2.pack(fill='x', **pad)
         ttk.Label(f2, text='输出文件夹:').pack(side='left')
@@ -142,7 +145,31 @@ class App:
         ttk.Entry(f2, textvariable=self.var_dst).pack(side='left', fill='x', expand=True, padx=6)
         ttk.Button(f2, text='浏览…', command=self._pick_dst).pack(side='left')
 
-        f3 = ttk.LabelFrame(self.root, text=' 连拍与合成参数 ', padding=(10, 6))
+        plan = ttk.LabelFrame(self.root, text=' 成品与原片 ', padding=(10, 6))
+        plan.pack(fill='x', **pad)
+        self.var_keep_raw = tk.IntVar(value=_keep_raw_cfg if _keep_raw_cfg in (1, 2) else 1)
+        ttk.Label(plan, text='建议保留RAW').grid(row=0, column=0, sticky='w', padx=4)
+        self.keep_raw_picker = ttk.Combobox(plan, textvariable=self.var_keep_raw, values=(1, 2),
+                                            state='readonly', width=3)
+        self.keep_raw_picker.grid(row=0, column=1, padx=(0, 14))
+        self.var_compression = tk.StringVar(value='无压缩' if _compression_cfg == 'none' else '无损压缩')
+        ttk.Label(plan, text='DNG母版').grid(row=0, column=2, sticky='w', padx=4)
+        ttk.Combobox(plan, textvariable=self.var_compression, values=('无损压缩', '无压缩'),
+                     state='readonly', width=9).grid(row=0, column=3, padx=(0, 14))
+        self.var_master = tk.StringVar(value='2.0')
+        ttk.Label(plan, text='母版倍率').grid(row=0, column=4, sticky='w', padx=4)
+        ttk.Spinbox(plan, from_=1.0, to=2.0, increment=0.1, width=4,
+                     textvariable=self.var_master).grid(row=0, column=5, padx=4)
+        self.var_archive = tk.BooleanVar(value=_archive_cfg)
+        ttk.Checkbutton(plan, text='生成归档复核清单（原片不自动删除）',
+                         variable=self.var_archive).grid(row=1, column=0, columnspan=6, sticky='w', pady=(6, 0))
+        ttk.Label(plan, text='50%仅为省空间参考；优先保留像素和调色余量，不强制缩小母版。',
+                  foreground='#555').grid(row=2, column=0, columnspan=6, sticky='w', pady=(4, 0))
+        self.var_advanced = tk.BooleanVar(value=False)
+        ttk.Checkbutton(self.root, text='高级调整（连拍分组、锐化、并行等）',
+                         variable=self.var_advanced, command=self._toggle_advanced).pack(anchor='w', padx=12, pady=4)
+        self.advanced_frame = ttk.Frame(self.root)
+        f3 = ttk.LabelFrame(self.advanced_frame, text=' 高级合成参数 ', padding=(10, 6))
         f3.pack(fill='x', **pad)
         for column in range(3):
             f3.columnconfigure(column, weight=1, uniform='parameters')
@@ -176,7 +203,7 @@ class App:
             ToolTip(e, tip)
 
         # 复选框单独一行：单行 pack 不换行，塞进参数行会被窗宽裁掉（实测）
-        f3b = ttk.Frame(self.root); f3b.pack(fill='x', **pad)
+        f3b = ttk.Frame(self.advanced_frame); f3b.pack(fill='x', **pad)
         c = ttk.Checkbutton(f3b, text='去鬼影', variable=self.var_deghost)
         c.pack(side='left', padx=(14, 2))
         ToolTip(c, '多张连拍自动去掉画面里移动/变化的部分（人物走动等），避免重影')
@@ -186,25 +213,6 @@ class App:
         c.pack(side='left', padx=2)
         ToolTip(c, '输出类似"数码底片"的 DNG：白平衡、色温、镜头矫正全部留到 Lightroom 里随便调。\n'
                    'JPG 素材的组不支持，自动改出 TIF')
-        # 母版倍率：融合始终按 2x 超采样（亚像素位移落在 2x 网格的不同位置，
-        # 这是降噪/去锯齿的来源），母版再按此倍率线性域降采样省空间——
-        # 天气/镜头限制实际分辨率时，2x 母版纯属浪费磁盘。2.0=不缩（全尺寸）
-        self.var_master = tk.StringVar(value='1.5')
-        c = ttk.Label(f3b, text='母版倍率')
-        c.pack(side='left', padx=(6, 0))
-        sb = ttk.Spinbox(f3b, from_=1.0, to=2.0, increment=0.1, width=4,
-                         textvariable=self.var_master)
-        sb.pack(side='left', padx=(2, 0))
-        ToolTip(sb, '融合固定按 2x 超采样，母版按此倍率在线性域降采样（1.0–2.0）。\n'
-                    '1.5 = 4×6 照片出 6×9 档，体积约为 2x 的 56%；被天气/镜头限制\n'
-                    '实际分辨率时降到 1.2–1.4 更省；2.0 = 不缩（全尺寸母版）。\n'
-                    'DNG 底片模式下母版是线性 DNG（可调色温），否则是 16bit 压缩 TIF；\n'
-                    '填 2.0 = 不缩的全尺寸母版（体积大，JPG 组为全尺寸 TIF）。\n'
-                    '2x JPG 始终按全尺寸输出，分享/查看用母版看 DNG/TIF')
-        ttk.Label(f3b, text='x', foreground='#555').pack(side='left')
-        # （2026-10-26 撤掉「另存全尺寸TIF」勾选框：默认开着一个几百 MB~1GB 的
-        # 无压缩产物违背"默认适合大多数人"；母版倍率=2.0 就是显式要全尺寸母版，
-        # 勾选框逻辑已名存实亡——<2 时母版按倍率缩、=2 时母版即全尺寸）
         # JPG 锐化：只影响 JPG，DNG 底片永远保持原样
         self.var_rl = tk.BooleanVar(value=True)
         c = ttk.Checkbutton(f3b, text='JPG更锐利', variable=self.var_rl)
@@ -218,16 +226,8 @@ class App:
         ToolTip(c, '合成完成后自动生成双图对比：归档模式用最佳保留帧，其他模式用中位锐度帧。\n'
                    '同一渲染管线（色调可比），输出到 SR输出 同级的 SR对比图/<批次>/ 目录。')
 
-        fa = ttk.Frame(self.root); fa.pack(fill='x', **pad)
-        self.var_archive = tk.BooleanVar(value=_archive_cfg)
-        c = ttk.Checkbutton(fa, text='归档模式：母版＋JPG＋最佳RAW不超过原组50%', variable=self.var_archive)
-        c.pack(side='left', padx=(14, 2))
-        ToolTip(c, '用于内置 RAW → DNG 合成：母版在所填倍率以内自动缩小，最低 1 倍。\n'
-                   '空间不足会明确提示；另存最佳保留帧及复核清单，原片不会被移动或删除。\n'
-                   '文件完整和体积达标后仍需人工检查画质，并在 Lightroom 中验证。')
-
-        # 第二行：画质增强 + 外部引擎（语义分组，也不再受窗宽裁切）
-        f3c = ttk.Frame(self.root); f3c.pack(fill='x', **pad)
+        # 高级画质参数，默认折叠
+        f3c = ttk.Frame(self.advanced_frame); f3c.pack(fill='x', **pad)
         # 画质增强三项合一：透视精修对齐 + 逐块视差校正 + 清晰帧智能加权，
         # 全部默认最优、各自带自动兜底（不适用时自动退回保守模式），无需分别关
         self.var_enhance = tk.BooleanVar(value=True)
@@ -236,27 +236,13 @@ class App:
         ToolTip(c, '三项自动画质增强：更准的画面对齐（透视+局部）、清晰帧多出力模糊帧少出力。\n'
                    '全部自动兜底，遇到不适用的情况会自己退回保守模式；个别画质异常时才需要关掉。\n'
                    '需要单独控制请用命令行参数 --no-homography / --no-noise-weight / --no-local-align')
-        # K14 外部 AI 引擎（闭源，仅本机授权使用；商用/分发前须向作者确认许可）
-        self.var_engine14 = tk.BooleanVar(value=False)
-        self.var_k14 = tk.StringVar(value=_k14_cfg)
-        c = ttk.Checkbutton(f3c, text='K14增强(AI)', variable=self.var_engine14)
-        c.pack(side='left', padx=(14, 2))
-        ToolTip(c, '改用外部 K14 神经网络引擎合成（效果更好，需本机装有 JSR/Bridge 并指定位置）。\n'
-                   '仅支持 2x、组内至少 14 帧（不足自动改用内置管线）；该引擎是他人的闭源软件，仅限本机自己使用')
-        self._btn_k14 = ttk.Button(f3c, text='K14后端…', command=self._pick_k14)
-        self._btn_k14.pack(side='left', padx=2)
-        ToolTip(self._btn_k14, '选择 K14 引擎程序的位置（JSR/Bridge 目录 resources 下的\n'
-                               'jsr_fast_k14_backend.exe）；选过一次会记住')
-        if self.var_k14.get():
-            self._btn_k14.configure(text='K14后端✓')
-
-        f4 = ttk.Frame(self.root); f4.pack(fill='x', **pad)
-        ttk.Button(f4, text='① 扫描并判定', command=self._detect,
+        f4 = self.action_frame = ttk.Frame(self.root); f4.pack(fill='x', **pad)
+        ttk.Button(f4, text='① 分析当前输入', command=self._detect,
                    style='PW.Primary.TButton').pack(side='left', padx=4)
         self.btn_compose = ttk.Button(f4, text='② 合成选中组', command=self._run,
                                       style='PW.Primary.TButton', state='disabled')
         self.btn_compose.pack(side='left', padx=4)
-        btn_cancel = ttk.Button(f4, text='取消扫描', command=self._cancel_scan,
+        btn_cancel = ttk.Button(f4, text='取消分析', command=self._cancel_scan,
                                 state='disabled', style='PW.Secondary.TButton')
         btn_cancel.pack(side='left', padx=4)
         btn_cancel.skip_set = True  # 扫描中其他按钮禁用时它必须可用
@@ -277,7 +263,7 @@ class App:
         status_bar.bind('<Configure>', lambda e: self.status_label.configure(
             wraplength=max(240, e.width - 230)))
 
-        self.var_summary = tk.StringVar(value='先「① 扫描并判定」，可超分的组默认勾选')
+        self.var_summary = tk.StringVar(value='选择本次连拍照片即可分析；需要批量处理时再选择文件夹')
         ttk.Label(self.root, textvariable=self.var_summary,
                   foreground='#555').pack(anchor='w', padx=10)
 
@@ -318,10 +304,50 @@ class App:
         log_scroll.pack(side='right', fill='y')
         self.txt.configure(yscrollcommand=log_scroll.set)
 
+    def _toggle_advanced(self):
+        """常用输出设置常驻，技术参数按需展开。"""
+        if self.var_advanced.get():
+            self.advanced_frame.pack(fill='x', padx=8, pady=4, before=self.action_frame)
+        else:
+            self.advanced_frame.pack_forget()
+
+    def _clear_analysis(self):
+        """换输入后使旧分析失效，不能合成上一次选中的组。"""
+        self.tree.delete(*self.tree.get_children())
+        self.verdicts, self.checked = [], set()
+        self.var_summary.set('输入已更新，等待分析当前输入')
+        self.txt.delete('1.0', 'end')
+        self.var_status.set('输入已更新，等待分析')
+        self._sync_actions()
+
+    def _pick_files(self):
+        paths = filedialog.askopenfilenames(
+            title='选择本次连拍照片（只处理选中的文件）', parent=self.root,
+            filetypes=[('照片', '*.nef *.nrw *.arw *.cr2 *.cr3 *.dng *.rw2 *.orf *.raf *.jpg *.jpeg *.png *.tif *.tiff'),
+                       ('所有文件', '*.*')])
+        if not paths:
+            return
+        try:
+            selected = sr_suggest.selected_input_files(paths)
+        except ValueError as exc:
+            messagebox.showerror('照片选择错误', str(exc), parent=self.root)
+            return
+        self.selected_files = selected
+        self.var_archive.set(all(p.suffix.lower() in sr_suggest.RAW_EXTS for p in selected))
+        self.var_src.set(f'已选择 {len(selected)} 张照片：{selected[0].name} 等（不扫描所在文件夹）')
+        self._clear_analysis()
+        if self._dst_auto or not self.var_dst.get():
+            parent = selected[0].parent
+            self.var_dst.set(str(parent.parent / 'SR输出' / f'{selected[0].stem}-{selected[-1].stem}'))
+            self._dst_auto = True
+        self._detect()
+
     def _pick_src(self):
         p = filedialog.askdirectory(title='选择照片文件夹（RAW/JPG 连拍混放即可）', parent=self.root)
         if p:
+            self.selected_files = []
             self.var_src.set(p)
+            self._clear_analysis()
             # 默认输出：源文件夹的同级 SR输出\<源文件夹名>\（目录=一次拍摄，
             # 与用户已有的归档布局一致；比此前"<源>/SR输出"平铺混放更清晰）
             if self._dst_auto or not self.var_dst.get():
@@ -491,8 +517,9 @@ class App:
 
     def _detect(self):
         src = self.var_src.get().strip()
-        if not Path(src).is_dir():
-            messagebox.showerror('错误', '照片文件夹不存在', parent=self.root)
+        selected = tuple(self.selected_files)
+        if not selected and not Path(src).is_dir():
+            messagebox.showerror('错误', '请先选择照片，或选择一个存在的照片文件夹', parent=self.root)
             return
         # Tkinter 变量只能在主线程访问：参数先取好再交给工作线程
         dst = self.var_dst.get().strip()
@@ -510,14 +537,14 @@ class App:
         self.var_summary.set('扫描中…')
         self._cancel = False
         self._scanning = True
-        self.var_status.set('扫描判定中…')
+        self.var_status.set(f'正在分析本批 {len(selected)} 张照片…' if selected else '扫描判定中…')
         self._set_buttons(False)
 
         def work():
             try:
-                self.q.put(f'扫描 {src} …（判定每组抽 8 帧，约几秒/组，可随时取消）')
+                self.q.put(f'只分析所选 {len(selected)} 张照片' if selected else f'扫描文件夹 {src} …')
                 verdicts, singles = scan_and_judge(
-                    src,
+                    None if selected else src, files=(selected if selected else None),
                     output_dir=dst or None,   # 给定输出目录时检测已合成过的组
                     gap=gap,
                     min_frames=min_frames,
@@ -531,17 +558,9 @@ class App:
         self._work = threading.Thread(target=work, daemon=True)
         self._work.start()
 
-    def _pick_k14(self):
-        f = filedialog.askopenfilename(
-            title='选择 Jiangtherapee 的 jsr_fast_k14_backend.exe',
-            filetypes=[('jsr_fast_k14_backend', 'jsr_fast_k14_backend.exe'), ('所有文件', '*.*')], parent=self.root)
-        if f:
-            self.var_k14.set(f)
-            self._btn_k14.configure(text='K14后端✓')
-
     def _run(self):
         if not self.verdicts:
-            messagebox.showinfo('提示', '请先「① 扫描并判定」', parent=self.root)
+            messagebox.showinfo('提示', '请先选择照片并分析', parent=self.root)
             return
         sel = sorted(self.checked)
         if not sel:
@@ -557,6 +576,7 @@ class App:
             topk = self.var_topk.get()
             sharpen = self.var_sharpen.get()
             threads = self._read_threads()
+            keep_raw_count = self.var_keep_raw.get()
         except (tk.TclError, ValueError):
             messagebox.showerror('参数错误', '倍率 / 帧数上限 / 锐化必须是数字；并行数请填自动或非负整数', parent=self.root)
             return
@@ -580,15 +600,10 @@ class App:
         enhance = self.var_enhance.get()
         compare_out = self.var_compare.get()
         archive = self.var_archive.get()
-        use_k14 = self.var_engine14.get()
-        k14 = self.var_k14.get().strip() or None
-        if use_k14 and not k14:
-            messagebox.showerror('错误', 'K14外挂引擎未设置后端：点「K14后端…」选择 Bridge resources 目录下的 jsr_fast_k14_backend.exe', parent=self.root)
+        dng_compression = 'jpeg_lossless' if self.var_compression.get() == '无损压缩' else None
+        if keep_raw_count not in (1, 2):
+            messagebox.showerror('参数错误', '保留RAW数量请选择1或2张', parent=self.root)
             return
-        if use_k14 and scale != 2:
-            messagebox.showinfo('提示', 'K14 外挂引擎仅支持 2x，本次按 2x 执行', parent=self.root)
-            scale = 2
-            self.var_scale.set(2)     # 回写界面，避免显示与实际倍率不一致
         # 先建输出目录：非法字符/无权限在此给出明确弹窗，而不是裸抛进控制台
         try:
             Path(dst).mkdir(parents=True, exist_ok=True)
@@ -598,8 +613,8 @@ class App:
         try:
             _c2 = configparser.ConfigParser()
             _c2['run'] = {'threads': str(threads),
-                          'archive': str(archive),
-                          'k14_backend': self.var_k14.get().strip()}
+                          'archive': str(archive), 'keep_raw': str(keep_raw_count),
+                          'dng_compression': dng_compression or 'none'}
             with open(os.path.join(_exe_dir, 'sr_gui.ini'), 'w', encoding='utf-8') as f:
                 _c2.write(f)
         except Exception:
@@ -629,10 +644,10 @@ class App:
                 kw = dict(scale=scale, max_frames=topk, use_deghost=deghost,
                           sharpen=sharpen, threads=threads, master_scale=master,
                           output_dng=use_dng, rl_sharpen=rl,
-                          k14_backend=(k14 if use_k14 else None),
                           use_homography=enhance, use_noise_weight=enhance,
                           use_local_align=enhance,
-                          archive_ratio=(0.5 if archive else None))
+                          archive_ratio=(0.5 if archive else None), keep_raw_count=keep_raw_count,
+                          dng_compression=dng_compression)
 
                 def _pb(done):
                     self.q.put(('pb', done))
