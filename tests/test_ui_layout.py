@@ -151,6 +151,7 @@ def test_sr_selected_file_picker_analyzes_only_explicit_files(root, monkeypatch,
     assert app.selected_files == files
     assert calls == [files]
     assert '4' in app.var_src.get()
+    assert Path(app.var_dst.get()) == tmp_path
     monkeypatch.setattr(sr_gui.filedialog, 'askopenfilenames', lambda **kw: ())
     app._pick_files()
     assert app.selected_files == files and len(calls) == 1
@@ -177,6 +178,45 @@ def test_sr_simple_output_controls_and_no_external_engine(root, monkeypatch):
                 yield str(child.cget('text'))
             yield from texts(child)
     assert not any('K14' in text for text in texts(root))
+
+
+def test_sr_profile_changes_work_but_not_master_scale(root, monkeypatch, tmp_path):
+    """切换档位真实传递计算选项，不能用缩小母版冒充更快。"""
+    import sr_gui
+    import sr_process
+    from sr_suggest import Verdict
+    app = sr_gui.App(root)
+    app.var_master.set('1.25')
+    app.var_profile.set('性能')
+    app._apply_profile()
+    assert app.var_topk.get() == 8 and not app.var_rl.get()
+    app.var_profile.set('质量')
+    app._apply_profile()
+    assert app.var_topk.get() == 24 and app.var_rl.get()
+    assert app.var_master.get() == '1.25'
+    app.var_profile.set('性能')
+    app._apply_profile()
+    files = [tmp_path / f'DSC_{i:04}.NEF' for i in range(1, 5)]
+    app._populate([Verdict(files, 0, 'ok', '合成测试')], 0, False)
+    app.var_dst.set(str(tmp_path))
+    monkeypatch.setattr(sr_gui, '_exe_dir', str(tmp_path))
+    received = {}
+    def batch(groups, out_dir, kwargs, **rest):
+        received.update(groups=groups, kwargs=kwargs)
+        return {'ok': 1, 'skipped': 0, 'failed': 0, 'unsuitable': 0}
+    monkeypatch.setattr(sr_process, 'run_batch', batch)
+    class ImmediateThread:
+        def __init__(self, target, **kwargs): self.target = target
+        def start(self): self.target()
+        def is_alive(self): return False
+    monkeypatch.setattr(sr_gui.threading, 'Thread', ImmediateThread)
+    app._run()
+    assert received['groups'][0][0] == 'DSC_0001-DSC_0004'
+    kwargs = received['kwargs']
+    assert kwargs['max_frames'] == 8
+    assert not kwargs['use_homography'] and not kwargs['use_local_align']
+    assert kwargs['use_deghost'] and kwargs['use_noise_weight']
+    assert kwargs['master_scale'] == 1.25
 
 
 @pytest.mark.parametrize('tool', ['sr', 'blur'])

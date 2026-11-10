@@ -128,6 +128,16 @@ def test_process_reports_best_raw_independently_of_reference(synthetic_raw_pipel
     assert report['reference_frame'] == str(files[0].resolve())
     assert report['geometry']['crop_xywh'] == [1, 2, 128, 96]
     assert report['budget_ok'] and not report['cleanup_allowed']
+    ranking = Path(result['ranking']).read_text(encoding='utf-8-sig')
+    assert all(p.name in ranking for p in files)
+    assert ranking.index(files[1].name) < ranking.index(files[0].name)
+
+
+def test_unspecified_output_is_next_to_source_with_range_name(synthetic_raw_pipeline, tmp_path):
+    sp, files = synthetic_raw_pipeline
+    result = sp.process(files=files, max_shift=10, use_subject_roi=False, rl_sharpen=False)
+    assert Path(result['master']).parent == tmp_path
+    assert Path(result['master']).name.startswith('frame0-frame3_')
 
 
 def test_process_retains_two_candidates_without_forcing_a_smaller_master(synthetic_raw_pipeline, tmp_path):
