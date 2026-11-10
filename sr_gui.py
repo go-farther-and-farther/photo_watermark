@@ -42,6 +42,8 @@ from ui_common import apply_theme, place_window
 sys.path.insert(0, str(Path(__file__).parent))
 import sr_suggest
 from sr_suggest import scan_and_judge
+from sr_archive import burst_name
+from sr_profiles import PROFILE_NAMES, PROFILE_HINTS, profile_kwargs
 
 # 判定 -> (表格显示, 着色 tag)
 STATUS_DISPLAY = {
@@ -144,27 +146,46 @@ class App:
         self.var_dst = tk.StringVar(value='')
         ttk.Entry(f2, textvariable=self.var_dst).pack(side='left', fill='x', expand=True, padx=6)
         ttk.Button(f2, text='浏览…', command=self._pick_dst).pack(side='left')
+        ttk.Label(self.root, text='默认保存到原图所在文件夹，按起止文件名命名；也可浏览选择其他位置。',
+                  foreground='#555').pack(anchor='w', padx=12)
 
         plan = ttk.LabelFrame(self.root, text=' 成品与原片 ', padding=(10, 6))
         plan.pack(fill='x', **pad)
+        profile_row = ttk.Frame(plan)
+        profile_row.grid(row=0, column=0, columnspan=6, sticky='ew', pady=(0, 6))
+        ttk.Label(profile_row, text='处理档位').pack(side='left', padx=4)
+        saved_profile = _cfg.get('run', 'quality_profile', fallback='均衡')
+        self.var_profile = tk.StringVar(value=saved_profile if saved_profile in PROFILE_NAMES else '均衡')
+        selector = ttk.Combobox(profile_row, textvariable=self.var_profile, values=PROFILE_NAMES,
+                                state='readonly', width=6)
+        selector.pack(side='left', padx=(0, 12))
+        selector.bind('<<ComboboxSelected>>', self._apply_profile)
+        self.var_profile_hint = tk.StringVar()
+        ttk.Label(profile_row, textvariable=self.var_profile_hint, foreground='#555',
+                  wraplength=680).pack(side='left', fill='x', expand=True)
         self.var_keep_raw = tk.IntVar(value=_keep_raw_cfg if _keep_raw_cfg in (1, 2) else 1)
-        ttk.Label(plan, text='建议保留RAW').grid(row=0, column=0, sticky='w', padx=4)
+        ttk.Label(plan, text='优先标记RAW').grid(row=1, column=0, sticky='w', padx=4)
         self.keep_raw_picker = ttk.Combobox(plan, textvariable=self.var_keep_raw, values=(1, 2),
                                             state='readonly', width=3)
-        self.keep_raw_picker.grid(row=0, column=1, padx=(0, 14))
+        self.keep_raw_picker.grid(row=1, column=1, padx=(0, 14))
         self.var_compression = tk.StringVar(value='无压缩' if _compression_cfg == 'none' else '无损压缩')
-        ttk.Label(plan, text='DNG母版').grid(row=0, column=2, sticky='w', padx=4)
+        ttk.Label(plan, text='DNG母版').grid(row=1, column=2, sticky='w', padx=4)
         ttk.Combobox(plan, textvariable=self.var_compression, values=('无损压缩', '无压缩'),
-                     state='readonly', width=9).grid(row=0, column=3, padx=(0, 14))
+                     state='readonly', width=9).grid(row=1, column=3, padx=(0, 14))
         self.var_master = tk.StringVar(value='2.0')
-        ttk.Label(plan, text='母版倍率').grid(row=0, column=4, sticky='w', padx=4)
+        ttk.Label(plan, text='母版倍率').grid(row=1, column=4, sticky='w', padx=4)
         ttk.Spinbox(plan, from_=1.0, to=2.0, increment=0.1, width=4,
-                     textvariable=self.var_master).grid(row=0, column=5, padx=4)
+                     textvariable=self.var_master).grid(row=1, column=5, padx=4)
+        for column, advice in [(0, 'TXT列出全部排名，可自行多留几张'),
+                               (2, '推荐无损；需要兼容时选无压缩'),
+                               (4, 'Z7可从1–1.25倍试；Z6可试1–1.5倍')]:
+            ttk.Label(plan, text=advice, foreground='#555', wraplength=260).grid(
+                row=2, column=column, columnspan=2, sticky='w', pady=(4, 0))
         self.var_archive = tk.BooleanVar(value=_archive_cfg)
         ttk.Checkbutton(plan, text='生成归档复核清单（原片不自动删除）',
-                         variable=self.var_archive).grid(row=1, column=0, columnspan=6, sticky='w', pady=(6, 0))
-        ttk.Label(plan, text='50%仅为省空间参考；优先保留像素和调色余量，不强制缩小母版。',
-                  foreground='#555').grid(row=2, column=0, columnspan=6, sticky='w', pady=(4, 0))
+                         variable=self.var_archive).grid(row=3, column=0, columnspan=6, sticky='w', pady=(6, 0))
+        ttk.Label(plan, text='1倍=原像素；1.5倍=2.25倍像素；2倍=4倍像素。50%仅为体积参考，不强制缩图。',
+                  foreground='#555', wraplength=900).grid(row=4, column=0, columnspan=6, sticky='w', pady=(4, 0))
         self.var_advanced = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.root, text='高级调整（连拍分组、锐化、并行等）',
                          variable=self.var_advanced, command=self._toggle_advanced).pack(anchor='w', padx=12, pady=4)
@@ -192,15 +213,23 @@ class App:
         ]):
             cell = ttk.Frame(f3)
             cell.grid(row=index // 3, column=index % 3, sticky='ew', padx=8, pady=4)
-            ttk.Label(cell, text=lab).pack(side='left')
+            row = ttk.Frame(cell); row.pack(fill='x')
+            ttk.Label(row, text=lab).pack(side='left')
             if var is self.var_threads:
                 e = self.thread_picker = ttk.Combobox(
-                    cell, textvariable=var, width=w + 2, justify='center',
+                    row, textvariable=var, width=w + 2, justify='center',
                     values=('自动', '4', '8', '12', '16', '24'))
             else:
-                e = ttk.Entry(cell, textvariable=var, width=w + 2, justify='center')
+                e = ttk.Entry(row, textvariable=var, width=w + 2, justify='center')
             e.pack(side='right', padx=(8, 0))
             ToolTip(e, tip)
+            advice = {'组内最大间隔(秒)': '仅文件夹分组使用，通常2秒；手选一批不拆组。',
+                      '每组最少帧数': '至少4张；建议一次连拍8–24张。',
+                      '每组最多用帧': '随档位设置，可手动覆盖；更多不一定更好。',
+                      '放大倍率': '内部融合网格建议2倍，最终尺寸由母版倍率决定。',
+                      '锐化强度': '用于普通图片流程；RAW母版始终不烙锐化。',
+                      '并行数': '自动优先速度；同时做其他事可手填4。'}[lab]
+            ttk.Label(cell, text=advice, foreground='#666', wraplength=280).pack(anchor='w', pady=(2, 0))
 
         # 复选框单独一行：单行 pack 不换行，塞进参数行会被窗宽裁掉（实测）
         f3b = ttk.Frame(self.advanced_frame); f3b.pack(fill='x', **pad)
@@ -302,6 +331,16 @@ class App:
         log_scroll = ttk.Scrollbar(log_frame, orient='vertical', command=self.txt.yview)
         log_scroll.pack(side='right', fill='y')
         self.txt.configure(yscrollcommand=log_scroll.set)
+        self._apply_profile()
+
+    def _apply_profile(self, event=None):
+        """切换计算档位，保留用户选择的母版尺寸、格式和并行数。"""
+        profile = profile_kwargs(self.var_profile.get())
+        self.var_topk.set(profile['max_frames'])
+        self.var_rl.set(profile['rl_sharpen'])
+        self.var_deghost.set(True)
+        self.var_enhance.set(True)
+        self.var_profile_hint.set(PROFILE_HINTS[self.var_profile.get()])
 
     def _toggle_advanced(self):
         """常用输出设置常驻，技术参数按需展开。"""
@@ -337,7 +376,7 @@ class App:
         self._clear_analysis()
         if self._dst_auto or not self.var_dst.get():
             parent = selected[0].parent
-            self.var_dst.set(str(parent.parent / 'SR输出' / f'{selected[0].stem}-{selected[-1].stem}'))
+            self.var_dst.set(str(parent))
             self._dst_auto = True
         self._detect()
 
@@ -347,10 +386,9 @@ class App:
             self.selected_files = []
             self.var_src.set(p)
             self._clear_analysis()
-            # 默认输出：源文件夹的同级 SR输出\<源文件夹名>\（目录=一次拍摄，
-            # 与用户已有的归档布局一致；比此前"<源>/SR输出"平铺混放更清晰）
+            # 默认与原片同目录，成品范围名称用于名称排序。
             if self._dst_auto or not self.var_dst.get():
-                self.var_dst.set(str(Path(p).parent / 'SR输出' / Path(p).name))
+                self.var_dst.set(str(Path(p)))
                 self._dst_auto = True
 
     def _pick_dst(self):
@@ -597,6 +635,7 @@ class App:
         deghost = self.var_deghost.get()
         rl = self.var_rl.get()
         enhance = self.var_enhance.get()
+        profile = profile_kwargs(self.var_profile.get())
         compare_out = self.var_compare.get()
         archive = self.var_archive.get()
         dng_compression = 'jpeg_lossless' if self.var_compression.get() == '无损压缩' else None
@@ -613,6 +652,7 @@ class App:
             _c2 = configparser.ConfigParser()
             _c2['run'] = {'threads': str(threads),
                           'archive': str(archive), 'keep_raw': str(keep_raw_count),
+                          'quality_profile': self.var_profile.get(),
                           'dng_compression': dng_compression or 'none'}
             with open(os.path.join(_exe_dir, 'sr_gui.ini'), 'w', encoding='utf-8') as f:
                 _c2.write(f)
@@ -637,14 +677,13 @@ class App:
                 groups = []
                 for gi in sel:
                     v = self.verdicts[gi - 1]
-                    tstr = datetime.datetime.fromtimestamp(v.start_time).strftime('%H%M%S') \
-                        if v.start_time else f'{gi:02d}0000'
-                    groups.append((f'组{gi:02d}_{tstr}', [Path(p) for p in v.files]))
+                    groups.append((burst_name(v.files), [Path(p) for p in v.files]))
                 kw = dict(scale=scale, max_frames=topk, use_deghost=deghost,
                           sharpen=sharpen, threads=threads, master_scale=master,
                           output_dng=use_dng, rl_sharpen=rl,
-                          use_homography=enhance, use_noise_weight=enhance,
-                          use_local_align=enhance,
+                          use_homography=enhance and profile['use_homography'],
+                          use_noise_weight=enhance and profile['use_noise_weight'],
+                          use_local_align=enhance and profile['use_local_align'],
                           archive_ratio=(0.5 if archive else None), keep_raw_count=keep_raw_count,
                           dng_compression=dng_compression)
 

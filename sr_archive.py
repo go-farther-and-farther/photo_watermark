@@ -5,6 +5,42 @@ import math
 from pathlib import Path
 
 
+def burst_name(files):
+    """以文件名范围命名，使成品在名称排序时紧邻对应原片。"""
+    names = sorted({Path(p).stem for p in files}, key=str.casefold)
+    if not names:
+        raise ValueError('没有输入照片，无法确定文件名范围')
+    return names[0] if len(names) == 1 else f'{names[0]}-{names[-1]}'
+
+
+def quality_ranking(files, scores):
+    """仅排列同组的锐度参考分，不把接近的微小分差当成绝对画质优劣。"""
+    rows = []
+    for i, path in enumerate(files):
+        value = float(scores[i]) if scores is not None else float('nan')
+        value = value if math.isfinite(value) and value >= 0 else None
+        rows.append({'name': Path(path).name, 'path': str(Path(path).resolve()), 'score': value})
+    rows.sort(key=lambda row: (-(row['score'] or 0), row['name'].casefold()))
+    best = rows[0]['score'] if rows else 0
+    for i, row in enumerate(rows, 1):
+        row.update(rank=i, relative_percent=(100 * row['score'] / best
+                                            if best and row['score'] is not None else None))
+    return rows
+
+
+def ranking_text(rows):
+    """供 TXT 与控制台共用，输出全部帧供用户自主保留。"""
+    lines = ['连拍清晰度参考排序',
+             '自动指标不作为自动删片依据；原片不移动、不删除，由用户自行决定保留数量。',
+             '分数接近时视为同档候选；噪声、曝光和局部运动会影响全帧评分，请检查主体。',
+             '排名  文件名  相对最佳  锐度参考分']
+    for row in rows:
+        relative = f"{row['relative_percent']:.2f}%" if row['relative_percent'] is not None else '未评分'
+        score = f"{row['score']:.6f}" if row['score'] is not None else '—'
+        lines.append(f"{row['rank']:>3}  {row['name']}  {relative}  {score}")
+    return '\n'.join(lines) + '\n'
+
+
 def _ratio(value):
     """体积比例必须是有限的 0~1 正数。"""
     value = float(value)

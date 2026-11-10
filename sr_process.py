@@ -768,7 +768,9 @@ def find_input_files(folder_path):
                 '.jpg', '.jpeg', '.png', '.tif', '.tiff'):
         files.extend(folder.glob(f"*{ext}"))
         files.extend(folder.glob(f"*{ext.upper()}"))
-    files = sorted(set(files))
+    from sr_suggest import generated_output_paths, is_generated_output
+    generated = generated_output_paths(folder)
+    files = sorted(p for p in set(files) if not is_generated_output(p, generated))
     if not files:
         raise FileNotFoundError(f"在 {folder_path} 中没有找到图片文件")
     return files
@@ -1496,7 +1498,16 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
             E3 = np.vstack([E, [0.0, 0.0, 1.0]])
             Th = np.array([[1, 0, fx0], [0, 1, fy0], [0, 0, 1]], dtype=np.float64)
             To = np.array([[1, 0, -x0h], [0, 1, -y0h], [0, 0, 1]], dtype=np.float64)
-            Ph = Th @ E3 @ To                             # ref半尺寸坐标 -> frame半尺寸坐标
+            candidate = Th @ E3 @ To                      # ref半尺寸坐标 -> frame半尺寸坐标
+            # 角度合法不代表更准：噪声也可能被 ECC 拟合成小旋转。
+            # 与后面的单应/局部精修保持同一口径，至少改善2%才接受。
+            rms_translation = _align_stats(ref_half, fg_half, Ph, gains[i], biases[i])[1]
+            rms_candidate = _align_stats(ref_half, fg_half, candidate, gains[i], biases[i])[1]
+            if (np.isfinite(rms_candidate) and np.isfinite(rms_translation)
+                    and rms_candidate <= 0.98 * rms_translation):
+                Ph = candidate
+            else:
+                homo_msg = f'欧氏✗(rms {rms_translation:.4f}->{rms_candidate:.4f}，保留平移)'
             rot = float(np.degrees(np.arctan2(Ph[1, 0], Ph[0, 0])))
             max_rot = max(max_rot, abs(rot))
             # 单应精修: 欧氏解之上补透视项（绕非光心转动/rolling shutter 差异）。
@@ -2060,6 +2071,15 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             raise ValueError("未提供输入：files 为空且未指定 input_folder")
         raw_files = find_input_files(input_folder)
     n = len(raw_files)
+    if output_path is None and n:
+        from sr_archive import burst_name
+        parents = {p.resolve().parent for p in raw_files}
+        if len(parents) != 1:
+            raise ValueError('照片来自多个文件夹，请明确指定输出位置')
+        output_path = str(next(iter(parents)) / (burst_name(raw_files) + '.tif'))
+    if output_path is not None:
+        Path(output_path).resolve().parent.mkdir(parents=True, exist_ok=True)
+    ranking_rows, ranking_path = [], None
     archive_sources = list(raw_files)
     archive_best = None
     archive_kept = []
@@ -2067,6 +2087,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
 
     def finish(outputs):
         """归档清单只登记预算与结构状态，永不自动授权删除。"""
+        outputs = dict(outputs, ranking=str(ranking_path), quality_ranking=ranking_rows)
         if archive_ratio is None:
             return outputs
         import json
@@ -2075,10 +2096,13 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                                 outputs['master'], outputs['jpg'], ratio=archive_ratio,
                                 verify=verify_sr_output, retained_raws=archive_kept)
         report.update(reference_frame=str(Path(raw_files[ref_idx]).resolve()),
+                      quality_ranking=ranking_rows,
                       geometry=geometry,
                       parameters={'scale': scale, 'master_scale_requested': master_scale,
                                   'max_frames': max_frames, 'archive_ratio': archive_ratio,
-                                  'keep_raw_count': keep_raw_count, 'dng_compression': dng_compression})
+                                  'keep_raw_count': keep_raw_count, 'dng_compression': dng_compression,
+                                  'use_homography': use_homography, 'use_local_align': use_local_align,
+                                  'use_noise_weight': use_noise_weight, 'rl_sharpen': rl_sharpen})
         report_path = Path(_output_base(output_path) + '_归档清单.json')
         _atomic_write(report_path, lambda tmp: Path(tmp).write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8'))
@@ -2119,6 +2143,13 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     _t1 = time.time()
     ref_idx = find_best_ref_frame(raw_files, half_size=True)
     shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True)
+    from sr_archive import quality_ranking, ranking_text
+    ranking_rows = quality_ranking(archive_sources, sharp_scores)
+    ranking_path = Path(_output_base(output_path) + '_质量排序.txt')
+    ranking_body = ranking_text(ranking_rows)
+    _atomic_write(ranking_path, lambda tmp: Path(tmp).write_text(ranking_body, encoding='utf-8-sig'))
+    print(ranking_body)
+    print(f'  完整质量排序: {ranking_path}')
     if archive_ratio is not None:
         ranked = sorted(range(len(archive_sources)), key=lambda i: (-sharp_scores[i], str(archive_sources[i])))
         archive_kept = [archive_sources[i].resolve() for i in ranked[:keep_raw_count]]
@@ -2472,10 +2503,10 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     print(f"完成！ {orig_w}x{orig_h} → {sr_w}x{sr_h}")
     print(f"耗时: {elapsed:.1f} 秒")
     print(f"{'=' * 60}")
-    return {'jpg': jpg_path, 'master': master_path or tiff_path}
+    return finish({'jpg': jpg_path, 'master': master_path or tiff_path})
 
 
-def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=False,
+def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
               log=None, progress=None, stop_requested=None, group_started=None):
     """断点可恢复的逐组批量合成：GUI 与外部编排共用的主线入口。
 
@@ -2503,6 +2534,11 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=False,
     from sr_suggest import (group_fingerprint, load_done_registry,
                             params_fingerprint, record_group)
     say = log or print
+    if out_dir is None:
+        parents = {Path(p).resolve().parent for _, files in groups for p in files}
+        if len(parents) != 1:
+            raise ValueError('照片来自多个目录或没有输入，请明确指定输出文件夹')
+        out_dir = next(iter(parents))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     kwargs = dict(process_kwargs or {})
@@ -2641,6 +2677,8 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=False,
                      archive=archive_path,
                      best_raw=(outputs.get('best_raw') if isinstance(outputs, dict) else None),
                      retained_raws=(outputs.get('retained_raws') if isinstance(outputs, dict) else None),
+                     ranking=(outputs.get('ranking') if isinstance(outputs, dict) else None),
+                     quality_ranking=(outputs.get('quality_ranking') if isinstance(outputs, dict) else None),
                      sources=[p.name for p in files])
         summary['ok'] += 1
         say(f"  完成 {secs:.0f}s -> {outs['jpg'].name}"
@@ -2665,9 +2703,11 @@ def run_batch(groups, out_dir, process_kwargs=None, *, compare_out=False,
 def main():
     parser = argparse.ArgumentParser(description="手持多帧超分辨率合成")
     parser.add_argument("--input", "-i", required=True, help="RAW 文件夹")
-    parser.add_argument("--output", "-o", default="result.tif", help="输出路径")
+    parser.add_argument("--output", "-o", default=None, help="输出路径，默认在原图旁按文件名范围命名")
     parser.add_argument("--scale", "-s", type=int, default=2, help="倍率")
-    parser.add_argument("--max-frames", "-n", type=int, default=16, help="最大使用帧数")
+    parser.add_argument("--max-frames", "-n", type=int, default=None, help="最大使用帧数，默认随档位设置")
+    parser.add_argument("--profile", choices=('performance', 'balanced', 'quality'), default='balanced',
+                        help="性能/均衡/质量档位，默认均衡；不改变母版尺寸")
     parser.add_argument("--max-shift", type=float, default=0.0,
                         help="最大允许位移(像素)，0=自动（画面最大边 8%%，保底 150）")
     parser.add_argument("--master", type=float, default=None,
@@ -2700,16 +2740,19 @@ def main():
                         help="关闭主体成品的小波锐化/局部对比（只留去卷积）")
 
     args = parser.parse_args()
+    from sr_profiles import profile_kwargs
+    profile = profile_kwargs(args.profile)
     process(
-        args.input, args.output, args.scale, args.max_frames, args.max_shift,
+        args.input, args.output, args.scale,
+        args.max_frames if args.max_frames is not None else profile['max_frames'], args.max_shift,
         not args.no_deghost, args.sharpen, args.denoise, 5, args.legacy, args.tile,
         master_scale=args.master,
         output_dng=(False if args.no_dng else None),
-        rl_sharpen=not args.no_rl_sharpen, blur_gate=not args.no_blur_gate,
+        rl_sharpen=not args.no_rl_sharpen and profile['rl_sharpen'], blur_gate=not args.no_blur_gate,
         sharp_gate=not args.no_sharp_gate,
-        use_homography=not args.no_homography,
+        use_homography=not args.no_homography and profile['use_homography'],
         use_noise_weight=not args.no_noise_weight,
-        use_local_align=not args.no_local_align,
+        use_local_align=not args.no_local_align and profile['use_local_align'],
         exposure_weight=not args.no_exposure_weight,
         use_subject_roi=not args.no_subject_roi,
         subject_deconv_iters=args.subject_deconv_iters,

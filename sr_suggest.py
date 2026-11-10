@@ -196,8 +196,10 @@ def scan_photos(folder, gap=2.0, min_frames=4, progress_cb=None, cancel_cb=None)
     只含去重后仍 ≥ min_frames 的组；不足的组计入 singles_count。
     """
     folder = Path(folder)
+    generated = generated_output_paths(folder)
     files = sorted(p for p in folder.iterdir()
-                   if p.is_file() and p.suffix.lower() in SCAN_EXTS)
+                   if p.is_file() and p.suffix.lower() in SCAN_EXTS
+                   and not is_generated_output(p, generated))
     total = len(files)
     items = []
     pool = ThreadPoolExecutor(max_workers=8)
@@ -236,6 +238,19 @@ def scan_photos(folder, gap=2.0, min_frames=4, progress_cb=None, cancel_cb=None)
         else:
             singles += len(files_g)
     return groups, singles
+
+
+def generated_output_paths(folder):
+    """扫描原图旁输出时，排除登记表中已知的成品文件。"""
+    entries = load_done_registry(folder).values()
+    return {Path(entry[key]).resolve() for entry in entries for key in ('jpg', 'tif') if entry.get(key)}
+
+
+def is_generated_output(path, registered=()):
+    """保留 RAW 原片；自动目录扫描跳过范围命名的成品，显式选文件不受限。"""
+    path = Path(path)
+    return path.resolve() in registered or bool(re.fullmatch(
+        r'.+-.+_\d+(?:\.\d+)?x\.(?:dng|jpe?g|tiff?|png)', path.name, re.IGNORECASE))
 
 
 def auto_shift_limit(half_shape):
