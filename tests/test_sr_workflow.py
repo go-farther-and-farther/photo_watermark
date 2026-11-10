@@ -45,6 +45,48 @@ def test_folder_input_excludes_its_own_outputs(tmp_path):
     assert [p.name for p in sr_process.find_input_files(tmp_path)] == ['DSC_0950.NEF', 'DSC_0965.NEF']
 
 
+def test_frame_cache_note_warns_without_changing_user_settings():
+    """内存提示只提醒，不减少帧数也不改母版尺寸。"""
+    import sr_process as sp
+    need = sp._frame_cache_bytes(7976, 5320, 24)
+    assert need == 7976 * 5320 * 3 * 2 * 24
+    assert sp._frame_cache_note(7976, 5320, 24, need * 4) is None
+    tight = sp._frame_cache_note(7976, 5320, 24, int(need * 1.5))
+    assert '注意' in tight and '不会自动改你的设置' in tight
+    short = sp._frame_cache_note(7976, 5320, 24, need // 2)
+    assert '警告' in short and '可能内存不足' in short
+    assert sp._frame_cache_note(100, 100, 4, None) is None
+
+
+def test_reconstruct_warns_when_frame_cache_exceeds_available(monkeypatch, capsys):
+    """读帧前就提示缓存与可用内存的差距（用合成小图与假内存值，不读真实照片）。"""
+    import sr_process as sp
+    from test_sr_blur_gate import _reconstruct_with_rms
+    monkeypatch.setattr(sp, '_available_memory_bytes', lambda: 1)
+    _reconstruct_with_rms(monkeypatch, [0.01, 0.01, 0.01, 0.01])
+    text = capsys.readouterr().out
+    assert '当前可用' in text and '减少帧数' in text
+
+
+def test_reconstruct_memory_error_tells_user_what_to_change(monkeypatch):
+    """解码中途内存不足：明确提示减少帧数/换档，而不是一句空泛的读帧失败。"""
+    import numpy as np
+    import sr_process as sp
+    calls = []
+
+    def read(path, **kwargs):
+        calls.append(path)
+        if len(calls) >= 2:
+            raise MemoryError('模拟')
+        return np.full((32, 32, 3), 0.2, np.float32)
+
+    monkeypatch.setattr(sp, 'read_raw_full', read)
+    files = [Path(f'f{i}.nef') for i in range(4)]
+    with pytest.raises(RuntimeError, match='内存不足') as err:
+        sp.reconstruct(files, [(0.0, 0.0)] * 4, 0, 2, True, workers=1)
+    assert '减少帧数' in str(err.value)
+
+
 def test_euclidean_refinement_must_improve_on_translation(tmp_path, monkeypatch):
     """合法范围内的假旋转仍会模糊静态细节，不能只按角度幅度验收。"""
     import cv2

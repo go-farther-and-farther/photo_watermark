@@ -194,6 +194,76 @@ def test_sample_size_is_not_the_suggested_burst_size(monkeypatch):
     assert verdict.metrics['suggested_is_estimate']
 
 
+def test_missing_ranking_text_is_restored_from_registry(tmp_path):
+    """TXT 被删后按登记表排名补写，且不覆盖已有文件。"""
+    from sr_archive import quality_ranking, restore_ranking
+    files = [tmp_path / f'DSC_{i:04}.NEF' for i in range(95, 99)]
+    for p in files:
+        p.write_bytes(b'raw')
+    rows = quality_ranking(files, [0.4, 1.0, 0.999, 0.5])
+    entry = {'status': 'ok', 'label': 'DSC_0095-DSC_0098',
+             'jpg': str(tmp_path / 'DSC_0095-DSC_0098_2x.jpg'),
+             'ranking': str(tmp_path / 'DSC_0095-DSC_0098_质量排序.txt'),
+             'quality_ranking': rows}
+    path = restore_ranking(entry)
+    assert Path(path) == Path(entry['ranking'])
+    assert Path(path).read_bytes().startswith(b'\xef\xbb\xbf'), '记事本可直接读'
+    text = Path(path).read_text(encoding='utf-8-sig')
+    assert all(p.name in text for p in files)
+    assert text.index(files[1].name) < text.index(files[0].name)
+    assert '登记表' in text and '未重新合成' in text
+    Path(path).write_text('手工内容', encoding='utf-8')
+    assert restore_ranking(entry) is None
+    assert Path(path).read_text(encoding='utf-8') == '手工内容'
+
+
+def test_restore_ranking_needs_saved_scores(tmp_path):
+    """旧登记没有排名数据时不写空文件，也不报错。"""
+    from sr_archive import restore_ranking
+    entry = {'status': 'ok', 'jpg': str(tmp_path / 'a_2x.jpg'), 'label': 'a'}
+    assert restore_ranking(entry) is None
+    assert not list(tmp_path.glob('*质量排序*'))
+
+
+def test_restore_ranking_derives_path_from_label(tmp_path):
+    """老条目没登记 TXT 路径时，按组标签还原到成品同目录。"""
+    from sr_archive import restore_ranking
+    rows = [{'name': 'DSC_0001.NEF', 'score': 1.0, 'rank': 1,
+             'relative_percent': 100.0}]
+    entry = {'status': 'ok', 'jpg': str(tmp_path / 'x_2x.jpg'),
+             'label': 'DSC_0001-DSC_0002', 'quality_ranking': rows}
+    path = restore_ranking(entry)
+    assert Path(path) == tmp_path / 'DSC_0001-DSC_0002_质量排序.txt'
+    assert 'DSC_0001.NEF' in Path(path).read_text(encoding='utf-8-sig')
+
+
+def test_resume_restores_deleted_ranking_without_reprocessing(
+        synthetic_raw_pipeline, tmp_path, monkeypatch):
+    """断点恢复跳过时补回 TXT，不能为了补 TXT 重跑整批 RAW。"""
+    from sr_suggest import load_done_registry
+    sp, files = synthetic_raw_pipeline
+    output = tmp_path / '输出'
+    groups = [('组01', files)]
+    kwargs = dict(max_shift=10, use_subject_roi=False, rl_sharpen=False,
+                  master_scale=1.5, archive_ratio=0.5)
+    assert sp.run_batch(groups, output, kwargs)['ok'] == 1
+    entry, = load_done_registry(output).values()
+    ranking = Path(entry['ranking'])
+    assert all(p.name in ranking.read_text(encoding='utf-8-sig') for p in files)
+    ranking.unlink()
+    calls = []
+    real = sp.reconstruct
+    monkeypatch.setattr(sp, 'reconstruct', lambda *a, **kw: calls.append(1) or real(*a, **kw))
+    msgs = []
+    resumed = sp.run_batch(groups, output, kwargs, log=msgs.append)
+    assert resumed['skipped'] == 1 and resumed['ok'] == 0
+    assert calls == [], '补写 TXT 不能重新解码 RAW'
+    restored = ranking.read_text(encoding='utf-8-sig')
+    assert all(p.name in restored for p in files)
+    assert '登记表' in restored
+    assert any('质量排序' in m for m in msgs)
+
+
 def test_archive_resume_requires_saved_manifest(synthetic_raw_pipeline, tmp_path):
     from sr_suggest import load_done_registry
     sp, files = synthetic_raw_pipeline

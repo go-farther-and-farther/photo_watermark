@@ -428,6 +428,39 @@ def _available_memory_bytes():
     return None
 
 
+def _frame_cache_bytes(width, height, frames):
+    """重建期同时缓存全部帧的占用（uint16 三通道）：45MP 一帧约 274MB。"""
+    return int(width) * int(height) * 3 * 2 * max(0, int(frames))
+
+
+def _frame_cache_note(width, height, frames, available_bytes):
+    """缓存远超当前可用内存时给出可操作提示。
+
+    只提醒，不减少帧数、不改母版尺寸、不阻止输出——用户明确要求这三项
+    不能因为体积或性能被自动改动。available_bytes=None（查询不到）不出提示。
+    """
+    if available_bytes is None:
+        return None
+    need = _frame_cache_bytes(width, height, frames)
+    if need <= available_bytes * 0.5:
+        return None
+    gib = 1024 ** 3
+    head = (f'{frames} 帧全尺寸缓存约 {need / gib:.1f} GB，'
+            f'当前可用 {available_bytes / gib:.1f} GB')
+    if need > available_bytes:
+        return ('  警告：' + head
+                + '，可能内存不足；请减少帧数或改用性能档，不会自动改你的设置。')
+    return ('  注意：' + head
+            + '，同时运行其他程序会更慢；可按需减少帧数或改用性能档，不会自动改你的设置。')
+
+
+def _memory_shortage(cached, total):
+    """读帧缓存中途失败的可操作错误，不让 MemoryError 变成空泛的读帧失败。"""
+    return RuntimeError(
+        f'内存不足：缓存中断（已缓存 {cached}/{total} 帧）。'
+        '请减少帧数、改用性能档或关闭其他程序；输出尺寸不会被自动改动')
+
+
 def _worker_count(threads, *, jobs=None, bytes_per_worker=128 * 1024**2,
                   available_bytes=None):
     """按请求、逻辑处理器、任务数和剩余内存确定并行量，留出四成内存余量。"""
@@ -1443,12 +1476,22 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     print("  读入帧缓存 (uint16)...")
     _tc = time.time()
     frames = []
-    for f in raw_files:
+    for idx, f in enumerate(raw_files):
         try:
             img = read_raw_full(f, camera_space=camera_linear)
+        except MemoryError:
+            raise _memory_shortage(len(frames), n) from None
         except Exception as exc:
             raise RuntimeError(f"读帧失败: {f}（全尺寸解码，原因: {exc}）") from exc
-        frames.append((np.clip(img, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16))
+        if idx == 0:
+            # 先量化再提醒：质量档 24 帧 45MP 约 6.6GB，不能等 OOM 才让用户知道
+            note = _frame_cache_note(img.shape[1], img.shape[0], n, _available_memory_bytes())
+            if note:
+                print(note)
+        try:
+            frames.append((np.clip(img, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16))
+        except MemoryError:
+            raise _memory_shortage(idx, n) from None
         del img
         gc.collect()
     print(f"  [计时] 读帧 {time.time() - _tc:.1f}s")
@@ -2533,6 +2576,7 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
     """
     from sr_suggest import (group_fingerprint, load_done_registry,
                             params_fingerprint, record_group)
+    from sr_archive import restore_ranking
     say = log or print
     if out_dir is None:
         parents = {Path(p).resolve().parent for _, files in groups for p in files}
@@ -2588,6 +2632,9 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
                     last = entry.get('seconds')
                     say(f"[{k}/{n}] {label}: 已完成且输出验收通过，跳过"
                         + (f"（上次 {last:.0f}s）" if last else ""))
+                    # 跳过不等于什么都不做：TXT 被删时用登记表排名补回，
+                    # 绝不为补一张文本重跑整批 RAW（排名数据登记时已存档）
+                    restore_ranking(entry, say)
                     summary['skipped'] += 1
                     if progress:
                         progress(k)

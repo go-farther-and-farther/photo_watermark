@@ -180,6 +180,20 @@ def test_sr_simple_output_controls_and_no_external_engine(root, monkeypatch):
     assert not any('K14' in text for text in texts(root))
 
 
+def test_sr_plan_hints_are_separated_on_screen(root):
+    """三条可见建议各自靠住自己的控件，不能首尾相连读成一句话。"""
+    import sr_gui
+    app = sr_gui.App(root)
+    root.geometry('1160x820+40+40')
+    root.update()
+    hints = [app.keep_raw_hint, app.dng_hint, app.master_hint]
+    for hint in hints:
+        assert hint.winfo_viewable()
+    for left, right in zip(hints, hints[1:]):
+        gap = right.winfo_rootx() - (left.winfo_rootx() + left.winfo_width())
+        assert gap >= 12, f'建议文字间距只有 {gap}px，会和下一条连在一起'
+
+
 def test_sr_profile_changes_work_but_not_master_scale(root, monkeypatch, tmp_path):
     """切换档位真实传递计算选项，不能用缩小母版冒充更快。"""
     import sr_gui
