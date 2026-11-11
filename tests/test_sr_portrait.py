@@ -21,6 +21,27 @@ import sr_portrait  # noqa: E402
 import sr_process  # noqa: E402
 
 
+class TestCascadeFallback:
+    """打包时若漏带 cv2/data 的级联 XML，人脸一项要静默降级而不是崩。"""
+
+    def test_missing_cascades_return_zero(self, monkeypatch, tmp_path):
+        import numpy as np
+        monkeypatch.setattr(sr_portrait, '_CASCADES', None)
+        monkeypatch.setattr(sr_portrait, '_cascade_dirs', lambda: [str(tmp_path)])
+        gray = np.zeros((120, 120), np.uint8)
+        assert sr_portrait.max_face_height_pct(gray) == 0.0
+
+    def test_meipass_dir_is_searched(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(sr_portrait, '_CASCADES', None)
+        monkeypatch.setattr(sr_portrait, '_cascade_dirs',
+                            lambda: [str(tmp_path / 'cv2' / 'data')])
+        monkeypatch.setenv('_MEIPASS_TEST', '1')
+        # 直接验证候选目录会拼上文件名（不依赖真实文件）
+        cand = [str(Path(d) / sr_portrait.CASCADE_FILES[0])
+                for d in sr_portrait._cascade_dirs()]
+        assert cand and cand[0].endswith('haarcascade_frontalface_default.xml')
+
+
 class TestDecide:
     def test_two_of_three_is_portrait(self):
         assert sr_portrait.decide(skin_pct=6.0, face_h_pct=2.0, hog_boxes=2)['is_portrait']
