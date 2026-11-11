@@ -118,13 +118,77 @@ def params_fingerprint(params):
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
 
+_DONE_PATH_FIELDS = ('jpg', 'tif', 'archive', 'ranking', 'best_raw', 'reference_frame')
+
+
+def _registry_entry_paths(entry, output_dir, *, relocate=True):
+    """统一完成登记的路径；改名和复制后以当前登记表目录为准，不扫描或写盘。
+
+    新记录用相对字段定位；旧记录以原成品父目录推导基目录，只迁移该目录树内
+    的路径，输出目录外的独立原片保持原址。即使旧成品仍存在，也不拿它冒充
+    当前副本的成品；文件是否可用仍交由恢复流程逐一验收。
+    """
+    base = Path(output_dir).resolve()
+    old_base = entry.get('base_dir') if relocate else None
+    if relocate and not old_base:
+        old_base = next((str(Path(entry[k]).parent) for k in ('tif', 'jpg', 'archive')
+                         if entry.get(k) and Path(entry[k]).is_absolute()), None)
+    old_base = Path(old_base) if old_base else base
+
+    def resolve(value, relative=None):
+        if not value:
+            return None
+        if relocate and relative is not None:
+            candidate = (base / relative).resolve()
+            if candidate.is_relative_to(base):
+                return str(candidate)
+        path = Path(value)
+        if path.is_absolute():
+            if relocate and path.is_relative_to(old_base):
+                path = base / path.relative_to(old_base)
+        else:
+            # 兼容调用方传入“输出目录/成品名”及单独成品名两种相对写法。
+            path = path.resolve() if path.resolve().is_relative_to(base) else base / path
+        return str(path.resolve())
+
+    def relative(value):
+        if value and Path(value).is_relative_to(base):
+            return Path(value).relative_to(base).as_posix()
+        return None
+
+    result = dict(entry, base_dir=str(base))
+    for key in _DONE_PATH_FIELDS:
+        if key not in entry:
+            continue
+        result[key] = resolve(entry[key], entry.get(key + '_rel'))
+        result[key + '_rel'] = relative(result[key])
+    if entry.get('retained_raws') is not None:
+        rels = entry.get('retained_raws_rel') or []
+        result['retained_raws'] = [resolve(p, rels[i] if i < len(rels) else None)
+                                   for i, p in enumerate(entry['retained_raws'])]
+        result['retained_raws_rel'] = [relative(p) for p in result['retained_raws']]
+    if entry.get('quality_ranking') is not None:
+        rows = []
+        for row in entry['quality_ranking']:
+            if isinstance(row, dict) and row.get('path'):
+                row = dict(row, path=resolve(row['path'], row.get('rel')))
+                row['rel'] = relative(row['path'])
+            rows.append(row)
+        result['quality_ranking'] = rows
+    return result
+
+
 def load_done_registry(output_dir):
-    """读输出文件夹的已完成清单；不存在或损坏返回空 dict"""
+    """读完成清单并在内存中兼容目录改名；不存在或损坏返回空 dict。"""
     p = Path(output_dir) / DONE_FILENAME
     if not p.exists():
         return {}
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        registry = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(registry, dict):
+            return {}
+        return {fp: _registry_entry_paths(entry, output_dir)
+                for fp, entry in registry.items() if isinstance(entry, dict)}
     except (OSError, ValueError):
         return {}
 
@@ -153,7 +217,8 @@ def record_group(output_dir, fingerprint, *, status, jpg=_UNSET, tif=_UNSET,
 
     jpg/tif 是两态参数：传 None = **明确清空**该字段（参数变了重跑后新结果
     没有母版，旧 DNG 路径必须清掉）；不传（哨兵）= 保留旧值。
-    extra 接收 label 等描述字段，原样存档便于人读。"""
+    extra 接收 label 等描述字段；路径同时保存当前基目录与相对值，支持改名后恢复。
+    """
     output_dir = Path(output_dir)
     reg = load_done_registry(output_dir)
     entry = reg.get(fingerprint, {})
@@ -174,7 +239,8 @@ def record_group(output_dir, fingerprint, *, status, jpg=_UNSET, tif=_UNSET,
     if error:
         entry["error"] = str(error)
     entry.update(extra)
-    reg[fingerprint] = entry
+    # 先清除旧相对字段的影响，再按这次实际路径登记，避免重跑后仍指向旧成品。
+    reg[fingerprint] = _registry_entry_paths(entry, output_dir, relocate=False)
     tmp = output_dir / (DONE_FILENAME + '.tmp')
     tmp.write_text(json.dumps(reg, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(output_dir / DONE_FILENAME)
@@ -361,8 +427,10 @@ def judge_group(files, done_registry=None, sample_frames=8, max_shift=0.0, start
 
     if done_registry:
         hit = done_registry.get(group_fingerprint(files))
-        if hit and Path(hit.get("jpg", "")).exists():
-            return Verdict(files, start_time, "done", f"已合成过：{Path(hit['jpg']).name}")
+        if hit and hit.get('status', 'ok') == 'ok':
+            products = [Path(hit[key]) for key in ('jpg', 'tif') if hit.get(key)]
+            if products and all(p.is_file() for p in products):
+                return Verdict(files, start_time, "done", f"已合成过：{products[0].name}")
 
     # 抽样：时间均匀取 K 帧
     k = min(sample_frames, n)

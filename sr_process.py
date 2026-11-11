@@ -1315,7 +1315,7 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
                         as_shot_neutral, et, pad=SUBJECT_PAD, max_frames=16,
                         deconv_iters=24, sharpen_preview=True,
                         wavelet_gains=SUBJECT_WAVELET_GAINS, local_contrast=SUBJECT_LOCAL_CONTRAST,
-                        workers=0, dng_compression='jpeg_lossless'):
+                        workers=0, dng_compression='jpeg_lossless', write_jpg=True):
     """暗背景亮小主体（月亮/行星/日面）的 ROI 堆栈
 
     与通用管线的差别（为什么值得单开一条路）：
@@ -1332,6 +1332,7 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
 
     ref_idx 为保留参数：本路径内部按盘缘宽度自选最锐帧做参考，
     不使用外部传入的参考帧（别依赖它选中传入的那帧）。
+    write_jpg=False 时只保留母版与其内嵌预览，跳过 JPG 专用增强和写入。
     """
     files = [Path(p) for p in raw_files]
     scale = float(scale)
@@ -1493,16 +1494,17 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
         return sr_moon.subject_tonemap(lin, r_s * 0.95, center=(cx_s, cy_s))
 
     preview_master = _render(fused_u16)
-    if sharpen_preview and deconv_iters > 0:
-        dec_u16 = rl_deconvolve_u16(fused_u16, iterations=deconv_iters, sigma=sigma_sr,
-                                    workers=workers)
-        final = _render(dec_u16, enhance=True)
-    else:
-        final = preview_master
-
     base = _output_base(output_path)
-    jpg_path = f"{base}_{scale:g}x.jpg"
-    _write_jpg(jpg_path, (final * 255 + 0.5).astype(np.uint8), quality=95)
+    jpg_path = None
+    if write_jpg:
+        if sharpen_preview and deconv_iters > 0:
+            dec_u16 = rl_deconvolve_u16(fused_u16, iterations=deconv_iters, sigma=sigma_sr,
+                                        workers=workers)
+            final = _render(dec_u16, enhance=True)
+        else:
+            final = preview_master
+        jpg_path = f"{base}_{scale:g}x.jpg"
+        _write_jpg(jpg_path, (final * 255 + 0.5).astype(np.uint8), quality=95)
     dng_path = None
     if use_dng and et and dng_meta and as_shot_neutral is not None:
         dng_path = f"{base}_{scale:g}x.dng"
@@ -1514,8 +1516,11 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
         copy_exif_from_frame(et, ref_frame, dng_path, width=out_w, height=out_h)
         print(f"  DNG:  {dng_path} ({Path(dng_path).stat().st_size/1e6:.1f}MB, "
               f"Linear DNG，主体 ROI {out_w}x{out_h})")
-    copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
-    print(f"  JPG:  {jpg_path} ({Path(jpg_path).stat().st_size/1e6:.2f}MB)")
+    if write_jpg:
+        copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
+        print(f"  JPG:  {jpg_path} ({Path(jpg_path).stat().st_size/1e6:.2f}MB)")
+    else:
+        print("  JPG:  已关闭（只出 DNG 母版，调色交给 Lightroom）")
     print(f"\n{'=' * 60}")
     print(f"完成！ {len(keep)} 帧主体堆栈（x{scale:g}，{out_w}x{out_h}）")
     print(f"耗时: {time.time() - t0:.1f} 秒")
@@ -1797,7 +1802,7 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
 
     # 局部对齐（视差校正）：全局 warp 后分块相位相关精修残差平移。
     # 最近物体的帧间分歧全局模型吃不掉（实测可达数像素），场修正残差
-    # 须优于全局（≤0.98×）才采纳，任何情况不差于纯全局 warp。
+    # 半尺寸全图 RMS 须优于全局（≤0.98×）才采纳；不保证每个局部或真值误差都改善。
     fields = {}
     _tl = time.time()
     if use_local_align:
@@ -2467,7 +2472,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                                    if subject_enhance else ()),
                     local_contrast=(SUBJECT_LOCAL_CONTRAST
                                     if subject_enhance else 0.0),
-                    workers=threads, dng_compression=dng_compression)
+                    workers=threads, dng_compression=dng_compression, write_jpg=write_jpg)
             except Exception as _exc:                     # noqa: BLE001
                 print(f"  [回退] 主体 ROI 路径异常（{_exc or type(_exc).__name__}），"
                       "改用通用管线")

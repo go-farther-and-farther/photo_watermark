@@ -161,6 +161,40 @@ def test_missing_output_triggers_reprocess(tmp_path, fake_process):
     assert calls.count(groups[1][0]) == 2
 
 
+@pytest.mark.parametrize('damage', ['missing', 'corrupt'])
+@pytest.mark.parametrize('legacy', [False, True])
+def test_copied_folder_does_not_use_original_product_to_hide_damage(
+        tmp_path, fake_process, damage, legacy):
+    """旧目录还在时，当前副本缺失或损坏的母版也必须重处理。"""
+    import json
+    import shutil
+
+    groups = _groups(tmp_path, count=1)
+    calls = fake_process()
+    old = tmp_path / '旧输出'
+    assert sr_process.run_batch(groups, old, {'scale': 2})['ok'] == 1
+    new = tmp_path / '新输出'
+    shutil.copytree(old, new)
+    if legacy:
+        reg_path = new / '.sr_done.json'
+        reg = json.loads(reg_path.read_text(encoding='utf-8'))
+        for entry in reg.values():
+            for key in list(entry):
+                if key == 'base_dir' or key.endswith('_rel'):
+                    del entry[key]
+        reg_path.write_text(json.dumps(reg, ensure_ascii=False), encoding='utf-8')
+    product = next(new.glob('*.tif'))
+    if damage == 'missing':
+        product.unlink()
+    else:
+        product.write_bytes(b'broken')
+
+    result = sr_process.run_batch(groups, new, {'scale': 2})
+
+    assert result['ok'] == 1 and result['skipped'] == 0
+    assert len(calls) == 2
+
+
 def test_param_change_triggers_reprocess_and_threads_do_not(tmp_path, fake_process):
     """参数变化必须重跑；threads 不影响输出，不参与指纹，改动仍跳过"""
     calls = fake_process()
@@ -286,10 +320,10 @@ def test_record_group_clears_stale_master(tmp_path):
     from sr_suggest import record_group
     record_done(tmp_path, 'fp', 'a.jpg', tif='旧.dng')
     record_group(tmp_path, 'fp', status='ok', jpg='a2.jpg')      # 不传 tif：保留
-    assert load_done_registry(tmp_path)['fp']['tif'] == '旧.dng'
+    assert Path(load_done_registry(tmp_path)['fp']['tif']).name == '旧.dng'
     record_group(tmp_path, 'fp', status='ok', jpg='a3.jpg', tif=None)   # None：清空
     entry = load_done_registry(tmp_path)['fp']
-    assert entry['tif'] is None and entry['jpg'] == 'a3.jpg'
+    assert entry['tif'] is None and Path(entry['jpg']).name == 'a3.jpg'
 
 
 def test_real_burst_resume_skips_second_run(tmp_path, monkeypatch):

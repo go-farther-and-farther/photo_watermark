@@ -272,7 +272,7 @@ class TestWriteLinearDng:
 
 class TestJpegXlDng:
     def test_lossless_jxl_dng_roundtrip(self, tmp_path):
-        """DNG 1.7 + JPEG XL 无损：体积远小于无压缩，像素可逐位读回。"""
+        """JXL 显式请求 1.7 也锁到兼容的 1.4，像素仍可逐位读回。"""
         et = _exiftool_or_skip()
         import subprocess
         rng = np.random.default_rng(5)
@@ -285,10 +285,10 @@ class TestJpegXlDng:
 
         r = subprocess.run([et, '-s3', '-DNGVersion', '-Compression', str(dng)],
                            capture_output=True, text=True)
-        assert '1.7.0.0' in r.stdout
+        assert '1.4.0.0' in r.stdout
         assert 'JPEG XL' in r.stdout
         tf = tifffile.TiffFile(str(dng))
-        assert tf.pages[0].tags[0xC612].value == b'\x01\x07\x00\x00'
+        assert tf.pages[0].tags[0xC612].value == b'\x01\x04\x00\x00'
         back = sr_process.load_subifd_rgb(dng)
         np.testing.assert_array_equal(back, arr)
 
