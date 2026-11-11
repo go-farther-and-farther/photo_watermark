@@ -48,6 +48,23 @@ def test_gbk_console_does_not_kill_the_group(monkeypatch):
     assert buf.getvalue().decode('gbk').startswith('单应')
 
 
+class TestFrameReadWorkers:
+    """读帧并行：45MP 封顶 4 路（实测 8 路会把 32GB 机器打到 100%）。"""
+
+    def test_large_frames_cap_at_four(self, monkeypatch):
+        monkeypatch.setattr(sr_process.os, 'cpu_count', lambda: 24)
+        nbytes = 272 * 1024 ** 2          # 45MP uint16
+        assert sr_process._frame_read_workers(16, 16, nbytes) == 4
+
+    def test_small_frames_use_more(self, monkeypatch):
+        monkeypatch.setattr(sr_process.os, 'cpu_count', lambda: 24)
+        nbytes = 30 * 1024 ** 2           # 约 5MP uint16
+        assert sr_process._frame_read_workers(16, 16, nbytes) >= 8
+
+    def test_single_frame_never_spawns_pool(self):
+        assert sr_process._frame_read_workers(16, 2, 1024) == 1
+
+
 class TestFusionTile:
     def test_large_output_shrinks_to_512(self):
         """2x 45MP（约 1.8 亿像素）落到 512 块，省内存换并行度。"""
