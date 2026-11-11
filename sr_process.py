@@ -797,6 +797,21 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
     import subprocess
     import uuid
     path = Path(path)
+
+    def _ver(v):
+        try:
+            return tuple(int(x) for x in str(v).split('.'))
+        except ValueError:
+            return (1, 4)
+
+    if compression == 'jpegxl_dng' and _ver(dng_version) > (1, 4):
+        # 反直觉但实测如此（2026-11-11，Windows 11 + Raw Image Extension）：
+        # JXL 压缩配 DNGVersion 1.7 会被微软的 Raw 扩展拒（"不支持该格式或文件
+        # 已损坏"），而 1.4 + JXL 反而能正常显示。严格说 1.4 里没有 JXL 这个
+        # 压缩方式，但微软的实现只认版本号、不校验组合，LR 两边都吃。
+        # 所以这里往 1.4 拉，别“修正”成 1.7——那样资源管理器/照片会报错。
+        dng_version = '1.4.0.0'
+
     lossless_jpeg = compression == 'jpeg_lossless'
     if lossless_jpeg:
         if _lossless_jpeg_supported():
