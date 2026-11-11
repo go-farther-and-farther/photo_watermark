@@ -233,6 +233,60 @@ def test_sr_profile_changes_work_but_not_master_scale(root, monkeypatch, tmp_pat
     assert kwargs['master_scale'] == 1.25
 
 
+def test_sr_usage_guide_is_readonly_scrollable_and_reuses_its_window(root):
+    """使用说明可滚动、复用和重开，查看说明不改变用户选片或参数。"""
+    import tkinter as tk
+    import sr_gui
+
+    app = sr_gui.App(root)
+    app.var_profile.set('质量')
+    app.var_master.set('1.25')
+    app.selected_files = [Path('仅用于测试.nef')]
+    before = (app.var_profile.get(), app.var_master.get(), list(app.selected_files))
+    app.btn_usage.invoke()
+    window = app._usage_window
+    root.update()
+    assert window.master is root and window.winfo_viewable()
+    assert window.grab_current() is None, '说明窗口不能阻塞正在进行的任务'
+    pending = list(window.winfo_children())
+    text_widgets = []
+    while pending:
+        widget = pending.pop()
+        pending.extend(widget.winfo_children())
+        if isinstance(widget, tk.Text):
+            text_widgets.append(widget)
+    text, = text_widgets
+    assert str(text.cget('state')) == 'disabled'
+    assert text.cget('wrap') == 'word' and text.cget('yscrollcommand')
+    window.geometry('520x360')
+    root.update()
+    assert text.yview()[1] < 1, '小窗口下说明应支持滚动查看'
+    text.yview_moveto(1)
+    root.update()
+    assert text.yview()[0] > 0
+    app.btn_usage.invoke()
+    assert app._usage_window is window, '重复打开应复用同一窗口'
+    window.destroy()
+    app.btn_usage.invoke()
+    assert app._usage_window is not window and app._usage_window.winfo_exists()
+    assert before == (app.var_profile.get(), app.var_master.get(), app.selected_files)
+
+
+def test_sr_usage_guide_stays_available_during_composition(root):
+    """忙碌时仍可查看提示，且不改变合成状态或发出停止请求。"""
+    import sr_gui
+
+    app = sr_gui.App(root)
+    app._composing = True
+    app._set_buttons(False)
+    assert not app.btn_usage.instate(['disabled'])
+    app.btn_usage.invoke()
+    root.update()
+    assert app._usage_window.winfo_viewable()
+    assert app._busy and app._composing
+    assert not app._stop_after_group.is_set()
+
+
 @pytest.mark.parametrize('tool', ['sr', 'blur'])
 def test_tool_validation_dialog_belongs_to_its_window(root, monkeypatch, tool, tmp_path):
     """输入错误提示归属于当前工具，避免跑到主窗口后面。"""
