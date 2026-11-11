@@ -32,6 +32,22 @@ def _shifted(base, dx, dy):
                           flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
 
 
+def test_gbk_console_does_not_kill_the_group(monkeypatch):
+    """GBK 控制台打印 '✓' 曾抛 UnicodeEncodeError，整组被误判失败。
+
+    _tolerate_console_encoding 只放宽 errors，让这类符号降级成 '?' 而不中断。
+    """
+    import io
+
+    buf = io.BytesIO()
+    stream = io.TextIOWrapper(buf, encoding='gbk', errors='strict')
+    monkeypatch.setattr(sr_process.sys, 'stdout', stream)
+    sr_process._tolerate_console_encoding()
+    print('单应✓(rms 0.0059->0.0055)', file=stream)   # 不应抛异常
+    stream.flush()
+    assert buf.getvalue().decode('gbk').startswith('单应')
+
+
 class TestFusionTile:
     def test_large_output_shrinks_to_512(self):
         """2x 45MP（约 1.8 亿像素）落到 512 块，省内存换并行度。"""

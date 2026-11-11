@@ -10,6 +10,7 @@
 import argparse
 import gc
 import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
@@ -2126,6 +2127,20 @@ def _render_compare(single_rgb, composite_rgb, labels, out_png, long_side=2200):
     return out_png
 
 
+def _tolerate_console_encoding():
+    """放宽标准流的编码错误处理。
+
+    控制台/重定向若是 GBK，'单应✓' 里的 U+2713 无法编码，print 会抛
+    UnicodeEncodeError 把整组判成失败（2026-11-11 批量实测：5 组因此失败）。
+    只改 errors，不改编码，任何符号都不会中断合成。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors='replace')
+        except (AttributeError, ValueError):
+            pass
+
+
 def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shift=0.0,
             use_deghost=True, sharpen=0.3, use_denoise=False, denoise_strength=5,
             use_legacy=False, tile=1024, threads=0, master_scale=None, output_dng=None,
@@ -2150,6 +2165,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     archive_ratio：归档体积参考（GUI/CLI 为 0.5），不强制缩小母版或阻止输出。
     keep_raw_count：归档清单标记保留最好的 1 或 2 张 RAW；永不自动删片。
     """
+    _tolerate_console_encoding()
     if threads and threads > 0:
         # 限制计算线程数（如只用 P 核 8 线程，控制功耗温度；0 = 全部核心）
         cv2.setNumThreads(int(threads))
