@@ -1440,6 +1440,21 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
     return {'jpg': jpg_path, 'master': dng_path}
 
 
+def _frame_read_workers(workers, n, frame_nbytes):
+    """读帧并行量：内存闸 + 单帧尺寸封顶。
+
+    45MP 一帧解码峰值约 1.8GB（float32 全图 + uint16 缓存 + libraw 临时），
+    8 路并发加上帧缓存能把 32GB 机器打到 100%（2026-11-11 实测 22GB）；
+    大图收到 4 路，仍比串行快 3 倍，峰值留在 ~7GB。
+    """
+    nw = _worker_count(workers, jobs=max(0, n - 1),
+                       bytes_per_worker=max(int(frame_nbytes * 4), 1))
+    nw = min(nw, 8)                       # 再多的并发只会抢内存带宽，收益趋平
+    if frame_nbytes > 200 * 1024 ** 2:
+        nw = min(nw, 4)
+    return max(1, nw)
+
+
 def _fusion_tile(tile, sr_w, sr_h):
     """大输出自动降块：2x 45MP 约 1.8 亿像素时 1024 块每路要缓存整帧栈
     （16 帧 ≈ 1.24GB/路）；512 块每路 0.31GB，同内存能开 3~4 倍线程。
@@ -1505,8 +1520,7 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     if note:
         print(note)
     frames = [first]
-    nw = _worker_count(workers, jobs=n - 1, bytes_per_worker=max(int(first.nbytes * 3), 1))
-    nw = min(nw, 8)                       # 再多的并发只会抢内存带宽，收益趋平
+    nw = _frame_read_workers(workers, n, first.nbytes)
     if nw > 1:
         print(f"  读帧并行: 请求 {workers or '自动'}，实际 {nw}")
         with ThreadPoolExecutor(max_workers=nw) as ex:
