@@ -96,6 +96,30 @@ class TestDoneRegistry:
     def test_missing_registry_is_empty(self, tmp_path):
         assert load_done_registry(tmp_path) == {}
 
+    def test_relative_paths_follow_current_registry_and_preserve_external_sources(self, tmp_path):
+        """复制目录后优先使用当前成品，目录外原片不随成品目录一起改名。"""
+        import json
+        import shutil
+        from sr_suggest import record_group
+
+        old = tmp_path / '旧输出'
+        old.mkdir()
+        product = old / '子目录' / 'master.tif'
+        product.parent.mkdir()
+        product.write_bytes(b'master')
+        source = tmp_path / '独立原片.nef'
+        source.write_bytes(b'raw')
+        record_group(old, 'fp', status='ok', tif=product, best_raw=str(source),
+                     retained_raws=[str(source)])
+        raw = json.loads((old / '.sr_done.json').read_text(encoding='utf-8'))['fp']
+        assert raw['tif_rel'] == '子目录/master.tif'
+        new = tmp_path / '新输出'
+        shutil.copytree(old, new)
+        entry = load_done_registry(new)['fp']
+        assert Path(entry['tif']) == new / '子目录' / 'master.tif'
+        assert entry['best_raw'] == str(source)
+        assert entry['retained_raws'] == [str(source)]
+
 
 # ---------- 快筛分组 ----------
 
@@ -128,6 +152,21 @@ class TestScanPhotos:
 # ---------- 深判 ----------
 
 class TestJudgeGroup:
+    @pytest.mark.parametrize('jpg', [None, ''])
+    def test_master_only_registry_is_done_without_decoding(self, tmp_path, monkeypatch, jpg):
+        """只有母版的已完成组也能被候选判定识别，不能把空 JPG 当作路径。"""
+        from sr_suggest import record_group
+
+        files = _make_burst(tmp_path, 'done', NORMAL_SHIFTS)
+        master = tmp_path / 'master.tif'
+        master.write_bytes(b'master')
+        record_group(tmp_path, group_fingerprint(files), status='ok', jpg=jpg, tif=master)
+        monkeypatch.setattr('sr_suggest._judge_sample',
+                            lambda *a, **k: pytest.fail('已完成组不应再次解码'))
+        verdict = judge_group(files, load_done_registry(tmp_path))
+        assert verdict.status == 'done'
+        assert master.name in verdict.reason
+
     def test_normal_burst_is_ok(self, tmp_path):
         files = _make_burst(tmp_path, "ok", NORMAL_SHIFTS)
         v = judge_group(files)

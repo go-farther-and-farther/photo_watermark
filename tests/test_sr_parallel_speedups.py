@@ -53,13 +53,22 @@ class TestFrameReadWorkers:
 
     def test_large_frames_cap_at_four(self, monkeypatch):
         monkeypatch.setattr(sr_process.os, 'cpu_count', lambda: 24)
+        monkeypatch.setattr(sr_process, '_available_memory_bytes', lambda: 16 * 1024 ** 3)
         nbytes = 272 * 1024 ** 2          # 45MP uint16
         assert sr_process._frame_read_workers(16, 16, nbytes) == 4
 
     def test_small_frames_use_more(self, monkeypatch):
         monkeypatch.setattr(sr_process.os, 'cpu_count', lambda: 24)
+        monkeypatch.setattr(sr_process, '_available_memory_bytes', lambda: 16 * 1024 ** 3)
         nbytes = 30 * 1024 ** 2           # 约 5MP uint16
         assert sr_process._frame_read_workers(16, 16, nbytes) >= 8
+
+    @pytest.mark.parametrize(('gib', 'expected'), [(1, 1), (4, 2)])
+    def test_large_frames_reduce_parallelism_when_memory_is_low(self, monkeypatch, gib, expected):
+        """四路是上限，内存紧张时必须继续降低，而非为了测试硬开四路。"""
+        monkeypatch.setattr(sr_process.os, 'cpu_count', lambda: 24)
+        monkeypatch.setattr(sr_process, '_available_memory_bytes', lambda: gib * 1024 ** 3)
+        assert sr_process._frame_read_workers(16, 16, 272 * 1024 ** 2) == expected
 
     def test_single_frame_never_spawns_pool(self):
         assert sr_process._frame_read_workers(16, 2, 1024) == 1

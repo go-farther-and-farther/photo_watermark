@@ -312,6 +312,55 @@ def test_resume_restores_deleted_ranking_without_reprocessing(
     assert any('质量排序' in m for m in msgs)
 
 
+@pytest.mark.parametrize('legacy', [False, True])
+def test_renamed_folder_resumes_and_restores_ranking_without_decoding(
+        synthetic_raw_pipeline, tmp_path, monkeypatch, legacy):
+    """新旧登记表均兼容目录改名，缺 TXT 时只补文本，不重跑也不重建旧目录。"""
+    import json
+    from sr_suggest import load_done_registry
+
+    sp, files = synthetic_raw_pipeline
+    old = tmp_path / '旧照片目录'
+    old.mkdir()
+    files[:] = [p.rename(old / p.name) for p in files]
+    kwargs = dict(max_shift=10, use_subject_roi=False, rl_sharpen=False,
+                  archive_ratio=0.5, write_jpg=False)
+    assert sp.run_batch([('组01', files)], old, kwargs)['ok'] == 1
+    reg_path = old / '.sr_done.json'
+    if legacy:
+        reg = json.loads(reg_path.read_text(encoding='utf-8'))
+        for entry in reg.values():
+            for key in list(entry):
+                if key == 'base_dir' or key.endswith('_rel'):
+                    del entry[key]
+            for row in entry.get('quality_ranking') or []:
+                row.pop('rel', None)
+        reg_path.write_text(json.dumps(reg, ensure_ascii=False), encoding='utf-8')
+    (old / '组01_质量排序.txt').unlink()
+    new = old.rename(tmp_path / '新照片目录')
+    files[:] = [new / p.name for p in files]
+    before = (new / '.sr_done.json').read_bytes()
+    calls = []
+    monkeypatch.setattr(sp, 'reconstruct', lambda *a, **k: calls.append(1))
+    verify = sp.verify_sr_output
+    monkeypatch.setattr(sp, 'verify_sr_output',
+                        lambda p: verify(p) if Path(p).is_file() else (False, '成品缺失'))
+
+    result = sp.run_batch([('组01', files)], new, kwargs)
+
+    assert result['skipped'] == 1 and result['ok'] == 0
+    assert calls == []
+    assert (new / '组01_质量排序.txt').is_file()
+    assert not old.exists(), '恢复 TXT 不能重建改名前的照片目录'
+    assert (new / '.sr_done.json').read_bytes() == before, '读表兼容不主动改写历史登记'
+    entry, = load_done_registry(new).values()
+    assert Path(entry['tif']).parent == new
+    assert Path(entry['archive']).parent == new
+    assert Path(entry['ranking']).parent == new
+    assert all(Path(p).parent == new for p in entry['retained_raws'])
+    assert all(Path(r['path']).parent == new for r in entry['quality_ranking'])
+
+
 def test_archive_resume_requires_saved_manifest(synthetic_raw_pipeline, tmp_path):
     from sr_suggest import load_done_registry
     sp, files = synthetic_raw_pipeline
