@@ -147,8 +147,22 @@ def load_small_rgb(path, max_side: int = 1200):
     return rgb
 
 
-def group_is_portrait(files, sample: int = 2) -> tuple[bool, dict]:
-    """整组判定：抽样几帧，任一帧成人像即判整组人像。
+def _sample_indices(n: int, k: int) -> list[int]:
+    """等距抽样下标；n<=k 时全取。用于整组判定。"""
+    if n <= 0:
+        return []
+    if n <= k:
+        return list(range(n))
+    return sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
+
+
+def group_is_portrait(files, sample: int = 0, max_scan: int = 16) -> tuple[bool, dict]:
+    r"""整组判定：逐帧检测，任一帧成人像即判整组人像（命中即停）。
+
+    为什么要逐帧而不是抽几帧：同一组里往往只有个别帧能检出（实测
+    ZRZ9Z63\DSC_1040-1055 只有 1042/1043/1045 的 HOG 命中，
+    Z30_101\DSC_8759-8763 只有 8762 命中），抽样必漏。
+    组超过 max_scan 帧时等距抽 max_scan 帧，兼顾耗时。
 
     返回 (是否人像, 说明 dict)。解码失败/检测异常一律当作"不是人像"，
     绝不因为检测器问题把整组丢掉。
@@ -156,7 +170,7 @@ def group_is_portrait(files, sample: int = 2) -> tuple[bool, dict]:
     files = [Path(f) for f in files]
     if not files:
         return False, {}
-    idx = sorted({0, len(files) // 2, len(files) - 1})[:max(1, sample)]
+    idx = _sample_indices(len(files), max(1, sample or max_scan))
     best = None
     for i in idx:
         try:
