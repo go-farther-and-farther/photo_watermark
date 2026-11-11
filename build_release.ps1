@@ -1,7 +1,7 @@
-# Build release: read VERSION from photo_watermark.py, run PyInstaller, then
-# keep only the versioned artifact (dist\photo_watermark_v2.2.2.exe) so it can
-# be shared directly. The root .\photo_watermark.exe is optional and only
-# created with -RootSync when you want a fixed-name local copy.
+# 构建时读取 photo_watermark.py 的 VERSION，运行 PyInstaller，
+# 默认只保留带版本号的产物（dist\photo_watermark_<版本>.exe），
+# 可直接分享；根目录固定名 photo_watermark.exe 仅在指定
+# -RootSync 时额外生成，供本地固定路径使用。
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build_release.ps1
@@ -46,7 +46,7 @@ function Repair-WorkspaceLabel([string]$Path, [string]$ProjectRoot) {
 
 $m = Select-String -Path 'photo_watermark.py' -Pattern "^VERSION = '([^']+)'" | Select-Object -First 1
 if (-not $m) { throw 'VERSION not found in photo_watermark.py' }
-$ver = $m.Matches[0].Groups[1].Value        # e.g. v2.2.2
+$ver = $m.Matches[0].Groups[1].Value        # 例如 v2.3.0
 Write-Host "[release] version $ver"
 
 $dist = Join-Path $PSScriptRoot 'dist'

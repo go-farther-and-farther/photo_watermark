@@ -55,6 +55,46 @@ STATUS_DISPLAY = {
     'done': ('✔️ 已完成', 'done'),
 }
 
+USAGE_GUIDE = (
+    ('第一次使用：选照片 → 看判定 → 勾组合成',
+     '优先点“选择照片…”，选同一场景连续拍摄的至少4张，建议先试8–16张。选好后会自动分析，'
+     '只看你选的照片；检查表格里的判定，勾选要处理的组，再点“② 合成选中组”。'
+     '“选择文件夹…”用于按拍摄时间批量分组，会分析该文件夹内的照片。'),
+    ('档位怎么选',
+     '第一次用“均衡”。想先快点看效果，或电脑还要做其他事，选“性能”。'
+     '“质量”会花更多时间处理静态细节，但普通画面可能没有区别，局部效果也可能变差。'
+     '不要把档位高低当作清晰度保证。'),
+    ('母版倍率：决定最终照片有多大',
+     '1倍保留原像素数量；2倍是宽和高各放大2倍，像素数量变为4倍，文件会大不少。'
+     '日常保存可先试Z7的1–1.25倍、Z6的1–1.5倍；需要大幅输出或裁切再试更大倍率。'
+     '换档位不会改这个倍率，画面放大也不代表多出同样多的真实细节。'),
+    ('DNG、JPG 和保存位置',
+     'DNG是供Lightroom继续调色的母版；JPG方便直接看图或分享。只用Lightroom时，'
+     '可展开“高级调整”，取消“出 JPG 预览”，更省处理时间，月亮照片也适用。'
+     '母版优先选“无损压缩”，打不开再试“无压缩”。成品默认放原图旁边，按起止文件名命名，'
+     '不会改写原片；需要其他位置可手动选择输出文件夹。'),
+    ('哪些照片适合一起处理',
+     '同一场景的风景、建筑、静物更适合；人物、动物、飞机等位置变化明显时，'
+     '可能出现重影或被跳过，单张更合适。默认会尝试跳过人像组，自动识别也可能误判或漏判。'
+     '三脚架拍摄、画面几乎不动时，主要收益可能是减少噪点。'),
+    ('合成之后，先这样看结果',
+     '在Lightroom里先复位旧的曝光、阴影等调整，再用相同设置对比原图。放大看细小纹理、'
+     '高光和有移动物体的位置，不只看缩略图。JPG或缩略图的颜色与Lightroom显示可能不同，'
+     '先检查调色设置，不要只凭预览判断母版好坏。'),
+    ('想暂停、续跑，或比较两种设置',
+     '“本组完成后停止”会先完成当前组再停。下次用同一批照片和设置运行，已完成且成品完好的组会跳过；'
+     '排序TXT不见了会从记录补回，照片目录改名后也支持恢复。改变档位或倍率会重新处理，'
+     '同组同名成品可能被替换；要并排比较两版，请选不同的输出文件夹。'),
+    ('排名与原片保留',
+     '“优先标记RAW”只是保留建议，每组的“质量排序.txt”仍列出全部照片。分数接近时，'
+     '也要自己看主体是否清楚。程序不会自动删除原片；满意后再自行决定是否清理这组多余照片，'
+     '未成组的独立照片另行保留。'),
+    ('电脑忙或提示内存不足',
+     '大照片可能要等几分钟，进度和当前步骤会写在运行日志里。电脑还要做其他事时，'
+     '可选性能档，或在高级调整里把“并行数”填4；内存不足时减少每组使用张数。'
+     '线程多、照片多，都不代表一定更快或更好。'),
+)
+
 
 class ToolTip:
     """悬停提示：鼠标停 800ms 弹出说明气泡（术语解释不占界面）"""
@@ -112,6 +152,7 @@ class App:
         self._batch_started = 0.0
         self._work = None           # 当前工作线程句柄（关窗确认用）
         self._busy = False
+        self._usage_window = None
         self._dst_auto = True       # 输出目录是自动填的才跟随源文件夹变化
         self._build()
         place_window(root, root.master, (1160, 820), (900, 680))
@@ -133,7 +174,7 @@ class App:
         head.pack(fill='x')
         tk.Label(head, text='🔬 超分合成', font=('Microsoft YaHei UI', 15, 'bold'),
                  bg='#1e3a5f', fg='#ffffff').pack(side='left', padx=14, pady=10)
-        tk.Label(head, text='选择本次连拍 → 分析 → 合成（保留RAW建议 + 可调色DNG + JPG）',
+        tk.Label(head, text='选择本次连拍 → 看判定 → 合成（原片保留，成品可继续调色）',
                  font=('Microsoft YaHei UI', 9), bg='#1e3a5f', fg='#9db4d0').pack(side='left')
         pad = dict(padx=8, pady=4)
         f1 = ttk.Frame(self.root); f1.pack(fill='x', **pad)
@@ -182,12 +223,12 @@ class App:
             hint.pack(anchor='w', pady=(3, 0))
             return row, hint
 
-        row, self.keep_raw_hint = option_cell('优先标记RAW', '仅建议保留张数；TXT仍列全部排名')
+        row, self.keep_raw_hint = option_cell('优先标记RAW', '只作保留建议；全部照片排名看TXT')
         self.keep_raw_picker = ttk.Combobox(row, textvariable=self.var_keep_raw, values=(1, 2),
                                             state='readonly', width=3)
         self.keep_raw_picker.pack(side='left')
 
-        row, self.dng_hint = option_cell('DNG母版', '推荐无损；需要兼容时选无压缩')
+        row, self.dng_hint = option_cell('DNG母版', '优先无损压缩；打不开再试无压缩')
         ttk.Combobox(row, textvariable=self.var_compression, values=('无损压缩', '无压缩'),
                      state='readonly', width=9).pack(side='left')
 
@@ -266,7 +307,7 @@ class App:
         c = ttk.Checkbutton(f3b, text='出 JPG 预览', variable=self.var_jpg)
         c.pack(side='left', padx=(14, 2))
         ToolTip(c, '取消勾选 = 只出 DNG 母版（调色自己进 Lightroom 做）。\n'
-                   'JPG 只是预览，天空高光容易偏色；DNG 母版不受影响，且能省掉整组约 1/4 时间。')
+                   'JPG 方便看图或分享；只出母版可省去 JPG 锐化和编码，更省处理时间。')
         # 仅在用户明确勾选时生成，正常合成不增加对比图或目录。
         self.var_compare = tk.BooleanVar(value=False)
         c = ttk.Checkbutton(f3b, text='生成对比图（可选）', variable=self.var_compare)
@@ -277,8 +318,8 @@ class App:
         self.var_portrait = tk.BooleanVar(value=_portrait_cfg)
         c = ttk.Checkbutton(f3b, text='跳过人像组', variable=self.var_portrait)
         c.pack(side='left', padx=(14, 2))
-        ToolTip(c, '检测到肤色 + 人脸/行人（两项以上）就判为人像组，整组不做合成。\n'
-                   '人像连拍里人物微动会被 2x 放大成糊/重影，单帧更好；风景静物不受影响。')
+        ToolTip(c, '自动识别人像连拍并跳过，减少人物微动叠出的模糊和重影。\n'
+                   '自动判断可能误判或漏判；遇到跳过请先看运行日志里的原因。')
 
         # 高级画质参数，默认折叠
         f3c = ttk.Frame(self.advanced_frame); f3c.pack(fill='x', **pad)
@@ -305,6 +346,10 @@ class App:
                                    state='disabled', style='PW.Secondary.TButton')
         self.btn_stop.pack(side='left', padx=4)
         self.btn_stop.skip_set = True
+        self.btn_usage = ttk.Button(f4, text='使用提示', command=self._show_usage_help,
+                                     style='PW.Secondary.TButton')
+        self.btn_usage.pack(side='right', padx=4)
+        self.btn_usage.skip_set = True  # 合成期间也能看说明，不影响当前任务。
         self.var_status = tk.StringVar(value='就绪')
         status_bar = ttk.Frame(self.root)
         status_bar.pack(fill='x', padx=12, pady=(0, 4))
@@ -358,6 +403,41 @@ class App:
         log_scroll.pack(side='right', fill='y')
         self.txt.configure(yscrollcommand=log_scroll.set)
         self._apply_profile()
+
+    def _show_usage_help(self):
+        """打开只读、可滚动的使用说明，重复点击复用窗口，不改变参数或任务状态。"""
+        if self._usage_window is not None and self._usage_window.winfo_exists():
+            self._usage_window.lift()
+            return self._usage_window
+        window = self._usage_window = tk.Toplevel(self.root)
+        window.withdraw()
+        window.title('连拍合成 · 使用提示')
+        window.transient(self.root)
+        ttk.Label(window, text='先用均衡试一组，看过效果再调整',
+                  font=('Microsoft YaHei UI', 12, 'bold')).pack(anchor='w', padx=16, pady=(14, 4))
+        ttk.Label(window, text='随时可查；查看说明不会改动照片、参数或正在运行的任务。',
+                  foreground='#596b80').pack(anchor='w', padx=16, pady=(0, 10))
+        footer = ttk.Frame(window, padding=(12, 8))
+        footer.pack(side='bottom', fill='x')
+        ttk.Button(footer, text='关闭', command=window.destroy).pack(side='right')
+        body = ttk.Frame(window)
+        body.pack(fill='both', expand=True, padx=16, pady=(0, 4))
+        text = tk.Text(body, wrap='word', relief='flat', padx=10, pady=8,
+                       background='#f5f7fa', foreground='#33465e',
+                       font=('Microsoft YaHei UI', 10), spacing1=4, spacing3=8)
+        scroll = ttk.Scrollbar(body, orient='vertical', command=text.yview)
+        scroll.pack(side='right', fill='y')
+        text.pack(side='left', fill='both', expand=True)
+        text.configure(yscrollcommand=scroll.set)
+        text.tag_configure('heading', font=('Microsoft YaHei UI', 10, 'bold'),
+                           foreground='#23384e', spacing1=12, spacing3=4)
+        for title, content in USAGE_GUIDE:
+            text.insert('end', title + '\n', 'heading')
+            text.insert('end', content + '\n\n')
+        text.configure(state='disabled')
+        window.bind('<Escape>', lambda event: window.destroy())
+        place_window(window, self.root, (760, 640), (500, 360))
+        return window
 
     def _apply_profile(self, event=None):
         """切换计算档位，保留用户选择的母版尺寸、格式和并行数。"""
