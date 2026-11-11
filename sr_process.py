@@ -2665,7 +2665,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
 
 
 def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
-              log=None, progress=None, stop_requested=None, group_started=None):
+              log=None, progress=None, stop_requested=None, group_started=None,
+              portrait_gate=False):
     """断点可恢复的逐组批量合成：GUI 与外部编排共用的主线入口。
 
     groups: [(标签, [帧文件路径...]), ...]。标签即成品文件名前缀（如 "组01_153833"），
@@ -2758,6 +2759,28 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
         elif entry.get('status') in ('failed', 'skipped'):
             say(f"[{k}/{n}] {label}: 上次未完成（{entry.get('error', '原因不明')}），重试")
 
+        # ---- 人像闸：人像连拍（漫展/合影）合成没有意义，先跳过 ----
+        if portrait_gate:
+            try:
+                from sr_portrait import group_is_portrait
+                is_port, pinfo = group_is_portrait(files)
+            except Exception:                      # noqa: BLE001
+                is_port, pinfo = False, {}
+            if is_port:
+                reason = (f"人像组（肤色 {pinfo.get('skin_pct', 0)}%、"
+                          f"人脸高 {pinfo.get('face_h_pct', 0)}%、"
+                          f"行人框 {pinfo.get('hog_boxes', 0)} 个；"
+                          f"样例帧 {pinfo.get('frame', '')}），已按人像跳过")
+                summary['unsuitable'] += 1
+                summary['failures'].append((label, f"不适用：{reason}"))
+                say(f"[{k}/{n}] {label}: {reason}")
+                record_group(out_dir, fp, status='skipped', params_fp=pfp,
+                             seconds=0.0, error=reason, label=label,
+                             sources=[p.name for p in files])
+                if progress:
+                    progress(k)
+                continue
+
         # ---- 处理单组 ----
         if group_started:
             group_started(k, n, label)
@@ -2793,8 +2816,9 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
 
         # ---- 收集成品路径：process 的真值返回优先，认不出再按命名式兜底 ----
         outs = {}
-        if isinstance(outputs, dict) and outputs.get('jpg'):
-            outs['jpg'] = Path(outputs['jpg'])
+        if isinstance(outputs, dict) and (outputs.get('jpg') or outputs.get('master')):
+            if outputs.get('jpg'):
+                outs['jpg'] = Path(outputs['jpg'])
             if outputs.get('master'):
                 outs['master'] = Path(outputs['master'])
         else:
@@ -2815,8 +2839,8 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
             verify[p.name] = info if ok else {'error': str(info)}
             if not ok:
                 bad.append(f"{p.name}: {info}")
-        if 'jpg' not in outs:
-            bad.append("找不到成品 JPG")
+        if not outs:
+            bad.append("找不到任何成品（JPG/DNG）")
         archive_path = outputs.get('archive') if isinstance(outputs, dict) else None
         if kwargs.get('archive_ratio') is not None and (
                 not archive_path or not Path(archive_path).is_file()):
@@ -2833,7 +2857,7 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
                 progress(k)
             continue
 
-        record_group(out_dir, fp, status='ok', jpg=outs['jpg'],
+        record_group(out_dir, fp, status='ok', jpg=outs.get('jpg'),
                      tif=outs.get('master'), params_fp=pfp, seconds=secs,
                      verify=verify, label=label,
                      archive=archive_path,
@@ -2843,8 +2867,8 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
                      quality_ranking=(outputs.get('quality_ranking') if isinstance(outputs, dict) else None),
                      sources=[p.name for p in files])
         summary['ok'] += 1
-        say(f"  完成 {secs:.0f}s -> {outs['jpg'].name}"
-            + (f" / {outs['master'].name}" if 'master' in outs else ""))
+        done_names = [p.name for p in outs.values()]
+        say(f"  完成 {secs:.0f}s -> {' / '.join(done_names)}")
         if progress:
             progress(k)
 

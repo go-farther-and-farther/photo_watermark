@@ -1,0 +1,143 @@
+# -*- coding: utf-8 -*-
+"""人像组识别：人像连拍（漫展/合影）不适合多帧合成。
+
+为什么单独判：现有"运动占比 > 15%"的门控只挡住大幅走动的画面；人物站定
+摆姿势时位移很小，逐帧误差（呼吸、眨眼、头发、微动）却在 2x 放大后被当成
+细节固定下来，得到的是"看起来合成过、实际糊/重影"的结果。所以需要一条
+与人像相关的独立判据，在合成前就跳过整组。
+
+判据（三项投票，≥2 项命中即判人像）：
+  1. 肤色像素占比 ≥ 3%（YCbCr 阈值 + 形态学开运算去碎点）
+  2. 最大人脸高度 ≥ 画面高度 8%（Haar 正脸 + 侧脸）
+  3. HOG 行人检测到 ≥1 个超过画面 1% 的框
+单独任一项都会误判：风景里也有假人脸（Haar 误检），暖色调场景也能触发
+肤色，所以要求两项同时成立（2026-11-11 用 4 张漫展人像 + 4 张风景实测）。
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+SKIN_MIN_PCT = 3.0      # 肤色像素占比阈值（%）
+FACE_MIN_H_PCT = 8.0    # 最大人脸高度占比阈值（%）
+HOG_MIN_BOXES = 1       # HOG 行人框数量阈值
+MIN_VOTES = 2           # 三项中至少命中几项判为人像
+
+_CASCADES = None
+_HOG = None
+
+
+def _load_detectors():
+    global _CASCADES, _HOG
+    if _CASCADES is None:
+        names = ('haarcascade_frontalface_default.xml', 'haarcascade_profileface.xml')
+        _CASCADES = [cv2.CascadeClassifier(cv2.data.haarcascades + n) for n in names]
+    if _HOG is None:
+        hog = cv2.HOGDescriptor()
+        hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+        _HOG = hog
+    return _CASCADES, _HOG
+
+
+def skin_fraction(rgb) -> float:
+    """肤色像素占比（%）。RGB 顺序入参；碎点开运算去掉，避免噪点凑数。"""
+    ycrcb = cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2YCrCb)
+    y, cr, cb = cv2.split(ycrcb)
+    mask = (cr > 133) & (cr < 173) & (cb > 77) & (cb < 127) & (y > 40) & (y < 250)
+    m = mask.astype(np.uint8) * 255
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    return float(m.mean()) / 255.0 * 100.0
+
+
+def max_face_height_pct(gray) -> float:
+    """最大人脸高度占画面高度（%）。半尺寸灰度上跑两条 Haar 级联。"""
+    cascades, _ = _load_detectors()
+    h, w = gray.shape[:2]
+    min_side = max(24, w // 40)
+    best = 0
+    for cas in cascades:
+        try:
+            boxes = cas.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5,
+                                         minSize=(min_side, min_side))
+        except cv2.error:
+            continue
+        for (_x, _y, _fw, fh) in boxes:
+            best = max(best, int(fh))
+    return best / max(1, h) * 100.0
+
+
+def hog_people(gray) -> int:
+    """HOG 行人框里面积超过画面 1% 的个数（小框多是背景误检）。"""
+    _, hog = _load_detectors()
+    try:
+        rects, _weights = hog.detectMultiScale(gray, winStride=(8, 8), padding=(8, 8), scale=1.05)
+    except cv2.error:
+        return 0
+    area = gray.shape[0] * gray.shape[1]
+    return int(sum(1 for (_x, _y, w, h) in rects if w * h > 0.01 * area))
+
+
+def decide(skin_pct: float, face_h_pct: float, hog_boxes: int) -> dict:
+    """三项投票：纯函数，便于单测（不依赖真实图像）。"""
+    votes = [skin_pct >= SKIN_MIN_PCT,
+             face_h_pct >= FACE_MIN_H_PCT,
+             hog_boxes >= HOG_MIN_BOXES]
+    return {'skin_pct': round(float(skin_pct), 2),
+            'face_h_pct': round(float(face_h_pct), 1),
+            'hog_boxes': int(hog_boxes),
+            'votes': int(sum(votes)),
+            'is_portrait': sum(votes) >= MIN_VOTES}
+
+
+def analyze_rgb(rgb) -> dict:
+    gray = cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2GRAY)
+    return decide(skin_fraction(rgb), max_face_height_pct(gray), hog_people(gray))
+
+
+def load_small_rgb(path, max_side: int = 1200):
+    """半尺寸解码到 ≤max_side 的 RGB 图（RAW 走 rawpy，JPG 走 imdecode）。"""
+    import rawpy
+
+    p = Path(path)
+    if p.suffix.lower() in {'.jpg', '.jpeg', '.png', '.tif', '.tiff'}:
+        img = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            raise FileNotFoundError(f'无法读取: {p}')
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    else:
+        with rawpy.imread(str(p)) as raw:
+            rgb = raw.postprocess(half_size=True, use_camera_wb=True, no_auto_bright=True,
+                                  output_bps=8, output_color=rawpy.ColorSpace.sRGB,
+                                  gamma=(2.2, 4.5))
+    h, w = rgb.shape[:2]
+    if max(h, w) > max_side:
+        s = max_side / max(h, w)
+        rgb = cv2.resize(rgb, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+    return rgb
+
+
+def group_is_portrait(files, sample: int = 2) -> tuple[bool, dict]:
+    """整组判定：抽样几帧，任一帧成人像即判整组人像。
+
+    返回 (是否人像, 说明 dict)。解码失败/检测异常一律当作"不是人像"，
+    绝不因为检测器问题把整组丢掉。
+    """
+    files = [Path(f) for f in files]
+    if not files:
+        return False, {}
+    idx = sorted({0, len(files) // 2, len(files) - 1})[:max(1, sample)]
+    best = None
+    for i in idx:
+        try:
+            rgb = load_small_rgb(files[i])
+            info = analyze_rgb(rgb)
+        except Exception as exc:                       # noqa: BLE001
+            return False, {'error': f'{type(exc).__name__}: {exc}'}
+        if best is None or info['votes'] > best['votes']:
+            best = dict(info, frame=files[i].name)
+        if info['is_portrait']:
+            return True, best
+    return False, best or {}

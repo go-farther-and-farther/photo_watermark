@@ -24,6 +24,7 @@ _archive_cfg = _cfg.getboolean('run', 'archive', fallback=True)
 _keep_raw_cfg = _cfg.getint('run', 'keep_raw', fallback=1)
 _compression_cfg = _cfg.get('run', 'dng_compression', fallback='jpeg_lossless')
 _write_jpg_cfg = _cfg.getboolean('run', 'write_jpg', fallback=True)
+_portrait_cfg = _cfg.getboolean('run', 'skip_portrait', fallback=True)
 if _threads_cfg > 0:
     for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
         os.environ[_v] = str(_threads_cfg)
@@ -272,6 +273,12 @@ class App:
         c.pack(side='left', padx=(14, 2))
         ToolTip(c, '仅勾选时额外生成双图对比：归档模式用最佳保留帧，其他模式用中位锐度帧。\n'
                    '同一渲染管线（色调可比），输出到 SR输出 同级的 SR对比图/<批次>/ 目录。')
+        # 人像组闸：漫展/合影这类人像连拍合成出来只会糊，默认跳过
+        self.var_portrait = tk.BooleanVar(value=_portrait_cfg)
+        c = ttk.Checkbutton(f3b, text='跳过人像组', variable=self.var_portrait)
+        c.pack(side='left', padx=(14, 2))
+        ToolTip(c, '检测到肤色 + 人脸/行人（两项以上）就判为人像组，整组不做合成。\n'
+                   '人像连拍里人物微动会被 2x 放大成糊/重影，单帧更好；风景静物不受影响。')
 
         # 高级画质参数，默认折叠
         f3c = ttk.Frame(self.advanced_frame); f3c.pack(fill='x', **pad)
@@ -654,6 +661,7 @@ class App:
         deghost = self.var_deghost.get()
         rl = self.var_rl.get()
         write_jpg = self.var_jpg.get()
+        skip_portrait = self.var_portrait.get()
         enhance = self.var_enhance.get()
         profile = profile_kwargs(self.var_profile.get())
         compare_out = self.var_compare.get()
@@ -674,7 +682,8 @@ class App:
                           'archive': str(archive), 'keep_raw': str(keep_raw_count),
                           'quality_profile': self.var_profile.get(),
                           'dng_compression': dng_compression or 'none',
-                          'write_jpg': str(write_jpg)}
+                          'write_jpg': str(write_jpg),
+                          'skip_portrait': str(skip_portrait)}
             with open(os.path.join(_exe_dir, 'sr_gui.ini'), 'w', encoding='utf-8') as f:
                 _c2.write(f)
         except Exception:
@@ -717,6 +726,7 @@ class App:
                     result = run_batch(
                         groups, dst, kw, log=self.q.put, progress=_pb, compare_out=compare_out,
                         stop_requested=self._stop_after_group.is_set,
+                        portrait_gate=skip_portrait,
                         group_started=lambda i, n, label: self.q.put(('group_started', i, n, label)))
                 self.q.put(f'输出在: {dst}（登记表 .sr_done.json，中断后重跑只补没完成的组）')
                 self.q.put(('batch_done', result))
