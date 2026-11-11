@@ -123,11 +123,54 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None, retained_raws=None):
+def _rel_to(p, base):
+    """相对清单所在目录的路径（posix 风格）；不在该目录下时返回 None。"""
+    try:
+        return Path(p).resolve().relative_to(Path(base).resolve()).as_posix()
+    except (ValueError, OSError):
+        return None
+
+
+def resolve_manifest_path(manifest, value, base=None):
+    """把清单里的路径还原成绝对路径：优先按清单所在目录解析相对路径。
+
+    为什么要这一步：清单原先只存绝对路径，用户改个文件夹名（100NCZ_6 →
+    Z6_105）就全部失效，按清单回读成品/原片的脚本全踩空（2026-11-11 实测）。
+    现在同时写 rel，读取时以清单目录为基准，目录改名不影响。
+    """
+    if not value:
+        return None
+    p = Path(value)
+    if p.is_absolute() and p.exists():
+        return p
+    base_dir = Path(base) if base else (Path(manifest.get('base_dir', '')) if isinstance(manifest, dict) else None)
+    if base_dir:
+        cand = base_dir / p.name if p.is_absolute() else base_dir / p
+        if cand.exists():
+            return cand
+    return p
+
+
+def resolve_manifest_sources(manifest, base=None):
+    """清单里的源片绝对路径列表（相对字段优先）。"""
+    base_dir = Path(base) if base else Path(manifest.get('base_dir', '') or '.')
+    out = []
+    for item in manifest.get('sources') or []:
+        rel = item.get('rel') if isinstance(item, dict) else None
+        cand = base_dir / rel if rel else resolve_manifest_path(manifest, item.get('path'), base_dir)
+        out.append(Path(cand))
+    return out
+
+
+def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None,
+                   retained_raws=None, base_dir=None):
     """记录实际占用及复核候选；文件可读不代表画质或软件兼容性已人工验收。
 
     jpg=None 表示这次只出 DNG 母版（用户自己进 Lightroom 调色），
     此时成品只统计母版，`jpg` 字段写 None、`outputs` 只含母版。
+
+    路径同时写绝对值和 rel（相对 base_dir，默认清单所在目录）：绝对路径给
+    当前机器直接用，rel 保证文件夹改名后仍能按清单找回文件。
     """
     ratio = _ratio(ratio)
     sources = [Path(p).resolve(strict=True) for p in sources]
@@ -145,6 +188,7 @@ def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None, re
     if verify is None:
         from sr_process import verify_sr_output
         verify = verify_sr_output
+    base = Path(base_dir).resolve() if base_dir else master.parent
     checks = {str(p): verify(p) for p in products}
     source_bytes = sum(p.stat().st_size for p in sources)
     product_bytes = sum(p.stat().st_size for p in products)
@@ -156,15 +200,20 @@ def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None, re
             'ratio_limit': ratio, 'source_bytes': source_bytes,
             'limit_bytes': math.floor(source_bytes * ratio), 'product_bytes': product_bytes,
             'total_bytes': total, 'total_ratio': total / max(1, source_bytes),
+            'base_dir': str(base), 'paths': 'absolute+rel',
             'best_raw': str(best_raw), 'master': str(master),
+            'master_rel': _rel_to(master, base),
             'jpg': None if jpg is None else str(jpg),
+            'jpg_rel': None if jpg is None else _rel_to(jpg, base),
             'retained_raws': [str(p) for p in retained],
+            'retained_raws_rel': [_rel_to(p, base) for p in retained],
             'size_note': ('已达到省空间参考' if budget_ok else '超过省空间参考，保留所选像素和无损数据，不阻止输出'),
             'output_checks': checks,
-            'sources': [{'path': str(p), 'bytes': p.stat().st_size,
+            'sources': [{'path': str(p), 'rel': _rel_to(p, base), 'bytes': p.stat().st_size,
                          'mtime_ns': p.stat().st_mtime_ns, 'sha256': _sha256(p)} for p in sources],
-            'outputs': [{'path': str(p), 'bytes': p.stat().st_size,
+            'outputs': [{'path': str(p), 'rel': _rel_to(p, base), 'bytes': p.stat().st_size,
                          'sha256': _sha256(p)} for p in products],
             'review_candidates': [str(p) for p in sources if p not in retained],
+            'review_candidates_rel': [_rel_to(p, base) for p in sources if p not in retained],
             'required_review': ['同位置最佳单帧与合成画质对照', '运动区和高光检查',
                                 'Lightroom 实际打开及调色验证', '人工决定后另走回收站清理']}

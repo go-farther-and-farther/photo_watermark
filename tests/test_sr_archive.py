@@ -33,6 +33,54 @@ def test_invalid_budget_ratio_is_rejected(ratio):
                     best_raw_bytes=1000, jpg_bytes=1000, ratio=ratio)
 
 
+def _make_group(tmp_path):
+    """合成一组：4 张源片 + 成品 + 预览，返回 (目录, sources, master, jpg)。"""
+    sources = []
+    for i in range(4):
+        p = tmp_path / f'frame{i}.nef'
+        p.write_bytes(bytes([i]) * 1000)
+        sources.append(p)
+    master = tmp_path / 'master.dng'
+    jpg = tmp_path / 'preview.jpg'
+    master.write_bytes(b'd' * 500)
+    jpg.write_bytes(b'j' * 100)
+    return sources, master, jpg
+
+
+def test_report_stores_relative_paths(tmp_path):
+    """清单要同时写 base_dir 和 rel，改名后仍能按清单找回文件。"""
+    from sr_archive import archive_report
+    sources, master, jpg = _make_group(tmp_path)
+    rep = archive_report(sources, sources[2], master, jpg, ratio=0.5,
+                         verify=lambda p: (True, {}))
+    assert rep['base_dir'] == str(tmp_path.resolve())
+    assert rep['master_rel'] == 'master.dng'
+    assert rep['jpg_rel'] == 'preview.jpg'
+    assert [s['rel'] for s in rep['sources']] == [f'frame{i}.nef' for i in range(4)]
+    assert rep['retained_raws_rel'] == ['frame2.nef']
+
+
+def test_relative_paths_survive_folder_rename(tmp_path):
+    """文件夹改名后，绝对路径失效，但 rel + 新目录仍能解析到文件。"""
+    from sr_archive import archive_report, resolve_manifest_path, resolve_manifest_sources
+    src_dir = tmp_path / 'old_name'
+    src_dir.mkdir()
+    sources, master, jpg = _make_group(src_dir)
+    rep = archive_report(sources, sources[2], master, jpg, ratio=0.5,
+                         verify=lambda p: (True, {}))
+
+    new_dir = tmp_path / 'new_name'
+    src_dir.rename(new_dir)
+
+    # 绝对路径已经失效
+    assert not Path(rep['master']).exists()
+    resolved = resolve_manifest_path(rep, rep['master'], new_dir)
+    assert resolved.exists() and resolved.name == 'master.dng'
+    got = resolve_manifest_sources(rep, new_dir)
+    assert all(p.exists() for p in got) and len(got) == 4
+    assert {p.name for p in got} == {f'frame{i}.nef' for i in range(4)}
+
+
 def test_final_report_never_authorizes_deletion(tmp_path):
     """合成成功和体积达标均不能冒充人工画质/Lightroom 验收。"""
     from sr_archive import archive_report
