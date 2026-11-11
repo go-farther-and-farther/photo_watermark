@@ -294,6 +294,20 @@ def neutral_from_cam_mul(cam_mul):
     return [1.0 / v for v in m]
 
 
+def _undo_daylight_bake(rgb, day):
+    """把 libraw 烙进去的 daylight 白平衡除回去，得到相机原生域。
+
+    必须是 **1/day**，不能是 max(day)/day：两者只差一个全局常数 max(day)，
+    色比不变，但后者会把整幅数据放大 max(day) 倍（G100 是 2.3x）。那样写出的
+    DNG 比原始 RAW 亮一倍多，LR 里高光成片裁切、颜色跑偏（2026-11-11 夜景组
+    实测：同渲染器下 R/G 1.15 但整体亮度是原片的 2.3 倍，看着发紫）。
+    """
+    day = np.asarray(day, np.float32)
+    if day.shape != (3,) or not np.isfinite(day).all() or day.min() <= 0:
+        return rgb
+    return rgb / day
+
+
 def read_raw_camera_linear(raw_path, half_size=False, use_camera_wb=False):
     """线性相机原生 RGB 解码（ColorSpace.raw、gamma=1，供 Linear DNG 融合）
 
@@ -319,8 +333,7 @@ def read_raw_camera_linear(raw_path, half_size=False, use_camera_wb=False):
         rgb = rgb.astype(np.float32) / 65535.0
         if not use_camera_wb:
             day = np.asarray(raw.daylight_whitebalance[:3], np.float32)
-            if day.shape == (3,) and np.isfinite(day).all() and day.min() > 0:
-                rgb = rgb * (day.max() / day)
+            rgb = _undo_daylight_bake(rgb, day)
             rgb = np.clip(rgb, 0.0, 1.0)
         return rgb
     finally:

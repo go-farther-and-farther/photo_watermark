@@ -23,6 +23,27 @@ tifffile = pytest.importorskip("tifffile")
 
 import sr_process  # noqa: E402
 
+
+def test_undo_daylight_is_unity_scale():
+    """除回 daylight 必须是 1/day，不能带 max(day) 这个全局放大。
+
+    2026-11-11 夜景组实测：写成 max(day)/day 会让 DNG 比原始 RAW 亮 2.3 倍，
+    LR 里高光裁切、颜色发紫。
+    """
+    rgb = np.full((4, 4, 3), 0.25, np.float32)
+    day = np.array([2.3, 0.9, 1.6], np.float32)
+    out = sr_process._undo_daylight_bake(rgb, day)
+    assert np.allclose(out, rgb / day, rtol=1e-6)
+    assert out[0, 0, 0] / rgb[0, 0, 0] == pytest.approx(1 / 2.3, rel=1e-6)
+    assert out.mean() < rgb.mean()
+
+
+def test_undo_daylight_passthrough_on_bad_input():
+    rgb = np.full((2, 2, 3), 0.1, np.float32)
+    assert np.array_equal(sr_process._undo_daylight_bake(rgb, np.array([0.0, 1.0, 1.0])), rgb)
+    assert np.array_equal(sr_process._undo_daylight_bake(rgb, np.array([1.0, np.nan, 1.0])), rgb)
+
+
 # 真实 Z6 测试帧（Z6 用户的机器上有；CI/其他机器自动跳过）。
 # 用长期保留的学校跨ISO参考帧——原 0020 是 10-16 组01 的帧，随测试清理删掉了
 Z6_NEF = Path(r'C:\Users\LQL\Pictures\raw\100NCZ_6\DSC_0608.NEF')
