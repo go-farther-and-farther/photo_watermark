@@ -21,6 +21,26 @@ import sr_portrait  # noqa: E402
 import sr_process  # noqa: E402
 
 
+class TestSampling:
+    def test_small_group_scans_all_frames(self):
+        assert sr_portrait._sample_indices(4, 16) == [0, 1, 2, 3]
+
+    def test_big_group_evenly_capped(self):
+        idx = sr_portrait._sample_indices(100, 16)
+        assert len(idx) == 16 and idx[0] == 0 and idx[-1] == 99
+        assert idx == sorted(set(idx))
+
+    def test_any_frame_fires(self, monkeypatch):
+        """组内只有个别帧能检出时，也必须判成人像（实测 1042/8762 这类）。"""
+        seq = iter([{'votes': 1, 'is_portrait': False},
+                    {'votes': 1, 'is_portrait': False},
+                    {'votes': 2, 'is_portrait': True, 'skin_pct': 6.7}])
+        monkeypatch.setattr(sr_portrait, 'load_small_rgb', lambda *a, **k: None)
+        monkeypatch.setattr(sr_portrait, 'analyze_rgb', lambda rgb: next(seq))
+        ok, info = sr_portrait.group_is_portrait([Path(f'{i}.nef') for i in range(3)])
+        assert ok and info['votes'] == 2
+
+
 class TestCascadeFallback:
     """打包时若漏带 cv2/data 的级联 XML，人脸一项要静默降级而不是崩。"""
 
