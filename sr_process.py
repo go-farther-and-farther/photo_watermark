@@ -2292,8 +2292,14 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         from sr_archive import archive_report
         report = archive_report(archive_sources, archive_best,
                                 outputs['master'], outputs.get('jpg'), ratio=archive_ratio,
-                                verify=verify_sr_output, retained_raws=archive_kept)
-        report.update(reference_frame=str(Path(raw_files[ref_idx]).resolve()),
+                                verify=verify_sr_output, retained_raws=archive_kept,
+                                base_dir=Path(_output_base(output_path)).parent)
+        _ref = Path(raw_files[ref_idx]).resolve()
+        try:
+            _ref_rel = _ref.relative_to(Path(report['base_dir'])).as_posix()
+        except ValueError:
+            _ref_rel = None
+        report.update(reference_frame=str(_ref), reference_frame_rel=_ref_rel,
                       quality_ranking=ranking_rows,
                       geometry=geometry,
                       parameters={'scale': scale, 'master_scale_requested': master_scale,
