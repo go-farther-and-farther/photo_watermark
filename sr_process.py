@@ -612,6 +612,62 @@ def _stretch_soft_shoulder(img, lo, hi, t=0.88, w=0.30):
     return out
 
 
+_XYZ_TO_SRGB = np.array([[3.2406, -1.5372, -0.4986],
+                         [-0.9689, 1.8758, 0.0415],
+                         [0.0557, -0.2040, 1.0570]], np.float64)
+
+
+def dng_camera_to_srgb(color_matrix, as_shot_neutral):
+    """按写进 DNG 的标签推 camera->线性sRGB 变换，与 Lightroom 同口径。
+
+    为什么不用 derive_camera_to_srgb 的实测仿射：那是用某一张参考帧拟合的，
+    夜景这种暗、色彩单一的画面拟合出来的映射偏差很大——内嵌预览和 JPG 会
+    洗完发灰/发紫，而 DNG 数据本身没问题（2026-11-11 实测：预览天空
+    [24.7,24.4,26.4]，同一 DNG 用 rawpy 按标签渲染是 [12.4,10.3,17.1]）。
+    DNG 标签（ColorMatrix1 + AsShotNeutral）本来就是给渲染器用的标准口径。
+    """
+    m = np.asarray(color_matrix, np.float64)
+    n = np.asarray(as_shot_neutral, np.float64).reshape(3)
+    if m.shape != (3, 3) or not np.isfinite(m).all() or n.min() <= 0:
+        return None
+    try:
+        A = _XYZ_TO_SRGB @ np.linalg.inv(m) @ np.diag(1.0 / n)
+    except np.linalg.LinAlgError:
+        return None
+    return A, np.zeros(3, np.float64)
+
+
+def _camera_look_preview(ref_path, out_w, out_h, geometry_crop=None, max_side=4096):
+    """内嵌预览用相机口径渲染：rawpy 相机白平衡 + sRGB，裁成与成品同构图。
+
+    返回 uint8 RGB（长边 ≤ max_side），失败返回 None（调用方退回旧口径）。
+    """
+    try:
+        import rawpy
+        with rawpy.imread(str(ref_path)) as raw:
+            rgb = raw.postprocess(use_camera_wb=True, no_auto_bright=True,
+                                  output_bps=8, gamma=(2.2, 4.5),
+                                  output_color=rawpy.ColorSpace.sRGB)
+    except Exception:                                  # noqa: BLE001
+        return None
+    try:
+        if geometry_crop:
+            x0, y0, cw, ch = [int(v) for v in geometry_crop]
+            h, w = rgb.shape[:2]
+            x0, y0 = max(0, x0), max(0, y0)
+            cw, ch = min(cw, w - x0), min(ch, h - y0)
+            if cw > 8 and ch > 8:
+                rgb = rgb[y0:y0 + ch, x0:x0 + cw]
+        h, w = rgb.shape[:2]
+        if max(h, w) > max_side:
+            s = max_side / max(h, w)
+            rgb = cv2.resize(rgb, (max(1, round(w * s)), max(1, round(h * s))),
+                             interpolation=cv2.INTER_AREA)
+        return np.ascontiguousarray(rgb)
+    except Exception:                                  # noqa: BLE001
+        return None
+
+
 def render_srgb_preview(linear_nocam, cam_to_srgb, stretch=True):
     """融合后的 nocam 域线性数据 -> 线性sRGB（实测仿射）-> 2.2 幂 ->（可选）逐通道拉伸
 
@@ -2468,17 +2524,24 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             master_label = f'{ms:g}x'
             print(f"  母版降采样: {out_w}x{out_h} -> {mw}x{mh}"
                   f"（{master_label}，线性域 INTER_AREA）")
-        # 内嵌预览只需 4096 长边（write_linear_dng 内部也按这个尺寸缩）：
-        # 先在线性 uint16 上缩，再转浮点渲染，省掉 1.8 亿像素的 float32 中间图
-        _pm = master_u16
-        _pm_side = max(_pm.shape[:2])
-        if _pm_side > 4096:
-            _s = 4096 / _pm_side
-            _pm = cv2.resize(_pm, (max(1, round(_pm.shape[1] * _s)),
-                                   max(1, round(_pm.shape[0] * _s))),
-                             interpolation=cv2.INTER_AREA)
-        preview_master = render_srgb_preview(
-            _pm.astype(np.float32) / 65535.0, transform, stretch=False)
+        # 内嵌预览用"相机口径"渲染（rawpy + 相机白平衡 + sRGB），而不是再用
+        # 我们的 camera->sRGB 实测仿射：那个仿射是用一张参考帧拟合的，夜景这种
+        # 暗、颜色单一的画面拟合会跑偏——2026-11-11 实测内嵌预览天空
+        # [24.7,24.4,26.4]（洗白），而同一 DNG 按标签渲染是 [12.4,10.3,17.1]。
+        # 缩略图/网格里看到的偏色主要就是它。
+        preview_master = _camera_look_preview(ref_frame, out_w, out_h,
+                                              geometry_crop=geometry.get('crop_xywh'),
+                                              max_side=4096)
+        if preview_master is None:      # 解码失败就退回旧的渲染口径
+            _pm = master_u16
+            _pm_side = max(_pm.shape[:2])
+            if _pm_side > 4096:
+                _s = 4096 / _pm_side
+                _pm = cv2.resize(_pm, (max(1, round(_pm.shape[1] * _s)),
+                                       max(1, round(_pm.shape[0] * _s))),
+                                 interpolation=cv2.INTER_AREA)
+            preview_master = render_srgb_preview(
+                _pm.astype(np.float32) / 65535.0, transform, stretch=False)
         dng_path = base + f'_{master_label}.dng'
         _td = time.time()
         if not write_linear_dng(dng_path, master_u16, dng_meta['matrix'], as_shot_neutral,
