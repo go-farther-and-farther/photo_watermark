@@ -2163,7 +2163,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             exposure_weight=True,
             files=None, use_subject_roi=True, subject_deconv_iters=24,
             subject_enhance=True, compare_out=False, compare_long_side=2200,
-            archive_ratio=None, keep_raw_count=1, dng_compression='jpeg_lossless'):
+            archive_ratio=None, keep_raw_count=1, dng_compression='jpeg_lossless',
+            write_jpg=True):
     """output_dng：True/False 显式控制；None=自动（全 RAW 组 + ExifTool 可用则 DNG）。
 
     DNG 模式：线性相机域融合，输出 Linear DNG 母版 + sRGB JPG 预览，
@@ -2178,6 +2179,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     主体 ROI（月亮）路径不生成整幅对比图。
     archive_ratio：归档体积参考（GUI/CLI 为 0.5），不强制缩小母版或阻止输出。
     keep_raw_count：归档清单标记保留最好的 1 或 2 张 RAW；永不自动删片。
+    write_jpg：False 时只出 Linear DNG 母版，跳过 RL 锐化 + 全尺寸渲染 +
+    JPEG 编码（45MP 组约省 50s），JPG 交付物由用户在 Lightroom 里自己出。
     """
     _tolerate_console_encoding()
     if threads and threads > 0:
@@ -2219,7 +2222,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         import json
         from sr_archive import archive_report
         report = archive_report(archive_sources, archive_best,
-                                outputs['master'], outputs['jpg'], ratio=archive_ratio,
+                                outputs['master'], outputs.get('jpg'), ratio=archive_ratio,
                                 verify=verify_sr_output, retained_raws=archive_kept)
         report.update(reference_frame=str(Path(raw_files[ref_idx]).resolve()),
                       quality_ranking=ranking_rows,
@@ -2421,22 +2424,28 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         if transform is None:
             transform = (np.eye(3), np.zeros(3))  # 极端兜底（仅观感退化，不阻断输出）
         # JPG 与无损母版分别输出，归档只提示实际占用，不按比例牺牲像素。
-        jpg_path = base + f'_{scale}x.jpg'
-        if rl_sharpen:
-            print("  JPG:  RL 反卷积锐化（12 iter, σ=1.0）...")
-            _tr = time.time()
-            preview_jpg_src = rl_deconvolve_u16(arr_u16, workers=threads
-                                                ).astype(np.float32) / 65535.0
-            print(f"  [计时] 锐化 {time.time() - _tr:.1f}s")
+        # write_jpg=False：只出 DNG 母版（调色交给 Lightroom），省掉
+        # 锐化 + 全尺寸渲染 + JPEG 编码——45MP 组这段本来要 50s 上下。
+        jpg_path = base + f'_{scale}x.jpg' if write_jpg else None
+        preview = None
+        if write_jpg:
+            if rl_sharpen:
+                print("  JPG:  RL 反卷积锐化（12 iter, σ=1.0）...")
+                _tr = time.time()
+                preview_jpg_src = rl_deconvolve_u16(arr_u16, workers=threads
+                                                    ).astype(np.float32) / 65535.0
+                print(f"  [计时] 锐化 {time.time() - _tr:.1f}s")
+            else:
+                preview_jpg_src = sr_result
+            _tp = time.time()
+            preview = render_srgb_preview(preview_jpg_src, transform, stretch=True)
+            _write_jpg(jpg_path, preview)
+            print(f"  [计时] 预览渲染+JPG 编码 {time.time() - _tp:.1f}s")
+            copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
+            jpg_mb = Path(jpg_path).stat().st_size / (1024*1024)
+            print(f"  JPG:  {jpg_path} ({jpg_mb:.0f}MB, sRGB 预览)")
         else:
-            preview_jpg_src = sr_result
-        _tp = time.time()
-        preview = render_srgb_preview(preview_jpg_src, transform, stretch=True)
-        _write_jpg(jpg_path, preview)
-        print(f"  [计时] 预览渲染+JPG 编码 {time.time() - _tp:.1f}s")
-        copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
-        jpg_mb = Path(jpg_path).stat().st_size / (1024*1024)
-        print(f"  JPG:  {jpg_path} ({jpg_mb:.0f}MB, sRGB 预览)")
+            print("  JPG:  已关闭（只出 DNG 母版，调色交给 Lightroom）")
         mw, mh, ms = _master_output_size(out_w, out_h, scale, master_scale)
         if (mw, mh) == (out_w, out_h):
             master_u16 = arr_u16
@@ -2446,8 +2455,17 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             master_label = f'{ms:g}x'
             print(f"  母版降采样: {out_w}x{out_h} -> {mw}x{mh}"
                   f"（{master_label}，线性域 INTER_AREA）")
+        # 内嵌预览只需 4096 长边（write_linear_dng 内部也按这个尺寸缩）：
+        # 先在线性 uint16 上缩，再转浮点渲染，省掉 1.8 亿像素的 float32 中间图
+        _pm = master_u16
+        _pm_side = max(_pm.shape[:2])
+        if _pm_side > 4096:
+            _s = 4096 / _pm_side
+            _pm = cv2.resize(_pm, (max(1, round(_pm.shape[1] * _s)),
+                                   max(1, round(_pm.shape[0] * _s))),
+                             interpolation=cv2.INTER_AREA)
         preview_master = render_srgb_preview(
-            master_u16.astype(np.float32) / 65535.0, transform, stretch=False)
+            _pm.astype(np.float32) / 65535.0, transform, stretch=False)
         dng_path = base + f'_{master_label}.dng'
         _td = time.time()
         if not write_linear_dng(dng_path, master_u16, dng_meta['matrix'], as_shot_neutral,
@@ -2463,7 +2481,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         else:
             print(f"  DNG:  {dng_path} ({mw}x{mh}, {dng_mb:.0f}MB, Linear DNG 母版)")
 
-        if compare_out:
+        if compare_out and write_jpg:
             _tc = time.time()
             try:
                 med = archive_best or _median_sharp_frame(sharp_scores, raw_files, ref_idx)
@@ -2486,11 +2504,17 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
 
         elapsed = time.time() - t0
         print(f"\n{'=' * 60}")
-        print(f"完成！ {orig_w}x{orig_h} → {out_w}x{out_h} (2x JPG) / "
-              f"{mw}x{mh} (DNG 母版)")
+        if write_jpg:
+            print(f"完成！ {orig_w}x{orig_h} → {out_w}x{out_h} (2x JPG) / "
+                  f"{mw}x{mh} (DNG 母版)")
+        else:
+            print(f"完成！ {orig_w}x{orig_h} → {mw}x{mh} (DNG 母版，未出 JPG)")
         print(f"耗时: {elapsed:.1f} 秒")
         print(f"{'=' * 60}")
-        return finish({'jpg': jpg_path, 'master': dng_path})
+        outputs = {'master': dng_path}
+        if write_jpg:
+            outputs['jpg'] = jpg_path
+        return finish(outputs)
 
     # 后处理
     print("\n[4/4] 后处理...")
@@ -2863,6 +2887,8 @@ def main():
     parser.add_argument("--legacy", action="store_true", help="使用旧版算法（对齐回参考帧再放大）")
     parser.add_argument("--tile", type=int, default=1024, help="融合分块大小（像素）")
     parser.add_argument("--no-rl-sharpen", action="store_true", help="关闭 JPG 的 RL 反卷积锐化")
+    parser.add_argument("--no-jpg", action="store_true",
+                        help="只出 DNG 母版，不出 JPG 预览（调色留给 Lightroom，整组快约 1/4）")
     parser.add_argument("--no-blur-gate", action="store_true", help="关闭模糊 RMS 选帧门限")
     parser.add_argument("--no-sharp-gate", action="store_true", help="关闭单帧锐度门控（糊片剔除）")
     parser.add_argument("--no-homography", action="store_true", help="关闭单应精修（退回欧氏对齐）")
@@ -2898,6 +2924,7 @@ def main():
         archive_ratio=(0.5 if args.archive else None),
         keep_raw_count=args.keep_raw,
         dng_compression=('jpeg_lossless' if args.dng_compression == 'lossless' else None),
+        write_jpg=not args.no_jpg,
     )
 
 

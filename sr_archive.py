@@ -124,7 +124,11 @@ def _sha256(path):
 
 
 def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None, retained_raws=None):
-    """记录实际占用及复核候选；文件可读不代表画质或软件兼容性已人工验收。"""
+    """记录实际占用及复核候选；文件可读不代表画质或软件兼容性已人工验收。
+
+    jpg=None 表示这次只出 DNG 母版（用户自己进 Lightroom 调色），
+    此时成品只统计母版，`jpg` 字段写 None、`outputs` 只含母版。
+    """
     ratio = _ratio(ratio)
     sources = [Path(p).resolve(strict=True) for p in sources]
     best_raw = Path(best_raw).resolve(strict=True)
@@ -133,13 +137,17 @@ def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None, re
     retained = list(dict.fromkeys(Path(p).resolve(strict=True) for p in (retained_raws or [best_raw])))
     if best_raw not in retained or any(p not in sources for p in retained):
         raise ValueError('保留原片必须属于本组，且包含最佳帧')
-    master, jpg = Path(master).resolve(strict=True), Path(jpg).resolve(strict=True)
+    master = Path(master).resolve(strict=True)
+    products = [master]
+    if jpg is not None:
+        jpg = Path(jpg).resolve(strict=True)
+        products.append(jpg)
     if verify is None:
         from sr_process import verify_sr_output
         verify = verify_sr_output
-    checks = {str(p): verify(p) for p in (master, jpg)}
+    checks = {str(p): verify(p) for p in products}
     source_bytes = sum(p.stat().st_size for p in sources)
-    product_bytes = master.stat().st_size + jpg.stat().st_size
+    product_bytes = sum(p.stat().st_size for p in products)
     total = product_bytes + sum(p.stat().st_size for p in retained)
     budget_ok = total <= math.floor(source_bytes * ratio)
     valid = all(check[0] for check in checks.values())
@@ -148,14 +156,15 @@ def archive_report(sources, best_raw, master, jpg, *, ratio=0.5, verify=None, re
             'ratio_limit': ratio, 'source_bytes': source_bytes,
             'limit_bytes': math.floor(source_bytes * ratio), 'product_bytes': product_bytes,
             'total_bytes': total, 'total_ratio': total / max(1, source_bytes),
-            'best_raw': str(best_raw), 'master': str(master), 'jpg': str(jpg),
+            'best_raw': str(best_raw), 'master': str(master),
+            'jpg': None if jpg is None else str(jpg),
             'retained_raws': [str(p) for p in retained],
             'size_note': ('已达到省空间参考' if budget_ok else '超过省空间参考，保留所选像素和无损数据，不阻止输出'),
             'output_checks': checks,
             'sources': [{'path': str(p), 'bytes': p.stat().st_size,
                          'mtime_ns': p.stat().st_mtime_ns, 'sha256': _sha256(p)} for p in sources],
             'outputs': [{'path': str(p), 'bytes': p.stat().st_size,
-                         'sha256': _sha256(p)} for p in (master, jpg)],
+                         'sha256': _sha256(p)} for p in products],
             'review_candidates': [str(p) for p in sources if p not in retained],
             'required_review': ['同位置最佳单帧与合成画质对照', '运动区和高光检查',
                                 'Lightroom 实际打开及调色验证', '人工决定后另走回收站清理']}

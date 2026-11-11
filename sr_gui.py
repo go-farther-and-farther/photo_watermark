@@ -23,6 +23,7 @@ _threads_cfg = _cfg.getint('run', 'threads', fallback=0)
 _archive_cfg = _cfg.getboolean('run', 'archive', fallback=True)
 _keep_raw_cfg = _cfg.getint('run', 'keep_raw', fallback=1)
 _compression_cfg = _cfg.get('run', 'dng_compression', fallback='jpeg_lossless')
+_write_jpg_cfg = _cfg.getboolean('run', 'write_jpg', fallback=True)
 if _threads_cfg > 0:
     for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
         os.environ[_v] = str(_threads_cfg)
@@ -259,6 +260,12 @@ class App:
         c = ttk.Checkbutton(f3b, text='JPG更锐利', variable=self.var_rl)
         c.pack(side='left', padx=(14, 2))
         ToolTip(c, '输出的 JPG 先做智能锐化，看起来更锐；只影响 JPG，DNG 底片保持原始数据')
+        # 只出 DNG：调色全部交给 Lightroom，省掉锐化 + 全尺寸渲染 + JPEG 编码
+        self.var_jpg = tk.BooleanVar(value=_write_jpg_cfg)
+        c = ttk.Checkbutton(f3b, text='出 JPG 预览', variable=self.var_jpg)
+        c.pack(side='left', padx=(14, 2))
+        ToolTip(c, '取消勾选 = 只出 DNG 母版（调色自己进 Lightroom 做）。\n'
+                   'JPG 只是预览，天空高光容易偏色；DNG 母版不受影响，且能省掉整组约 1/4 时间。')
         # 仅在用户明确勾选时生成，正常合成不增加对比图或目录。
         self.var_compare = tk.BooleanVar(value=False)
         c = ttk.Checkbutton(f3b, text='生成对比图（可选）', variable=self.var_compare)
@@ -646,6 +653,7 @@ class App:
         master = None if master_v >= scale else master_v
         deghost = self.var_deghost.get()
         rl = self.var_rl.get()
+        write_jpg = self.var_jpg.get()
         enhance = self.var_enhance.get()
         profile = profile_kwargs(self.var_profile.get())
         compare_out = self.var_compare.get()
@@ -665,7 +673,8 @@ class App:
             _c2['run'] = {'threads': str(threads),
                           'archive': str(archive), 'keep_raw': str(keep_raw_count),
                           'quality_profile': self.var_profile.get(),
-                          'dng_compression': dng_compression or 'none'}
+                          'dng_compression': dng_compression or 'none',
+                          'write_jpg': str(write_jpg)}
             with open(os.path.join(_exe_dir, 'sr_gui.ini'), 'w', encoding='utf-8') as f:
                 _c2.write(f)
         except Exception:
@@ -697,7 +706,7 @@ class App:
                           use_noise_weight=enhance and profile['use_noise_weight'],
                           use_local_align=enhance and profile['use_local_align'],
                           archive_ratio=(0.5 if archive else None), keep_raw_count=keep_raw_count,
-                          dng_compression=dng_compression)
+                          dng_compression=dng_compression, write_jpg=write_jpg)
 
                 def _pb(done):
                     self.q.put(('pb', done))
