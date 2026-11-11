@@ -1,5 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
+
+import cv2
+
+# 超分「人像组闸」用 OpenCV 的 Haar 级联文件；它们不在 .pyd 里，必须显式带上，
+# 否则打包后 cv2.data.haarcascades 指向空目录，人脸一项静默失效。
+# 只带用到的两个（约 1.7MB），不带整个 cv2/data（9.3MB）。
+_CV2_DATA = os.path.join(os.path.dirname(cv2.__file__), 'data')
+_CASCADES = [os.path.join(_CV2_DATA, n) for n in
+             ('haarcascade_frontalface_default.xml', 'haarcascade_profileface.xml')]
 
 a = Analysis(
     ['photo_watermark.py'],
@@ -11,7 +21,8 @@ a = Analysis(
     datas=[('logos', 'logos'), ('水印设置.ini', '.'), ('input/demo_photo.jpg', 'input'),
             ('assets/wordmarks', 'assets/wordmarks'),
            ('assets/fonts', 'assets/fonts'),
-           ('C:\\Users\\LQL\\AppData\\Local\\Programs\\ExifTool', 'exiftool')],
+           ('C:\\Users\\LQL\\AppData\\Local\\Programs\\ExifTool', 'exiftool')]
+           + [(p, 'cv2/data') for p in _CASCADES],
     # imagecodecs：超分读 K14 输出 DNG（无损 JPEG SOF3）懒加载，PyInstaller 探不到
     # 顶层包是懒加载映射，实际实现在 _jpeg8 等私有子模块——必须显式列出，
     # 否则运行时 `could not import name 'jpeg8_decode' from 'imagecodecs'`

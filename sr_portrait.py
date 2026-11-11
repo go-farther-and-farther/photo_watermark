@@ -28,13 +28,41 @@ MIN_VOTES = 2           # 三项中至少命中几项判为人像
 
 _CASCADES = None
 _HOG = None
+CASCADE_FILES = ('haarcascade_frontalface_default.xml', 'haarcascade_profileface.xml')
+
+
+def _cascade_dirs():
+    """级联文件可能的位置：源码运行、PyInstaller 单文件解包目录。
+
+    打包时若忘了把 cv2/data 里的 XML 带上，人脸一项会静默失效（返回 0），
+    仍可退化成"肤色 + 行人"两票，不会崩。
+    """
+    import sys
+
+    dirs = []
+    try:
+        dirs.append(cv2.data.haarcascades)
+    except Exception:                                  # noqa: BLE001
+        pass
+    dirs.append(str(Path(cv2.__file__).parent / 'data'))
+    meipass = getattr(sys, '_MEIPASS', None)
+    if meipass:
+        dirs.append(str(Path(meipass) / 'cv2' / 'data'))
+        dirs.append(str(Path(meipass) / 'data'))
+    return [d for d in dict.fromkeys(dirs) if d]
 
 
 def _load_detectors():
     global _CASCADES, _HOG
     if _CASCADES is None:
-        names = ('haarcascade_frontalface_default.xml', 'haarcascade_profileface.xml')
-        _CASCADES = [cv2.CascadeClassifier(cv2.data.haarcascades + n) for n in names]
+        found = []
+        for d in _cascade_dirs():
+            paths = [str(Path(d) / n) for n in CASCADE_FILES]
+            hit = [p for p in paths if Path(p).is_file()]
+            if len(hit) == len(paths):
+                found = hit
+                break
+        _CASCADES = [cv2.CascadeClassifier(p) for p in found]
     if _HOG is None:
         hog = cv2.HOGDescriptor()
         hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
