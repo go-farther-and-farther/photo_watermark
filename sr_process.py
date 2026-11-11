@@ -697,7 +697,7 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
                      exiftool, preview_rgb=None, orig_raw_name=None,
                      compression='jpeg_lossless', compressionargs=None,
                      dng_version='1.4.0.0', preview_max_side=4096,
-                     preview_compression=None):
+                     preview_compression=None, workers=1):
     """写 Linear DNG：Adobe 结构（IFD0 预览 + SubIFD LinearRaw 512 瓦片），ExifTool 补标签
 
     LR/ACR 打开后即为 raw：Kelvin 色温、相机配置文件、镜头矫正全部可用。
@@ -765,7 +765,7 @@ def write_linear_dng(path, arr_u16, color_matrix, as_shot_neutral, camera_model,
             tw.write(arr_u16, photometric=2, compression=compression,
                      compressionargs=compressionargs,
                      subsampling=((1, 1) if lossless_jpeg else None),
-                     maxworkers=1,
+                     maxworkers=max(1, int(workers or 1)),
                      planarconfig='CONTIG', subfiletype=0, tile=(tile, tile))
         m = ' '.join(f'{float(v):.6g}' for v in np.asarray(color_matrix).ravel())
         n = ' '.join(f'{float(v):.6g}' for v in as_shot_neutral)
@@ -1439,6 +1439,15 @@ def process_subject_roi(raw_files, ref_idx, output_path, scale, use_dng, dng_met
     return {'jpg': jpg_path, 'master': dng_path}
 
 
+def _fusion_tile(tile, sr_w, sr_h):
+    """大输出自动降块：2x 45MP 约 1.8 亿像素时 1024 块每路要缓存整帧栈
+    （16 帧 ≈ 1.24GB/路）；512 块每路 0.31GB，同内存能开 3~4 倍线程。
+    块间互相独立，换块大小不改变输出像素（有测试逐位比对）。"""
+    if tile >= 1024 and sr_w * sr_h > 60_000_000:
+        return 512
+    return tile
+
+
 def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camera_linear=False,
               blur_gate=True, use_homography=True, use_noise_weight=True,
               use_local_align=True, use_exposure_weight=True, workers=0, metadata=None):
@@ -1475,25 +1484,35 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     # 帧缓存：uint16（45MP 一帧 float32 要 540MB，16 帧装不下）
     print("  读入帧缓存 (uint16)...")
     _tc = time.time()
-    frames = []
-    for idx, f in enumerate(raw_files):
+
+    def _decode_one(f):
+        """解码 + 量化为 uint16；rawpy 的 postprocess 释放 GIL，可多线程并行。"""
         try:
             img = read_raw_full(f, camera_space=camera_linear)
         except MemoryError:
-            raise _memory_shortage(len(frames), n) from None
+            raise _memory_shortage(0, n) from None
         except Exception as exc:
             raise RuntimeError(f"读帧失败: {f}（全尺寸解码，原因: {exc}）") from exc
-        if idx == 0:
-            # 先量化再提醒：质量档 24 帧 45MP 约 6.6GB，不能等 OOM 才让用户知道
-            note = _frame_cache_note(img.shape[1], img.shape[0], n, _available_memory_bytes())
-            if note:
-                print(note)
-        try:
-            frames.append((np.clip(img, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16))
-        except MemoryError:
-            raise _memory_shortage(idx, n) from None
+        out = (np.clip(img, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16)
         del img
-        gc.collect()
+        return out
+
+    # 第一帧串行：先拿尺寸做内存提示，也用它给并行闸定预算（45MP 单路峰值约 0.8GB）
+    first = _decode_one(raw_files[0])
+    # 先量化再提醒：质量档 24 帧 45MP 约 6.6GB，不能等 OOM 才让用户知道
+    note = _frame_cache_note(first.shape[1], first.shape[0], n, _available_memory_bytes())
+    if note:
+        print(note)
+    frames = [first]
+    nw = _worker_count(workers, jobs=n - 1, bytes_per_worker=max(int(first.nbytes * 3), 1))
+    nw = min(nw, 8)                       # 再多的并发只会抢内存带宽，收益趋平
+    if nw > 1:
+        print(f"  读帧并行: 请求 {workers or '自动'}，实际 {nw}")
+        with ThreadPoolExecutor(max_workers=nw) as ex:
+            frames.extend(ex.map(_decode_one, raw_files[1:]))
+    else:
+        for f in raw_files[1:]:
+            frames.append(_decode_one(f))
     print(f"  [计时] 读帧 {time.time() - _tc:.1f}s")
 
     # 位移精修（平移+旋转）+ 光度校正参数
@@ -1516,24 +1535,29 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     max_persp = 0.0
     S2 = np.diag([2.0, 2.0, 1.0])
     S2i = np.diag([0.5, 0.5, 1.0])
-    for i in range(n):
-        if i == ref_idx:
-            continue
+    def _refine_one(i):
+        """单帧精修：平移+旋转+单应+光度+运动/模糊统计。
+
+        帧与帧之间完全独立（只读 frames/ref_gray/ref_half），所以可以并行；
+        每路峰值约 fg 一张半分辨率灰度的 1.2GB/8 量级，故按内存闸限流。
+        """
         fg = np.power(np.clip(np.mean(frames[i], axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2)
-        shifts[i] = _refine_shift(ref_gray, fg, shifts[i])
-        gains[i], biases[i] = _estimate_gain_bias(ref_gray, fg, shifts[i])
+        shift_i = _refine_shift(ref_gray, fg, shifts[i])
+        gain_i, bias_i = _estimate_gain_bias(ref_gray, fg, shift_i)
         fg_half = cv2.resize(fg, (fg.shape[1] // 2, fg.shape[0] // 2))
-        med_gamma[i] = float(np.median(fg_half))
-        sigma[i] = _noise_sigma_gamma(fg_half)
+        med_i = float(np.median(fg_half))
+        sigma_i = _noise_sigma_gamma(fg_half)
         # ECC 欧氏精修（半尺寸）: 捕捉帧间旋转，纯平移模型下 0.2° = 边缘 ~15px 错位
         rot = 0.0
         homo_msg = ''
+        proj_i = False
+        persp_i = 0.0
         # 半尺寸 warp（ref半尺寸坐标 -> frame半尺寸坐标），ECC 失败时退回纯平移
-        Ph = np.array([[1.0, 0.0, shifts[i][0] / 2.0],
-                       [0.0, 1.0, shifts[i][1] / 2.0],
+        Ph = np.array([[1.0, 0.0, shift_i[0] / 2.0],
+                       [0.0, 1.0, shift_i[1] / 2.0],
                        [0.0, 0.0, 1.0]], dtype=np.float64)
         try:
-            E, fx0, fy0, x0h, y0h = _refine_euclidean(ref_half, fg_half, *shifts[i])
+            E, fx0, fy0, x0h, y0h = _refine_euclidean(ref_half, fg_half, *shift_i)
             rot_raw = float(np.degrees(np.arctan2(E[1, 0], E[0, 0])))
             if abs(rot_raw) > 0.5 or abs(E[0, 2]) > 30 or abs(E[1, 2]) > 30:
                 # 窗口已按整数平移预对齐，ECC 只应解出亚像素残差+微小旋转
@@ -1544,20 +1568,19 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
             candidate = Th @ E3 @ To                      # ref半尺寸坐标 -> frame半尺寸坐标
             # 角度合法不代表更准：噪声也可能被 ECC 拟合成小旋转。
             # 与后面的单应/局部精修保持同一口径，至少改善2%才接受。
-            rms_translation = _align_stats(ref_half, fg_half, Ph, gains[i], biases[i])[1]
-            rms_candidate = _align_stats(ref_half, fg_half, candidate, gains[i], biases[i])[1]
+            rms_translation = _align_stats(ref_half, fg_half, Ph, gain_i, bias_i)[1]
+            rms_candidate = _align_stats(ref_half, fg_half, candidate, gain_i, bias_i)[1]
             if (np.isfinite(rms_candidate) and np.isfinite(rms_translation)
                     and rms_candidate <= 0.98 * rms_translation):
                 Ph = candidate
             else:
                 homo_msg = f'欧氏✗(rms {rms_translation:.4f}->{rms_candidate:.4f}，保留平移)'
             rot = float(np.degrees(np.arctan2(Ph[1, 0], Ph[0, 0])))
-            max_rot = max(max_rot, abs(rot))
             # 单应精修: 欧氏解之上补透视项（绕非光心转动/rolling shutter 差异）。
             # 解析门控 + 残差验收双保险，任何分支都不差于欧氏解。
             if use_homography:
                 try:
-                    Hc, hfx0, hfy0, hx0, hy0 = _refine_homography(ref_half, fg_half, *shifts[i])
+                    Hc, hfx0, hfy0, hx0, hy0 = _refine_homography(ref_half, fg_half, *shift_i)
                     PH = (np.array([[1, 0, hfx0], [0, 1, hfy0], [0, 0, 1]], dtype=np.float64)
                           @ Hc
                           @ np.array([[1, 0, -hx0], [0, 1, -hy0], [0, 0, 1]], dtype=np.float64))
@@ -1566,14 +1589,13 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
                         homo_msg = f'单应✗({whyH})'
                         raise ValueError(whyH)
                     PH = PH / PH[2, 2]
-                    rms_e = _align_stats(ref_half, fg_half, Ph, gains[i], biases[i])[1]
-                    rms_h = _align_stats(ref_half, fg_half, PH, gains[i], biases[i])[1]
+                    rms_e = _align_stats(ref_half, fg_half, Ph, gain_i, bias_i)[1]
+                    rms_h = _align_stats(ref_half, fg_half, PH, gain_i, bias_i)[1]
                     if np.isfinite(rms_h) and rms_h <= 0.98 * rms_e:
                         Ph = PH
                         rot = float(np.degrees(np.arctan2(Ph[1, 0], Ph[0, 0])))
-                        max_rot = max(max_rot, abs(rot))
-                        proj[i] = abs(Ph[2, 0]) > 1e-7 or abs(Ph[2, 1]) > 1e-7
-                        max_persp = max(max_persp, _persp_disp(S2 @ Ph @ S2i, (h, w)))
+                        proj_i = abs(Ph[2, 0]) > 1e-7 or abs(Ph[2, 1]) > 1e-7
+                        persp_i = _persp_disp(S2 @ Ph @ S2i, (h, w))
                         homo_msg = f'单应✓(rms {rms_e:.4f}->{rms_h:.4f})'
                     else:
                         homo_msg = f'单应✗(rms {rms_e:.4f}->{rms_h:.4f})'
@@ -1581,16 +1603,40 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
                     pass  # 单应不收敛/被拒：保留欧氏解
         except (cv2.error, ValueError):
             pass  # ECC 不收敛/解不合理时退回纯平移（单应随之跳过）
-        warps[i] = S2 @ Ph @ S2i                      # 半尺寸 -> 全尺寸
+        warp_i = S2 @ Ph @ S2i                        # 半尺寸 -> 全尺寸
         # 内容运动检查 + 模糊残差 RMS：对齐(含透视)后仍大幅差异 = 内容移动/抖糊。
         # 无论各级 ECC 成败都必须执行（用最终 warp），否则坏帧会漏检。
-        motion_frac[i], blur_rms[i] = _align_stats(ref_half, fg_half, Ph,
-                                                   gains[i], biases[i])
-        extra = f' {homo_msg}' if homo_msg else ''
-        print(f"  精修 {raw_files[i].name}: dx={warps[i][0, 2]:+8.2f} dy={warps[i][1, 2]:+8.2f} "
-              f"旋转={rot:+7.3f}°{extra} 增益={gains[i]:.4f} 偏置={biases[i]:+.4f} "
-              f"运动占比={motion_frac[i]:.1%} 模糊RMS={blur_rms[i]:.4f}")
+        motion_i, blur_i = _align_stats(ref_half, fg_half, Ph, gain_i, bias_i)
         del fg, fg_half
+        return dict(i=i, shift=shift_i, gain=gain_i, bias=bias_i, med=med_i, sigma=sigma_i,
+                    warp=warp_i, proj=proj_i, motion=motion_i, blur=blur_i,
+                    rot=rot, persp=persp_i, msg=homo_msg)
+
+    todo = [i for i in range(n) if i != ref_idx]
+    # 每路临时量约 0.55GB（全尺寸 fg + 半尺寸 fg_half + 局部窗口）
+    nw_refine = min(_worker_count(workers, jobs=len(todo),
+                                  bytes_per_worker=max(h * w * 3 * 4, 1)), 8)
+    if nw_refine > 1:
+        print(f"  精修并行: 请求 {workers or '自动'}，实际 {nw_refine}")
+    if nw_refine > 1:
+        with ThreadPoolExecutor(max_workers=nw_refine) as ex:
+            refined = list(ex.map(_refine_one, todo))
+    else:
+        refined = [_refine_one(i) for i in todo]
+
+    for r in refined:
+        i = r['i']
+        shifts[i] = r['shift']
+        gains[i], biases[i] = r['gain'], r['bias']
+        med_gamma[i], sigma[i] = r['med'], r['sigma']
+        warps[i], proj[i] = r['warp'], r['proj']
+        motion_frac[i], blur_rms[i] = r['motion'], r['blur']
+        max_rot = max(max_rot, abs(r['rot']))
+        max_persp = max(max_persp, r['persp'])
+        extra = f" {r['msg']}" if r['msg'] else ''
+        print(f"  精修 {raw_files[i].name}: dx={warps[i][0, 2]:+8.2f} dy={warps[i][1, 2]:+8.2f} "
+              f"旋转={r['rot']:+7.3f}°{extra} 增益={gains[i]:.4f} 偏置={biases[i]:+.4f} "
+              f"运动占比={motion_frac[i]:.1%} 模糊RMS={blur_rms[i]:.4f}")
     print(f"  [计时] 精修 {time.time() - _ta:.1f}s")
     del ref_gray          # ref_half 留给局部对齐阶段（~10MB）
     gc.collect()
@@ -1779,16 +1825,23 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     if any_proj:
         names = ','.join(raw_files[i].stem for i in usable if proj[i])
         print(f"  透视warp生效帧: {names}")
-    tile_jobs = [(ty, tx) for ty in range(0, sr_h, tile) for tx in range(0, sr_w, tile)]
+    # 大图自动降块：2x 45MP 输出约 1.8 亿像素，1024 块每路要缓存整帧栈
+    # （16 帧 ≈ 1.24GB/路，8 路就吃掉 10GB）；512 块每路约 0.31GB，
+    # 同样内存能开到 20+ 路，块间独立所以输出逐位不变。
+    tile_used = _fusion_tile(tile, sr_w, sr_h)
+    if tile_used != tile:
+        print(f"  融合块 {tile} -> {tile_used}（输出 {sr_w}x{sr_h}，换更高并行度）")
+    tile_jobs = [(ty, tx) for ty in range(0, sr_h, tile_used)
+                 for tx in range(0, sr_w, tile_used)]
     # 帧栈、鲁棒中位数/残差、权重及坐标临时量均纳入估计；已载入帧缓存
     # 不再重复扣除，因为此时查询的是剩余可用内存。
-    per_worker = min(tile, sr_h) * min(tile, sr_w) * (len(usable) * 68 + 96)
+    per_worker = min(tile_used, sr_h) * min(tile_used, sr_w) * (len(usable) * 68 + 96)
     nw = _worker_count(workers, jobs=len(tile_jobs), bytes_per_worker=per_worker)
     print(f"  融合并行: 请求 {workers or '自动'}，实际 {nw}（按任务数及可用内存分配）")
 
     def fuse_tile(ty, tx):
-        th = min(tile, sr_h - ty)
-        tw = min(tile, sr_w - tx)
+        th = min(tile_used, sr_h - ty)
+        tw = min(tile_used, sr_w - tx)
         SX, SY = np.meshgrid(sx_base[tx:tx + tw], sy_base[ty:ty + th])
         S = np.empty((len(usable), th, tw, 3), dtype=np.float32)
         for j, i in enumerate(usable):
@@ -1855,7 +1908,7 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
             results = (_bounded_map(ex, function, tile_jobs, nw) if ex is not None
                        else map(function, tile_jobs))
             for ty, tx, blk in results:
-                out[ty:ty + min(tile, sr_h - ty), tx:tx + min(tile, sr_w - tx)] = blk
+                out[ty:ty + min(tile_used, sr_h - ty), tx:tx + min(tile_used, sr_w - tx)] = blk
                 done += 1
                 print(f"\r  融合: {done}/{len(tile_jobs)} 块", end="", flush=True)
     finally:
@@ -2184,8 +2237,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     # 找最佳参考帧 + 对齐
     print("\n[1/4] 找最佳参考帧并对齐...")
     _t1 = time.time()
-    ref_idx = find_best_ref_frame(raw_files, half_size=True)
-    shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True)
+    ref_idx = find_best_ref_frame(raw_files, half_size=True, workers=threads)
+    shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True, workers=threads)
     from sr_archive import quality_ranking, ranking_text
     ranking_rows = quality_ranking(archive_sources, sharp_scores)
     ranking_path = Path(_output_base(output_path) + '_质量排序.txt')
@@ -2232,8 +2285,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     if (sharp_gate and sharp_scores is not None and ref_score is not None
             and ref_score < SHARP_GATE_RATIO * max(sharp_scores)):
         print(f"  [锐度门控] 参考帧锐度 {ref_score:.3f} 低于门限，保留帧中重选参考帧")
-        ref_idx = find_best_ref_frame(raw_files, half_size=True)
-        shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True)
+        ref_idx = find_best_ref_frame(raw_files, half_size=True, workers=threads)
+        shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True, workers=threads)
     print(f"  使用 {len(raw_files)} 帧, 参考帧: {raw_files[ref_idx].name}")
 
     # DNG 可用性判定（需在重建前定：决定解码色彩域）
@@ -2328,7 +2381,9 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         # [4/4] Linear DNG 母版：不做锐化/降噪/gamma/自动拉伸，白平衡与调色留给 LR
         print("\n[4/4] 输出 Linear DNG 母版（线性数据，调色/降噪/锐化全部留给 LR）...")
         out_h, out_w = sr_result.shape[:2]
+        _tout = time.time()
         arr_u16 = (np.clip(sr_result, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
+        print(f"  [计时] 量化 {time.time() - _tout:.1f}s")
         # 预览先渲染（同帧实测仿射 nocam->线性sRGB，含 as-shot WB）：DNG 内嵌
         # LR 默认渲染口径（不拉伸，Windows 图片看内嵌预览才不会与 LR 色彩不一致）；
         # JPG 用旧管观感口径（拉伸提亮，独立交付物）
@@ -2339,12 +2394,16 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         jpg_path = base + f'_{scale}x.jpg'
         if rl_sharpen:
             print("  JPG:  RL 反卷积锐化（12 iter, σ=1.0）...")
+            _tr = time.time()
             preview_jpg_src = rl_deconvolve_u16(arr_u16, workers=threads
                                                 ).astype(np.float32) / 65535.0
+            print(f"  [计时] 锐化 {time.time() - _tr:.1f}s")
         else:
             preview_jpg_src = sr_result
+        _tp = time.time()
         preview = render_srgb_preview(preview_jpg_src, transform, stretch=True)
         _write_jpg(jpg_path, preview)
+        print(f"  [计时] 预览渲染+JPG 编码 {time.time() - _tp:.1f}s")
         copy_exif_from_frame(et, ref_frame, jpg_path, width=out_w, height=out_h)
         jpg_mb = Path(jpg_path).stat().st_size / (1024*1024)
         print(f"  JPG:  {jpg_path} ({jpg_mb:.0f}MB, sRGB 预览)")
@@ -2360,11 +2419,13 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         preview_master = render_srgb_preview(
             master_u16.astype(np.float32) / 65535.0, transform, stretch=False)
         dng_path = base + f'_{master_label}.dng'
+        _td = time.time()
         if not write_linear_dng(dng_path, master_u16, dng_meta['matrix'], as_shot_neutral,
                                 dng_meta['model'], et,
                                 preview_rgb=preview_master, orig_raw_name=ref_frame.name,
-                                compression=dng_compression):
+                                compression=dng_compression, workers=threads):
             raise RuntimeError(f"DNG 写入失败: {dng_path}")
+        print(f"  [计时] DNG 写入 {time.time() - _td:.1f}s")
         dng_mb = Path(dng_path).stat().st_size / (1024*1024)
         if copy_exif_from_frame(et, ref_frame, dng_path, width=mw, height=mh):
             print(f"  DNG:  {dng_path} ({mw}x{mh}, {dng_mb:.0f}MB, "

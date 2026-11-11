@@ -1,0 +1,111 @@
+# -*- coding: utf-8 -*-
+"""并行加速改造的回归：并行结果必须与串行逐位一致，块大小不改像素。
+
+覆盖 2026-11-11 的三处提速：
+- 融合块自适应（_fusion_tile）：大输出自动 1024→512，块间独立故像素不变
+- 对齐 / 参考帧选取并行解码：结果与串行一致
+- DNG 并行压缩（tifffile maxworkers）：像素与串行一致
+"""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+cv2 = pytest.importorskip("cv2")
+import align  # noqa: E402
+import sr_process  # noqa: E402
+
+
+def _texture(size=256, seed=3):
+    rng = np.random.default_rng(seed)
+    n = rng.uniform(0.0, 1.0, (size, size)).astype(np.float32)
+    return cv2.GaussianBlur(n, (0, 0), 2.0)
+
+
+def _shifted(base, dx, dy):
+    M = np.array([[1.0, 0.0, dx], [0.0, 1.0, dy]], dtype=np.float32)
+    return cv2.warpAffine(base, M, (base.shape[1], base.shape[0]),
+                          flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+
+
+class TestFusionTile:
+    def test_large_output_shrinks_to_512(self):
+        """2x 45MP（约 1.8 亿像素）落到 512 块，省内存换并行度。"""
+        assert sr_process._fusion_tile(1024, 16572, 11034) == 512
+
+    def test_small_output_keeps_requested_tile(self):
+        assert sr_process._fusion_tile(1024, 4000, 3000) == 1024
+
+    def test_explicit_small_tile_is_respected(self):
+        """用户手填 512/256 时不要被反推到别的值。"""
+        assert sr_process._fusion_tile(512, 16572, 11034) == 512
+        assert sr_process._fusion_tile(256, 16572, 11034) == 256
+
+
+class TestAlignParallel:
+    """并行解码 + 相位相关：结果必须与串行逐位一致。"""
+
+    @pytest.fixture()
+    def frames(self, monkeypatch):
+        base = _texture()
+        offsets = [(0.0, 0.0), (1.5, -2.0), (3.0, 1.0), (-1.0, 4.0), (2.0, 2.5)]
+        images = [_shifted(base, dx, dy) for dx, dy in offsets]
+        files = [Path(f'f{i}.nef') for i in range(len(images))]
+        mapping = {str(f): img for f, img in zip(files, images)}
+        monkeypatch.setattr(align, 'read_raw_as_gray',
+                            lambda p, half_size=False: mapping[str(p)].copy())
+        return files
+
+    def test_align_all_frames_parallel_matches_serial(self, frames):
+        serial = align.align_all_frames(frames, 0, half_size=False, workers=1)
+        parallel = align.align_all_frames(frames, 0, half_size=False, workers=4)
+        assert serial == parallel
+
+    def test_find_best_ref_parallel_matches_serial(self, frames):
+        assert (align.find_best_ref_frame(frames, half_size=False, workers=1)
+                == align.find_best_ref_frame(frames, half_size=False, workers=4))
+
+
+class TestDngWorkers:
+    """tifffile 并行压缩不改变像素（Blocks 仅影响压缩线程，不改数据）。"""
+
+    def test_parallel_and_serial_dng_pixels_match(self, tmp_path):
+        pytest.importorskip('tifffile')
+        from exif_reader import find_exiftool
+
+        et = find_exiftool()
+        if not et:
+            pytest.skip('exiftool 不可用')
+        arr = np.random.default_rng(11).integers(0, 65536, (600, 800, 3), dtype=np.uint16)
+        matrix = np.array([[0.6, 0.3, 0.1], [0.2, 0.7, 0.1], [0.1, 0.2, 0.7]], dtype=np.float32)
+        neutral = np.array([0.5, 1.0, 0.8], dtype=np.float32)
+        outs = []
+        for workers in (1, 4):
+            p = tmp_path / f'w{workers}.dng'
+            ok = sr_process.write_linear_dng(
+                str(p), arr, matrix, neutral, '合成相机', et, workers=workers)
+            assert ok, 'DNG 写入失败'
+            outs.append(p)
+        import tifffile
+
+        def _raw_page(tf):
+            """raw 在 SubIFD（NewSubfileType=0），IFD0 是预览。"""
+            for pg in tf.pages:
+                if pg.subfiletype == 0:
+                    return pg
+                for sub in getattr(pg, 'pages', None) or []:
+                    if sub.subfiletype == 0:
+                        return sub
+            raise AssertionError('找不到 raw 页')
+
+        px = []
+        for p in outs:
+            with tifffile.TiffFile(str(p)) as tf:
+                px.append(_raw_page(tf).asarray())
+        assert px[0].shape == px[1].shape
+        assert np.array_equal(px[0], px[1])
+        assert np.array_equal(px[0], arr)
