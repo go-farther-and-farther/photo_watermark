@@ -446,6 +446,72 @@ def test_main_small_screen_keeps_preview_and_start_accessible(monkeypatch):
     assert observed['start_bottom'] <= observed['window_bottom']
 
 
+def test_main_stays_visible_and_responsive_during_processing(monkeypatch, tmp_path):
+    import threading
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+    from PIL import Image
+    import photo_watermark as pw
+
+    photo = tmp_path / 'sample.png'
+    Image.new('RGB', (600, 400)).save(photo)
+    output = tmp_path / 'framed.png'
+    monkeypatch.setattr(sys, 'argv', ['photo_watermark.py', '--output', str(output)])
+    monkeypatch.setattr(pw, 'DEFAULT_INPUT', '')
+    monkeypatch.setattr(pw, 'DEFAULT_STYLE', 'blur')
+    monkeypatch.setattr(pw, 'AUTO_OPEN_OUTPUT', False)
+    monkeypatch.setattr(pw, 'ensure_external_configs', lambda: None)
+    monkeypatch.setattr(filedialog, 'askopenfilenames', lambda **kw: (str(photo),))
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    monkeypatch.setattr(tk, '_default_root', None)
+    release = threading.Event()
+    started = threading.Event()
+    calls = []
+
+    original = pw.process_single_image
+
+    def process(input_path, *args, **kwargs):
+        calls.append(input_path)
+        started.set()
+        release.wait(3)
+        return original(input_path, *args, **kwargs)
+
+    monkeypatch.setattr(pw, 'process_single_image', process)
+
+    def inspect(win):
+        def buttons(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, ttk.Button):
+                    yield child
+                yield from buttons(child)
+
+        controls = {str(btn.cget('text')): btn for btn in buttons(win)}
+        start = controls['开始处理']
+        try:
+            win.update()
+            controls['选择照片（可多选）'].invoke()
+            start.invoke()
+            assert started.wait(2)
+            win.update()
+            assert win.winfo_viewable()
+            assert start.instate(['disabled'])
+            start.invoke()
+            assert calls == [str(photo)]
+            release.set()
+            deadline = time.monotonic() + 2
+            while start.instate(['disabled']) and time.monotonic() < deadline:
+                win.update()
+                time.sleep(0.01)
+            assert start.instate(['!disabled'])
+            assert output.is_file()
+        finally:
+            release.set()
+            win.destroy()
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
+    pw.main()
+
+
 def test_settings_small_screen_keeps_save_visible_without_changing_main_font(
         root, monkeypatch):
     """小屏通过滚动访问设置，保存固定在底部，打开设置不改变主界面字号。"""
