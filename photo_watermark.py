@@ -1194,14 +1194,14 @@ def apply_blur_border(
         exif_data: EXIF数据
         custom_text: 自定义文字
         border_ratio: 边框宽度比例（相对于图片宽度）
-        blur_intensity: 模糊强度（像素）
+        blur_intensity: 背景模糊强度
         text_color: 文字颜色
         text_shadow: 是否添加文字阴影
 
     Returns:
         添加边框后的图片
     """
-    from PIL import ImageFilter
+    from PIL import ImageEnhance, ImageFilter, ImageOps
 
     # 使用配置默认值
     if border_ratio <= 0:
@@ -1221,28 +1221,30 @@ def apply_blur_border(
 
     # ========== 创建模糊背景 ==========
 
-    # 1. 先把原图缩小到 1/4（像素变 1/16，模糊速度快 16 倍）
-    # max(1, ...)：预览路径没有最小尺寸检查，宽度不足降采样系数的极小图
-    # 缩成 0 像素会让 resize 抛 ValueError
-    small_w = max(1, width // BLUR_DOWNSAMPLE_FACTOR)
-    small_h = max(1, height // BLUR_DOWNSAMPLE_FACTOR)
-    small_image = image.resize((small_w, small_h), Image.Resampling.LANCZOS)
-
-    # 2. 对小图做高斯模糊（半径可以大一点，因为图小）
-    small_blur = small_image.filter(ImageFilter.GaussianBlur(radius=blur_intensity))
-
-    # 3. 把模糊的小图放大到目标尺寸（放大本身就带模糊效果）
-    bg_image = small_blur.resize((new_width, new_height), Image.Resampling.LANCZOS)
-
-    # 4. 再轻微模糊一次，消除放大锯齿
-    bg_image = bg_image.filter(ImageFilter.GaussianBlur(radius=8))
-
-    # 5. 稍微降低亮度，让边框暗一点，文字更清晰
-    from PIL import ImageEnhance
+    # 背景按原比例铺满画布。模糊半径随短边缩放，使预览和高分辨率导出观感接近。
+    scale = 1 / max(BLUR_DOWNSAMPLE_FACTOR, max(new_width, new_height) / 768)
+    bg_size = (max(1, round(new_width * scale)), max(1, round(new_height * scale)))
+    bg_image = ImageOps.fit(image, bg_size, method=Image.Resampling.LANCZOS)
+    radius = blur_intensity * min(bg_size) / 320
+    bg_image = bg_image.filter(ImageFilter.GaussianBlur(radius=radius))
     bg_image = ImageEnhance.Brightness(bg_image).enhance(BLUR_BRIGHTNESS_FACTOR)
 
-    # 6. 给原图加圆角
-    corner_radius = int(width * BLUR_CORNER_RADIUS)  # 相对于图片宽度
+    # 圆角照片向下投出一层软阴影，和背景一起低分辨率合成。
+    corner_radius = int(min(width * BLUR_CORNER_RADIUS, min(width, height) / 2))
+    shadow = Image.new('L', bg_size)
+    offset = min(width, height) * 0.016
+    shadow_box = tuple(round(coord * scale) for coord in (
+        border_size, border_size + offset, border_size + width - 1,
+        border_size + offset + height - 1,
+    ))
+    ImageDraw.Draw(shadow).rounded_rectangle(
+        shadow_box, radius=round(corner_radius * scale), fill=100,
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(min(width, height) * scale * 0.026))
+    bg_image.paste(0, (0, 0, *bg_size), shadow)
+    bg_image = bg_image.resize((new_width, new_height), Image.Resampling.BICUBIC)
+
+    # 主体以原尺寸贴回，只有圆角处露出背景。
     corner_mask = Image.new('L', (width, height), 0)
     mask_draw = ImageDraw.Draw(corner_mask)
     mask_draw.rounded_rectangle(
@@ -1251,7 +1253,6 @@ def apply_blur_border(
         fill=255
     )
 
-    # 7. 把清晰原图贴到中间（带圆角）
     bg_image.paste(image, (border_size, border_size), corner_mask)
 
     new_image = bg_image
@@ -3244,7 +3245,7 @@ def choose_style_gui(default_style: str = '') -> str:
     return result['style'], result['brand']
 
 
-def select_paths_gui() -> tuple:
+def select_paths_gui(on_process=None) -> tuple:
     """
     弹出图形界面让用户选择水印样式、照片文件（可多选）或文件夹
 
@@ -3252,7 +3253,7 @@ def select_paths_gui() -> tuple:
     - 水印样式选择（可多选，默认勾选配置中的样式）
     - 可直接把照片/文件夹拖到窗口上（tkinterdnd2），或点按钮选择
     - 品牌Logo下拉：本次处理可强制指定品牌Logo
-    - 选好后点「开始处理」
+    - 提供 on_process 时在后台处理，主窗口继续运行；回调返回界面状态文字
 
     Returns:
         (路径列表, 样式字符串, 品牌代码)；用户取消时返回 ([], '', '')
@@ -3295,6 +3296,7 @@ def select_paths_gui() -> tuple:
     small_font.configure(size=9)
 
     result = {'paths': None, 'style': '', 'brand': ''}
+    processing = False
     status_var = tk.StringVar(
         value="可把照片/文件夹直接拖到本窗口" if drop_supported else "点击下方按钮选择照片/文件夹")
 
@@ -3622,6 +3624,8 @@ def select_paths_gui() -> tuple:
 
     def set_files(paths):
         """设置选中的路径并更新界面（按钮选择或窗口拖放）"""
+        if processing:
+            return
         result['paths'] = list(paths)
         status_var.set(f"已选择 {len(result['paths'])} 个文件/文件夹，可调整样式后点「开始处理」")
         btn_start.config(state='normal')
@@ -3658,10 +3662,55 @@ def select_paths_gui() -> tuple:
             set_files(paths)
 
     def confirm_start():
-        """开始处理：收集样式/品牌选择并关闭窗口"""
+        """收集本次选择，在后台处理并通过主线程更新界面。"""
+        nonlocal processing
+        if processing or not result['paths']:
+            return
         result['style'] = get_style()
         result['brand'] = _brand_code.get(brand_var.get(), '')
-        root.destroy()
+        if on_process is None:
+            root.destroy()
+            return
+
+        from queue import Empty, SimpleQueue
+
+        selection = (result['paths'].copy(), result['style'], result['brand'])
+        completed = SimpleQueue()
+        controls = (btn_start, btn_cancel, btn_settings, btn_blur, btn_sr,
+                    btn_files, btn_folder, grade_cb, grade_sc)
+        previous_states = [(control, control.cget('state')) for control in controls]
+
+        def work():
+            try:
+                completed.put(on_process(*selection))
+            except Exception as exc:
+                print(f"处理失败：{exc}")
+                completed.put(f"处理失败：{exc}")
+
+        def poll():
+            nonlocal processing
+            try:
+                message = completed.get_nowait()
+            except Empty:
+                root.after(50, poll)
+                return
+            processing = False
+            for control, state in previous_states:
+                control.configure(state=state)
+            status_var.set(message)
+
+        processing = True
+        for control in controls:
+            control.configure(state='disabled')
+        status_var.set(f"正在处理 {len(selection[0])} 个文件/文件夹…")
+        threading.Thread(target=work).start()
+        root.after(50, poll)
+
+    def close_main():
+        if not processing:
+            root.destroy()
+
+    root.protocol('WM_DELETE_WINDOW', close_main)
 
     if drop_supported:
         root.drop_target_register(DND_FILES)
@@ -3907,10 +3956,12 @@ def select_paths_gui() -> tuple:
     pf.grid(row=2, column=0, sticky='nsew', pady=(0, 10))
     btns_row = ttk.Frame(pf)
     btns_row.pack(fill='x')
-    ttk.Button(btns_row, text="选择照片（可多选）", command=pick_files,
-               style='Primary.TButton').pack(side='left', padx=6)
-    ttk.Button(btns_row, text="选择文件夹（批量处理）", command=pick_folder,
-               style='Primary.TButton').pack(side='left', padx=6)
+    btn_files = ttk.Button(btns_row, text="选择照片（可多选）", command=pick_files,
+                           style='Primary.TButton')
+    btn_files.pack(side='left', padx=6)
+    btn_folder = ttk.Button(btns_row, text="选择文件夹（批量处理）", command=pick_folder,
+                            style='Primary.TButton')
+    btn_folder.pack(side='left', padx=6)
     ttk.Button(btns_row, text="查看EXIF", command=lambda: open_exif_viewer(),
                style='Normal.TButton').pack(side='left', padx=6)
     # 品牌Logo行（本次处理强制指定，自动=按EXIF识别）
@@ -3936,7 +3987,7 @@ def select_paths_gui() -> tuple:
         if w > 24 and h > 24:
             dz.create_rectangle(8, 8, w - 8, h - 8, dash=(6, 4), outline='#9fb0cc', width=1)
             dz.create_text(w // 2, h // 2, text=status_var.get(), fill='#6a7a94',
-                           font=small_font)
+                           font=small_font, width=w - 24, justify='center')
 
     dz.bind('<Configure>', _redraw_dz)
     status_var.trace_add('write', lambda *a: _redraw_dz())
@@ -3948,8 +3999,8 @@ def select_paths_gui() -> tuple:
     btn_start = ttk.Button(btm, text="开始处理", command=confirm_start,
                            style='Primary.TButton', state='disabled')
     btn_start.pack(side='right', padx=(0, 6))
-    ttk.Button(btm, text="取消", command=root.destroy,
-               style='Normal.TButton').pack(side='right')
+    btn_cancel = ttk.Button(btm, text="取消", command=close_main, style='Normal.TButton')
+    btn_cancel.pack(side='right')
 
     # 右列：实时预览面板（全部视图 2 列网格 / 单个视图大图）
     pv_panel = ttk.LabelFrame(frame, text=" 实时预览 ", padding=10)
@@ -4180,6 +4231,127 @@ def process_multiple_files(
     return success_count, len(files), elapsed_time
 
 
+def _process_photo_paths(input_path, multi_files, multi_dirs, style, custom_text,
+                         output, kwargs, *, gui_mode=False):
+    """处理一批路径，返回状态文字及命令行是否应正常退出。"""
+    if not input_path and not multi_files and not multi_dirs:
+        # 选中的路径可能已全部失效（如选择后被删除/移动）：
+        # split_selected_paths 会把不存在的路径静默丢弃，这里兜底避免
+        # 落到 input_path.is_file() 上抛 AttributeError 崩溃
+        message = "所选路径均无效（可能已被删除或移动）"
+        if not gui_mode:
+            notify("错误", message, is_error=True)
+        return message, False
+    if multi_files or multi_dirs:
+        # 多文件/多文件夹处理（图形界面多选或拖拽传入）
+        total_success = 0
+        total_count = 0
+        start_time = datetime.now()
+
+        if multi_files:
+            print(f"批量处理 {len(multi_files)} 张照片（输出到照片所在目录）")
+            print("-" * 50)
+            s, t, _ = process_multiple_files(multi_files, style, custom_text, **kwargs)
+            total_success += s
+            total_count += t
+
+        for d in (multi_dirs or []):
+            print(f"批量处理文件夹: {d}")
+            print(f"输出目录: {d / 'watermark_output'}")
+            print("-" * 50)
+            s, t, _ = batch_process(
+                str(d), str(d / 'watermark_output'), style, custom_text, **kwargs
+            )
+            total_success += s
+            total_count += t
+
+        elapsed_time = (datetime.now() - start_time).total_seconds()
+        print("-" * 50)
+        if total_success == total_count:
+            print(f"[成功] 全部完成: {total_success}/{total_count} 张照片处理成功")
+        else:
+            print(f"[警告] 部分完成: {total_success}/{total_count} 张照片处理成功")
+        print(f"[用时]  用时: {elapsed_time:.1f} 秒")
+
+        # 控制台隐藏时自动打开所在文件夹，方便查看结果
+        if CONSOLE_HIDDEN and AUTO_OPEN_OUTPUT and sys.platform == 'win32':
+            first_dir = Path(multi_files[0]).parent if multi_files else multi_dirs[0]
+            os.startfile(os.path.abspath(str(first_dir)))
+        # 控制台隐藏时提示结果（有失败时）
+        message = f"处理完成：{total_success}/{total_count} 张成功"
+        if not gui_mode and CONSOLE_HIDDEN and total_success < total_count:
+            notify("完成", message)
+        return message, True
+
+    elif input_path.is_file():
+        # 单张图片处理
+        # 智能样式：仅当未显式选择样式时按方向自动选择（显式选择/多选尊重用户）
+        if SMART_STYLE == 'auto' and len(style.split(',')) == 1 and not kwargs.get('explicit_style'):
+            style = get_smart_style(str(input_path))
+            print(f"  智能样式: {style}（根据照片方向）")
+        if output:
+            output_path = output
+        else:
+            # 使用配置的命名格式
+            output_name = OUTPUT_FILENAME_FORMAT.format(
+                name=input_path.stem,
+                style=style,
+            )
+            output_path = str(input_path.parent / f"{output_name}{input_path.suffix}")
+
+        print(f"处理图片: {input_path.name}")
+        status = process_single_image(
+            str(input_path), output_path, style, custom_text, **kwargs
+        )
+        if status == 'ok':
+            print(f"[成功] 完成!")
+            # 控制台隐藏时自动打开所在文件夹，方便查看结果
+            if CONSOLE_HIDDEN and AUTO_OPEN_OUTPUT and sys.platform == 'win32':
+                os.startfile(os.path.abspath(str(Path(output_path).parent)))
+            return "处理完成：1/1 张成功", True
+        message = f"处理失败：{input_path.name}"
+        if not gui_mode:
+            notify("处理失败", message, is_error=True)
+        return message, False
+
+    elif input_path.is_dir():
+        # 批量处理
+        if output:
+            output_dir = output
+        else:
+            output_dir = str(input_path / "watermark_output")
+
+        print(f"批量处理文件夹: {input_path}")
+        print(f"输出目录: {output_dir}")
+        print("-" * 50)
+
+        success, total, elapsed_time = batch_process(
+            str(input_path), output_dir, style, custom_text, **kwargs
+        )
+
+        print("-" * 50)
+        if success == total:
+            print(f"[成功] 全部完成: {success}/{total} 张图片处理成功")
+        else:
+            print(f"[警告]  部分完成: {success}/{total} 张图片处理成功")
+        print(f"[用时]  用时: {elapsed_time:.1f} 秒")
+        print(f"[目录] 输出目录: {output_dir}")
+
+        # 自动打开输出目录（Windows）
+        if AUTO_OPEN_OUTPUT and sys.platform == 'win32':
+            os.startfile(os.path.abspath(output_dir))
+        # 控制台隐藏时提示结果（有失败时）
+        message = f"处理完成：{success}/{total} 张成功" if total else "文件夹中没有支持的照片"
+        if not gui_mode and CONSOLE_HIDDEN and success < total:
+            notify("完成", message)
+        return message, True
+
+    message = f"无效的输入路径 - {input_path}"
+    if not gui_mode:
+        notify("错误", message, is_error=True)
+    return message, False
+
+
 def main():
     # exe 旁边没有配置文件时自动生成（单独发 exe 也能保存设置）
     ensure_external_configs()
@@ -4339,7 +4511,7 @@ def main():
     input_path = None
     multi_files = None
     multi_dirs = None
-    gui_mode = False  # GUI选择模式：处理完不退出，可继续选择
+    gui_mode = False  # 命令行预览也可通过窗口选图
 
     raw_inputs = args.input
     if isinstance(raw_inputs, str):
@@ -4356,9 +4528,38 @@ def main():
         if existing:
             multi_files, multi_dirs = split_selected_paths(existing)
 
+    # 命令行和图形界面共享输出选项。
+    border_color = parse_color(args.border_color) if args.border_color else None
+    text_color = parse_color(args.text_color) if args.text_color else None
+    kwargs = {
+        'position': args.position,
+        'border_color': border_color,
+        'text_color': text_color,
+        'opacity': args.opacity,
+        'quality': args.quality,
+        'logo_path': args.logo,
+    }
+
     # 无有效输入 → 弹出图形界面选择照片/文件夹
     gui_brand = ''  # GUI中选择的强制品牌Logo（本次处理生效）
     drag_brand = ''  # 拖拽弹窗中选择的强制品牌Logo
+    if not input_path and not multi_files and not multi_dirs and not args.preview:
+        def process_selection(paths, style, brand):
+            single = Path(paths[0]) if len(paths) == 1 else None
+            files, dirs = (None, None) if single else split_selected_paths(paths)
+            options = dict(kwargs, logo_path=brand or args.logo, explicit_style=True)
+            message, _ = _process_photo_paths(
+                single, files, dirs, style, args.text, args.output, options, gui_mode=True,
+            )
+            return message
+
+        try:
+            select_paths_gui(on_process=process_selection)
+        except ImportError:
+            print("错误: 未指定输入路径，请通过命令行参数或在 水印设置.ini 中设置「默认输入路径」")
+            sys.exit(1)
+        return
+
     if not input_path and not multi_files and not multi_dirs:
         try:
             selected, selected_style, gui_brand = select_paths_gui()
@@ -4411,21 +4612,8 @@ def main():
             print(f"错误: 未知样式 '{s.strip()}'，支持的样式: {', '.join(valid_styles)}")
             sys.exit(1)
 
-    # 解析颜色（None表示使用config.py默认值）
-    border_color = parse_color(args.border_color) if args.border_color else None
-    text_color = parse_color(args.text_color) if args.text_color else None
-
-    # 准备参数
-    kwargs = {
-        'position': args.position,
-        'border_color': border_color,
-        'text_color': text_color,
-        'opacity': args.opacity,
-        'quality': args.quality,
-        'logo_path': args.logo,
-        # 显式选择了样式（GUI勾选 / 拖拽弹窗 / 命令行 --style）→ 智能样式不覆盖
-        'explicit_style': bool(style_explicit or gui_mode or drag_brand != '' or gui_brand != ''),
-    }
+    # 显式选择了样式（GUI勾选 / 拖拽弹窗 / 命令行 --style）→ 智能样式不覆盖
+    kwargs['explicit_style'] = bool(style_explicit or gui_mode or drag_brand or gui_brand)
     # GUI/拖拽弹窗中强制指定的品牌Logo（本次处理覆盖自动识别）
     if gui_brand or drag_brand:
         kwargs['logo_path'] = gui_brand or drag_brand
@@ -4494,155 +4682,11 @@ def main():
         print("预览窗口已打开，关闭后程序继续")
         sys.exit(0)
 
-    # ========== 处理循环 ==========
-    # GUI选择模式下处理完不退出，自动回到选择窗口继续用；命令行/拖拽模式处理一次后退出
-    while True:
-        if not input_path and not multi_files and not multi_dirs:
-            # 选中的路径可能已全部失效（如选择后被删除/移动）：
-            # split_selected_paths 会把不存在的路径静默丢弃，这里兜底避免
-            # 落到 input_path.is_file() 上抛 AttributeError 崩溃
-            notify("错误", "所选路径均无效（可能已被删除或移动）", is_error=True)
-            if not gui_mode:
-                sys.exit(1)
-            break
-        if multi_files or multi_dirs:
-            # 多文件/多文件夹处理（图形界面多选或拖拽传入）
-            total_success = 0
-            total_count = 0
-            start_time = datetime.now()
-
-            if multi_files:
-                print(f"批量处理 {len(multi_files)} 张照片（输出到照片所在目录）")
-                print("-" * 50)
-                s, t, _ = process_multiple_files(multi_files, args.style, args.text, **kwargs)
-                total_success += s
-                total_count += t
-
-            for d in (multi_dirs or []):
-                print(f"批量处理文件夹: {d}")
-                print(f"输出目录: {d / 'watermark_output'}")
-                print("-" * 50)
-                s, t, _ = batch_process(
-                    str(d), str(d / 'watermark_output'), args.style, args.text, **kwargs
-                )
-                total_success += s
-                total_count += t
-
-            elapsed_time = (datetime.now() - start_time).total_seconds()
-            print("-" * 50)
-            if total_success == total_count:
-                print(f"[成功] 全部完成: {total_success}/{total_count} 张照片处理成功")
-            else:
-                print(f"[警告] 部分完成: {total_success}/{total_count} 张照片处理成功")
-            print(f"[用时]  用时: {elapsed_time:.1f} 秒")
-
-            # 控制台隐藏时自动打开所在文件夹，方便查看结果
-            if CONSOLE_HIDDEN and AUTO_OPEN_OUTPUT and sys.platform == 'win32':
-                first_dir = Path(multi_files[0]).parent if multi_files else multi_dirs[0]
-                os.startfile(os.path.abspath(str(first_dir)))
-            # 控制台隐藏时提示结果（有失败时）
-            if CONSOLE_HIDDEN and total_success < total_count:
-                msg = f"处理完成：{total_success}/{total_count} 张成功"
-                notify("完成", msg)
-
-        elif input_path.is_file():
-            # 单张图片处理
-            # 智能样式：仅当未显式选择样式时按方向自动选择（显式选择/多选尊重用户）
-            if SMART_STYLE == 'auto' and len(args.style.split(',')) == 1 and not kwargs.get('explicit_style'):
-                args.style = get_smart_style(str(input_path))
-                print(f"  智能样式: {args.style}（根据照片方向）")
-            if args.output:
-                output_path = args.output
-            else:
-                # 使用配置的命名格式
-                output_name = OUTPUT_FILENAME_FORMAT.format(
-                    name=input_path.stem,
-                    style=args.style,
-                )
-                output_path = str(input_path.parent / f"{output_name}{input_path.suffix}")
-
-            print(f"处理图片: {input_path.name}")
-            status = process_single_image(
-                str(input_path), output_path, args.style, args.text, **kwargs
-            )
-            if status == 'ok':
-                print(f"[成功] 完成!")
-                # 控制台隐藏时自动打开所在文件夹，方便查看结果
-                if CONSOLE_HIDDEN and AUTO_OPEN_OUTPUT and sys.platform == 'win32':
-                    os.startfile(os.path.abspath(str(Path(output_path).parent)))
-            else:
-                notify("处理失败", f"处理失败: {input_path.name}", is_error=True)
-                if not gui_mode:
-                    sys.exit(1)
-                # GUI模式：提示后回到选择窗口
-
-        elif input_path.is_dir():
-            # 批量处理
-            if args.output:
-                output_dir = args.output
-            else:
-                output_dir = str(input_path / "watermark_output")
-
-            print(f"批量处理文件夹: {input_path}")
-            print(f"输出目录: {output_dir}")
-            print("-" * 50)
-
-            success, total, elapsed_time = batch_process(
-                str(input_path), output_dir, args.style, args.text, **kwargs
-            )
-
-            print("-" * 50)
-            if success == total:
-                print(f"[成功] 全部完成: {success}/{total} 张图片处理成功")
-            else:
-                print(f"[警告]  部分完成: {success}/{total} 张图片处理成功")
-            print(f"[用时]  用时: {elapsed_time:.1f} 秒")
-            print(f"[目录] 输出目录: {output_dir}")
-
-            # 自动打开输出目录（Windows）
-            if AUTO_OPEN_OUTPUT and sys.platform == 'win32':
-                os.startfile(os.path.abspath(output_dir))
-            # 控制台隐藏时提示结果（有失败时）
-            if CONSOLE_HIDDEN and success < total:
-                msg = f"处理完成：{success}/{total} 张成功"
-                notify("完成", msg)
-
-        else:
-            # 用实际处理的路径报错：GUI 模式下 args.input 是 None，打印出来误导
-            notify("错误", f"无效的输入路径 - {input_path}", is_error=True)
-            sys.exit(1)
-
-        # 命令行模式：处理一次后退出
-        if not gui_mode:
-            break
-
-        # GUI模式：处理完成，回到选择窗口继续使用
-        print()
-        print("处理完成！可继续选择其他照片（点「取消」退出）")
-        try:
-            selected, selected_style, selected_brand = select_paths_gui()
-        except ImportError:
-            break
-        if not selected:
-            print("已退出")
-            break
-        if selected_style:
-            args.style = selected_style
-        # 品牌要无条件更新：选「自动」(空值) 时恢复自动识别，
-        # 否则上一轮的强制品牌会永久粘滞；同时回落到命令行 --logo（如有）
-        kwargs['logo_path'] = selected_brand or args.logo
-        if selected_brand:
-            print(f"强制品牌Logo: {selected_brand}")
-        if len(selected) == 1:
-            input_path = Path(selected[0])
-            multi_files = None
-            multi_dirs = None
-            print(f"已选择: {input_path}")
-        else:
-            input_path = None
-            multi_files, multi_dirs = split_selected_paths(selected)
-            n = len(multi_files) + len(multi_dirs)
-            print(f"已选择 {n} 个路径（{len(multi_files)} 张照片 / {len(multi_dirs)} 个文件夹）")
+    _, success = _process_photo_paths(
+        input_path, multi_files, multi_dirs, args.style, args.text, args.output, kwargs,
+    )
+    if not success:
+        sys.exit(1)
 
     # exe命令行模式：等待用户确认（隐藏控制台时用弹窗提示完成）
     if getattr(sys, 'frozen', False) and not gui_mode:

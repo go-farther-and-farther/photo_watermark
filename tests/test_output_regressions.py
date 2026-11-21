@@ -30,6 +30,18 @@ def wm(monkeypatch):
     return pw
 
 
+def test_blur_border_adds_soft_shadow_without_resampling_photo(wm, monkeypatch):
+    monkeypatch.setattr(wm, 'TEMPLATE_BLUR', '')
+    monkeypatch.setattr(wm, 'TEMPLATE_BLUR_LINE2', '')
+    photo = Image.new('RGB', (400, 300), (190, 190, 190))
+    photo.paste(_noise_image().crop((0, 0, 100, 100)), (150, 100))
+    result = wm.apply_blur_border(photo, {}, border_ratio=0.1, text_shadow=False)
+    assert result.width == 480
+    assert result.crop((190, 140, 290, 240)).tobytes() == photo.crop(
+        (150, 100, 250, 200)).tobytes()
+    assert result.getpixel((240, 344))[0] < result.getpixel((240, result.height - 2))[0] - 10
+
+
 def _noise_image():
     """固定种子的噪声图，保证转成低质量 JPEG 后小于源文件。"""
     import random
