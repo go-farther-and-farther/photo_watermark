@@ -8,11 +8,70 @@
 - [配置系统](#配置系统)
 - [数据流](#数据流)
 - [打包说明](#打包说明)
+- [性能](#性能)
 - [扩展指南](#扩展指南)
 
 ---
 
 ## 架构概述
+
+### 仓库级结构（2026-11-23 重构后）
+
+入口和运行时锚定文件在根目录，库模块在 `modules/`（扁平 import，不做 Python 包）：
+
+```
+photo_watermark.py   主入口（水印管线 + 选择/设置/预览 GUI；VERSION 在文件顶部）
+sr_gui.py            超分窗口（可单独运行；锚定 exe/脚本旁的 sr_gui.ini）
+config.py            代码兜底配置（exe 用户可改）
+清糊片.bat            拖拽入口，内部调 modules\blur_cull.py
+photo_watermark.spec + build_release.ps1   打包链路（CI 同用）
+水印设置.ini / 用户设置.ini                  默认配置 / 个人配置
+
+modules/             17 个库模块，互相扁平 import（见下表）
+```
+
+`photo_watermark.py` 与 `sr_gui.py` 顶部各有一段 sys.path 引导：把自身目录下的
+`modules/` 插进 `sys.path`（打包后由 spec 的 `pathex=['modules']` 承担同样职责）。
+因此 modules/ 内部互相 `import align`、`from exif_reader import ...` 全部保持
+扁平写法，移动模块不需要改模块内容。
+
+主程序通过**懒加载**打开子窗口（点按钮才 import，缺可选依赖只影响对应按钮）：
+`from sr_gui import open_sr_window`（超分）、`from blur_gui import open_blur_window`
+（清糊）、`from exif_viewer import open_exif_window`（EXIF，顶层 try-import 降级）。
+
+### 水印核心数据流
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                      main() 入口                         │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐     │
+│  │ argparse    │  │ tkinter     │  │ 参数解析     │     │
+│  │ 命令行解析   │  │ 文件选择    │  │ 颜色/路径    │     │
+│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘     │
+│         └────────────────┼────────────────┘             │
+│                          ▼                               │
+│              process_single_image()                      │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐     │
+│  │ read_exif() │  │ auto_rotate │  │ get_logo()  │     │
+│  │ EXIF读取    │  │ 图片旋转    │  │ Logo匹配    │     │
+│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘     │
+│         └────────────────┼────────────────┘             │
+│                          ▼                               │
+│           ┌──────────────────────────┐                   │
+│           │    水印样式分发           │                   │
+│           └─────────┬────────────────┘                   │
+│     ┌───────────┬───┴────┬───────────┐                   │
+│     ▼           ▼        ▼           ▼                   │
+│ ┌──────────┐ ┌────────┐ ┌────────┐ ┌────────┐          │
+│ │  strip   │ │transpa-│ │ border │ │  blur  │          │
+│ │ 白底边框  │ │rent半透明│ │纯色边框│ │模糊边框 │          │
+│ └──────────┘ └────────┘ └────────┘ └────────┘          │
+│                          ▼                               │
+│                   Image.save() 输出                       │
+└─────────────────────────────────────────────────────────┘
+```
+
+---
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -50,25 +109,67 @@
 
 ### 文件结构
 
+**根目录入口**
+
 | 文件 | 用途 | 行数 |
 |------|------|------|
-| `photo_watermark.py` | 主程序，包含所有业务逻辑 | ~1560 |
-| `config.py` | 配置文件，所有可调参数 | ~120 |
-| `logos/*.png/jpeg` | 品牌Logo文件 | - |
-| `pkg/setup.py` | 打包配置 | ~40 |
-| `pkg/pyproject.toml` | 打包元数据 | ~50 |
+| `photo_watermark.py` | 主程序：水印管线 + 选择/设置/预览 GUI + 子窗口入口 | ~4700 |
+| `sr_gui.py` | 超分窗口（判定表格、档位、断点恢复入口） | ~880 |
+| `config.py` | 代码兜底配置 | ~190 |
+
+**modules/ 库模块**（按功能分组）
+
+| 模块 | 用途 | 行数 |
+|------|------|------|
+| `modules/sr_process.py` | 超分全链路：对齐/融合/DNG 母版/JPG 渲染 | ~3060 |
+| `modules/sr_acceptance.py` | 成品验收（含月亮指标，懒加载 devtests/moon_metrics） | ~700 |
+| `modules/blur_cull.py` | 清糊片 CLI 核心：分组 + 并行解码打分 + 判定 | ~700 |
+| `modules/blur_gui.py` | 清糊片窗口（联系表、勾选删除） | ~520 |
+| `modules/sr_suggest.py` | 连拍分组判定（快筛 + 深判） | ~490 |
+| `modules/sr_moon.py` | 月亮/小主体 ROI 堆栈 | ~460 |
+| `modules/exif_reader.py` | ExifTool/exifread 双引擎解析（含 exiftool 查找链） | ~380 |
+| `modules/exif_viewer.py` | EXIF 查看窗口（快门数） | ~360 |
+| `modules/color_grade.py` | 线性光 8 参数调色模板 | ~310 |
+| `modules/quad_compare.py` | 四格对比图（纯函数 + CLI） | ~310 |
+| `modules/align.py` | 帧间配准（相位相关 → ECC） | ~260 |
+| `modules/sr_archive.py` | SR 成品登记表（断点恢复） | ~220 |
+| `modules/compressor.py` | 压缩/缩放/目标体积后端 | ~190 |
+| `modules/sr_portrait.py` | 人像组闸（Haar 逐帧检测） | ~190 |
+| `modules/ui_common.py` | GUI 公共（主题、窗口居中） | ~80 |
+| `modules/super_res.py` | JPG 锐化/降噪（enhance_sharpness / denoise） | ~50 |
+| `modules/sr_profiles.py` | 性能/均衡/质量三档参数 | ~20 |
+
+**测试与工具**
+
+| 位置 | 用途 |
+|------|------|
+| `tests/` | 单元测试（442 项，全合成数据，`py -3 -m pytest -q`） |
+| `devtests/` | 一次性诊断/冒烟脚本（含 moon_metrics 锐度度量，被 sr_acceptance 懒加载） |
+| `docs/super_res/` | 超分算法文档与使用提示 |
+| `pkg/` | 打包元数据（setup.py / pyproject.toml，较陈旧） |
 
 ### 依赖关系
 
 ```
-photo_watermark.py
-├── config.py          (from config import *)
-├── PIL               (Image, ImageDraw, ImageFont)
-├── exifread          (EXIF元数据读取)
-├── argparse          (命令行解析)
-├── tkinter           (可选，文件选择对话框)
-└── pathlib           (路径处理)
+photo_watermark.py（根入口）
+├── config.py                      代码兜底（try-import，可缺失）
+├── modules/exif_viewer.py         顶层 try-import，缺了只禁用 EXIF 按钮
+├── modules/compressor.py          硬依赖（none 样式后端）
+├── modules/color_grade.py         硬依赖（调色模板）
+├── modules/ui_common.py           硬依赖（GUI 公共）
+└── 懒加载：modules/sr_gui.py → modules/{sr_suggest,sr_archive,sr_profiles,sr_process,...}
+           modules/blur_gui.py → modules/blur_cull → modules/exif_reader
+
+modules/sr_process.py
+├── align.py / super_res.py / sr_moon.py
+└── 可选重依赖：rawpy / opencv-python / tifffile / piexif / exifread / imagecodecs
+    （只影响超分功能；水印与清糊片 JPG 路径不需要）
 ```
+
+**运行时外部依赖**：ExifTool（exif_reader 查找链：`EXIFTOOL_PATH` 环境变量 →
+PyInstaller `_MEIPASS` → 脚本/exe 同目录（含 `exiftool/` 子目录，源码模式还兜底
+仓库根）→ PATH → 常见安装位置）。人像组闸的 Haar 级联来自 cv2 自带 data 目录
+（打包时由 spec 显式带上两个 xml）。
 
 ---
 
@@ -102,7 +203,8 @@ photo_watermark.py
 
 根据品牌自动匹配Logo文件。
 
-**品牌映射表：**
+**品牌映射表：**（节选，完整表见 `photo_watermark.py → get_logo_by_brand()`，
+含小米/华为/荣耀/苹果/大疆/三星/谷歌/vivo/OPPO 等手机与无人机品牌）
 ```python
 brand_logo_map = {
     'NIKON': 'nikon_logo.png',
@@ -114,7 +216,8 @@ brand_logo_map = {
     'OM DIGITAL': 'olympus_logo.png',  # OM System（前身奥林巴斯）
     'OM SYSTEM': 'olympus_logo.png',
     'PENTAX': 'pentax_logo.png',
-    'RICOH': 'pentax_logo.png',        # 宾得已被理光收购
+    'RICOH': 'ricoh_logo.png',         # 理光独立Logo
+    'LEICA': 'leica_logo.png',
     'PANASONIC': 'panasonic_logo.png',
 }
 ```
@@ -122,8 +225,8 @@ brand_logo_map = {
 **匹配逻辑：**
 1. 清理品牌名称（大写、去空格）
 2. 遍历映射表，检查品牌名是否包含关键字
-3. 返回第一个存在的Logo文件路径
-4. 未匹配则返回默认 Nikon Logo
+3. 返回第一个**存在**的 Logo 文件路径（文件缺失继续找下一个关键字）
+4. 未匹配到品牌或 Logo 缺失时返回空（**不使用 Logo**，不影响水印文字）
 
 ### 3. `auto_rotate_image(image: Image, orientation: int) -> Image`
 
@@ -206,21 +309,35 @@ positions = {
 
 ## 配置系统
 
-### 配置加载优先级
+### 三层配置（默认 ini → 个人 ini → 代码兜底）
+
+| 文件 | 作用 | 更新程序时 |
+|------|------|-----------|
+| `水印设置.ini` | 默认配置模板（带中文注释），随程序发布 | 随新版一起更新 |
+| `用户设置.ini` | 个人设置，设置窗口保存到这里（git 忽略） | 保留，不被覆盖 |
+| `config.py` | 代码兜底默认值（命令行/开发用） | 随新版一起更新 |
+
+加载顺序：**默认 ini → 个人 ini（覆盖）→ config.py 兜底**。设置窗口改的是个人 ini，
+更新程序只换 exe 和 `水印设置.ini`，个人设置不丢；新版新增的配置项自动用新默认值。
+
+超分窗口另有独立的 `sr_gui.ini`（线程数/归档开关等，git 忽略），锚定在 exe 或
+`sr_gui.py` 所在目录。
+
+### 命令行参数覆盖
 
 ```
-命令行参数 > config.py > 代码默认值
+命令行参数 > 三层 ini/config.py
 ```
 
-**实现方式：**
+**None 值处理：**
 ```python
-# photo_watermark.py
-try:
-    from config import *      # 优先加载 config.py
-except ImportError:
-    # config.py 不存在时使用代码默认值
-    DEFAULT_STYLE = 'strip'
-    ...
+# 命令行不指定时，argparse 默认为 None
+parser.add_argument('--border-color', default=None)
+
+# 传入函数时，None 表示使用配置默认值
+def apply_color_border(border_color=None):
+    if border_color is None:
+        border_color = BORDER_FRAME_COLOR  # 来自三层配置
 ```
 
 ### 参数传递机制
@@ -340,44 +457,50 @@ for img_file in image_files:
         统计 success_count / total
             │
             ▼
-        返回 (成功数, 总数)
+        返回 (成功数, 总数, 用时秒数)
 ```
 
 ---
 
 ## 打包说明
 
-### 使用 PyInstaller 打包
+### 标准流程（build_release.ps1 + photo_watermark.spec）
 
 ```bash
-# 安装 PyInstaller
-pip install pyinstaller
-
-# 打包为单文件 exe
-pyinstaller --onefile photo_watermark.py
-
-# 打包后需要手动复制：
-# - config.py
-# - logos/ 文件夹
+# 1. 升版本号：photo_watermark.py 顶部 VERSION
+# 2. 打包（自动读 VERSION，产物 dist\photo_watermark_<版本>.exe）
+powershell -NoProfile -ExecutionPolicy Bypass -File build_release.ps1 \
+    -Python "C:\Python路径\python.exe"
+# 3. 发布
+git push origin main
+git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z
 ```
 
-### 打包配置（pkg/pyproject.toml）
+脚本内部调用 `pyinstaller photo_watermark.spec -y --noconfirm`，把
+`dist\photo_watermark.exe` 复制为带版本号的文件名；`-RootSync` 可额外在根目录
+放一份固定名副本。
 
-```toml
-[project]
-name = "photo-watermark"
-version = "1.1.0"
-dependencies = ["Pillow>=10.0.0", "exifread>=3.0.0"]
+### spec 关键配置（photo_watermark.spec）
 
-[project.scripts]
-photo-watermark = "photo_watermark:main"
-```
+- **`pathex=['modules']`**：库模块都在 modules/ 下且为扁平 import，PyInstaller
+  靠这个路径做静态分析（懒加载的 sr_gui/sr_process 也靠它定位）。
+- **datas**：`logos/`、`水印设置.ini`、`input/demo_photo.jpg`、
+  `assets/wordmarks/`、`assets/fonts/`、本机 ExifTool 便携目录、人像闸的两个
+  Haar 级联 xml。
+- **hiddenimports**：`imagecodecs` 及其 JPEG/JXL 子模块（JXL 母版读写必需，
+  按需加载无法被自动发现）。
+- **excludes**：pandas/scipy/torch 等重库；numpy/cv2 不能排除（超分懒加载链需要）。
 
-### exe 使用注意事项
+### exe 用户的目录约定
 
-exe 用户需要将以下文件放在 exe 同目录：
-- `config.py`
-- `logos/` 文件夹（含所有 Logo 文件）
+exe 内已内嵌字体、字标、Logo 与默认配置；exe 旁放同名文件可覆盖自定义：
+- `config.py`、`水印设置.ini`（可选，`用户设置.ini` 首次保存设置时自动生成）
+- `logos/`、`assets/fonts/`、`assets/wordmarks/`（可选）
+
+### GitHub Actions
+
+`.github/workflows/build-release.yml` 在打 tag 后自动打包并出 Release 资产
+（依赖 requirements.txt，打包 zip 里附 config.py、水印设置.ini、logos）。
 
 ---
 
@@ -471,14 +594,31 @@ if not exif_data['datetime']:
 
 ---
 
-## 性能优化建议
+## 性能
 
-1. **批量处理** — 使用 `--input` 指定文件夹，避免逐张处理
-2. **JPEG 质量** — 非必要不使用 100，95 足够且文件更小
-3. **图片预处理** — 如需处理大量照片，可先缩小再添加水印
-4. **Logo 缓存** — Logo 文件在每次处理时重新加载，可考虑缓存
+### 已实现的并行
+
+| 链路 | 做法 | 实测 |
+|------|------|------|
+| 清糊片扫描（`blur_cull.score_frames`） | 首帧串行定预算，其余帧线程池并行解码打分（rawpy/cv2 释放 GIL）；内存闸按解码灰度 4 倍估每路峰值，灰度 >200MB 降到 4 路，封顶 8；帧对象只在主线程按序回填，进度语义与串行一致 | 24 张 12MP JPG：串行 1.44s → 并行 0.33s（**4.4×**），分数逐位一致（2026-11-23） |
+| 超分读帧/对齐/精修（`sr_process`） | 读帧并行按单帧尺寸封顶（45MP 一路峰值约 0.8GB，>200MB 收到 4 路）；对齐/精修/融合/DNG 压缩分阶段并行，融合块自适应（大输出自动 1024→512） | 45MP 真实组 3×+，32GB 内存安全（2026-11-11） |
+
+清糊片 CLI 加 `--workers`（默认 0=按 CPU 与剩余内存自动）；GUI 不传参数自动享受并行。
+
+### 已知串行点（有意保留）
+
+- **主程序批量水印**（`process_multiple_files` / `batch_process`）：逐张串行。
+  `process_single_image` 依赖全局配置（预览靠"临时覆盖全局配置 + 互斥锁"实现），
+  并行前需先把配置参数化，改动面中等；单批照片量大时收益可观，尚未做。
+- **超分判定**（`sr_suggest.scan_and_judge`）：逐组串行、组内样张顺序解码，
+  大文件夹判定时可感知，未并行。
+
+### 通用建议
+
+1. **JPEG 质量** — 非必要不使用 100，95 足够且文件更小
+2. **内存** — 质量档 24 帧 45MP RAW 的帧缓存约 6.6GB；程序只提示不自动降档
 
 ---
 
-*文档版本：v1.4.0*
-*最后更新：2026-07-26*
+*文档版本：v2.0.0*
+*最后更新：2026-11-23（对齐 modules/ 重构与并行扫描；更早内容见 git 历史）*
