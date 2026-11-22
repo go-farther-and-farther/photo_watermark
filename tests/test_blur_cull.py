@@ -325,3 +325,106 @@ def test_quota_never_marks_unscored():
     assert got["bad.RW2"] == bc.DEC_KEEP          # 永不删
     assert got["c.RW2"] == bc.DEC_EXTRA           # 锐度最低的保留档让位
     assert got["a.RW2"] == got["b.RW2"] == bc.DEC_KEEP
+
+
+# ---------- 并行打分 ----------
+
+def test_score_frames_parallel_matches_serial(monkeypatch):
+    """并行与串行的最终结果逐帧一致：分数、scored、EXIF 字段、进度顺序。
+
+    monkeypatch 的 decode_gray 用 time.sleep 放大解码耗时（真释放 GIL 的
+    语义），确保并行分支真的在跑而不是退化成串行。
+    """
+    import time as _time
+
+    def fake_decode(path):
+        _time.sleep(0.03)
+        return float(path.stem.replace('f', ''))  # 可从路径推出的确定性"图像"
+
+    def fake_sharpness(gray):
+        return gray * 10.0                        # score = 编号*10
+
+    def fake_meta(path, m=None):
+        return {'ts': float(path.stem.replace('f', '')), 'shutter': '1/250',
+                'iso': '100', 'fnum': '5.6', 'focal': '50.0 mm'}
+
+    monkeypatch.setattr(bc, "decode_gray", fake_decode)
+    monkeypatch.setattr(bc, "sharpness", fake_sharpness)
+    monkeypatch.setattr(bc, "read_meta", fake_meta)
+    frames = [bc.Frame(path=Path(f"f{i}.RW2")) for i in range(1, 9)]
+
+    bc.score_frames(frames, verbose=False, workers=1)
+    serial = [(f.ts, f.shutter, f.iso, f.fnum, f.focal, f.score, f.scored) for f in frames]
+
+    for f in frames:                              # 复位再并行跑一遍
+        f.ts, f.shutter, f.iso, f.fnum, f.focal = None, '-', '-', '-', '-'
+        f.score, f.scored = 0.0, False
+    seen = []
+    bc.score_frames(frames, verbose=False, workers=0,
+                    on_progress=lambda i, t, f: seen.append((i, f.name)))
+    parallel = [(f.ts, f.shutter, f.iso, f.fnum, f.focal, f.score, f.scored) for f in frames]
+
+    assert parallel == serial
+    assert seen == [(i, f"f{i}.RW2") for i in range(1, 9)]   # 进度顺序不变
+    assert [f.score for f in frames] == [i * 10.0 for i in range(1, 9)]
+
+
+def test_score_frames_actually_runs_parallel(monkeypatch):
+    """防假并行回归：计数器记录同时在解码的线程数，必须 ≥2。
+
+    若某天改动让并行分支退化（比如误在持锁状态下解码），此测试会失败。
+    """
+    import threading
+    import time as _time
+
+    lock = threading.Lock()
+    state = {'active': 0, 'max': 0}
+
+    def fake_decode(path):
+        with lock:
+            state['active'] += 1
+            state['max'] = max(state['max'], state['active'])
+        _time.sleep(0.05)
+        with lock:
+            state['active'] -= 1
+        return np.zeros((4, 4))
+
+    monkeypatch.setattr(bc, "decode_gray", fake_decode)
+    monkeypatch.setattr(bc, "sharpness", lambda g: 1.0)
+    monkeypatch.setattr(bc, "read_meta", lambda p, m=None: {'ts': None})
+    frames = [bc.Frame(path=Path(f"f{i}.RW2")) for i in range(6)]
+    bc.score_frames(frames, verbose=False, workers=0)
+    assert state['max'] >= 2, f"解码从未并发（峰值 {state['max']}）"
+    assert all(f.scored for f in frames)
+
+
+def test_score_frames_parallel_survives_decode_failure(monkeypatch):
+    """批量并行中某帧解码失败：该帧 scored=False 但 EXIF 仍回填（分组靠 ts），
+    其余帧不受影响；首帧失败时内存闸退回估算值，不影响后续帧。"""
+    def fake_decode(path):
+        if path.stem == 'bad':
+            raise IOError('模拟损坏文件')
+        return np.zeros((4, 4))
+
+    monkeypatch.setattr(bc, "decode_gray", fake_decode)
+    monkeypatch.setattr(bc, "sharpness", lambda g: 42.0)
+    monkeypatch.setattr(bc, "read_meta", lambda p, m=None: {'ts': 1.0, 'shutter': '1/60'})
+    frames = [bc.Frame(path=Path(n)) for n in ('bad', 'a1.RW2', 'a2.RW2')]
+    bc.score_frames(frames, verbose=False, workers=0)
+    assert [f.scored for f in frames] == [False, True, True]
+    assert all(f.ts == 1.0 and f.shutter == '1/60' for f in frames)  # 坏帧也有 ts
+    assert frames[0].score == 0.0
+
+
+def test_score_workers_negative_rejected():
+    """负并行数直接报错，与 sr_process._worker_count 口径一致。"""
+    with pytest.raises(ValueError):
+        bc._score_workers(-1, 4, 1024)
+
+
+def test_score_workers_caps_by_frame_size():
+    """超大帧（中画幅级别灰度 >200MB）并行收到 4 路，不把内存打满。"""
+    big = 300 * 1024 ** 2
+    assert bc._score_workers(0, 100, big) <= 4
+    assert bc._score_workers(0, 100, 1024) <= 8   # 小帧最多 8 路
+    assert bc._score_workers(0, 2, 1024) == 1     # 只有 1 个待并行任务

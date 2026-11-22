@@ -37,6 +37,7 @@ import os
 import re
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -221,30 +222,109 @@ def group_by_time(frames: Sequence[Frame], gap: float = DEFAULT_GAP) -> list[lis
     return groups
 
 
+def _available_memory_bytes() -> int | None:
+    """查询系统当前可用物理内存；失败时返回 None（调用方保守分配）。
+    口径与 sr_process._available_memory_bytes 相同。"""
+    try:
+        if os.name == 'nt':
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [
+                    (name, ctypes.c_ulonglong) for name in
+                    ('total', 'available', 'page_total', 'page_available',
+                     'virtual_total', 'virtual_available', 'extended')]
+
+            state = MemoryStatus()
+            state.length = ctypes.sizeof(state)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
+                return int(state.available)
+        else:
+            return int(os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE'))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def _score_workers(workers: int, n: int, frame_nbytes: int) -> int:
+    """打分并行量：内存闸 + 单帧尺寸封顶（模式同 sr_process._frame_read_workers）。
+
+    半尺寸解码一路的峰值约为最终灰度图的 4 倍（libraw 原始缓冲 + 半尺寸 RGB +
+    float64 灰度 + CV_64F 拉普拉斯各占一档）；45MP 一帧灰度约 180MB，8 路并发
+    峰值约 4GB。灰度超过 200MB（中画幅级别）收到 4 路。
+    不直接 import sr_process 的同款助手：那会把超分链路和 rawpy 硬依赖带进
+    清糊片（本模块对 rawpy 是懒加载，JPG-only 文件夹缺 rawpy 也能出分组报告）。
+    """
+    if frame_nbytes <= 0:
+        frame_nbytes = 96 * 1024 ** 2      # 尺寸未知（首帧解码失败）按 24MP 灰度估
+    bytes_per_worker = max(int(frame_nbytes * 4), 1)
+    cpu = os.cpu_count() or 4
+    requested = int(workers or 0)
+    if requested < 0:
+        raise ValueError('并行数不能为负数（0 表示自动）')
+    nw = min(requested or cpu, cpu, max(0, n - 1) or 1)
+    available = _available_memory_bytes()
+    if available is not None:
+        nw = min(nw, max(1, int(available * 0.6) // bytes_per_worker))
+    else:
+        nw = min(nw, 4)                    # 查不到可用内存：保守
+    nw = min(nw, 8)                        # 再多的并发只会抢内存带宽
+    if frame_nbytes > 200 * 1024 ** 2:
+        nw = min(nw, 4)
+    return max(1, nw)
+
+
 def score_frames(frames: Iterable[Frame], exifread_mod=None, verbose: bool = True,
-                 on_progress=None) -> None:
+                 on_progress=None, workers: int = 0) -> None:
     """逐帧解码打分，结果写回 frame.score。
 
-    on_progress(i, total, frame) 用于 GUI 把进度回填到界面（可选）。
+    解码（rawpy/cv2）释放 GIL，默认按剩余内存自动并行（模式同 sr_process 读帧
+    并行）；帧对象只在主线程按输入顺序回填，结果与串行一致。
+    on_progress(i, total, frame) 用于 GUI 把进度回填到界面（可选），按输入
+    顺序逐帧回调，与串行版的进度语义一致。
     """
     frames = list(frames)
     total = len(frames)
-    for i, f in enumerate(frames, 1):
-        meta = read_meta(f.path, exifread_mod)
+    if not total:
+        return
+
+    def _score_one(path: Path):
+        """工作线程内只做无副作用的读取与计算；帧回填由主线程完成。
+        末位的解码字节数只用于内存闸定预算，成败不取决于它（灰度取不到
+        时按 0，预算走估算值）。"""
+        meta = read_meta(path, exifread_mod)
+        gray = err = None
+        score, scored = 0.0, False
+        try:
+            gray = decode_gray(path)
+            score, scored = sharpness(gray), True
+        except Exception as e:                        # 解码失败不中断整批
+            err = e
+        return meta, score, scored, err, (getattr(gray, 'nbytes', 0) if gray is not None else 0)
+
+    def _assign(f: Frame, result, i: int) -> None:
+        meta, score, scored, exc, _nb = result
         f.ts, f.shutter, f.iso = meta.get('ts'), meta.get('shutter', '-'), meta.get('iso', '-')
         f.fnum, f.focal = meta.get('fnum', '-'), meta.get('focal', '-')
-        try:
-            f.score = sharpness(decode_gray(f.path))
-            f.scored = True
-        except Exception as exc:                      # 解码失败不中断整批
-            f.score = 0.0
-            f.scored = False
-            if verbose:
-                print(f'  [跳过] 解码失败 {f.name}: {exc}', flush=True)
+        f.score, f.scored = score, scored
+        if exc is not None and verbose:
+            print(f'  [跳过] 解码失败 {f.name}: {exc}', flush=True)
         if on_progress is not None:
             on_progress(i, total, f)
         if verbose:
             print(f'  [{i:>3}/{total}] {f.name}  锐度 {f.score:8.0f}', flush=True)
+
+    # 首帧串行：既是进度第 1 帧，也用它的解码尺寸给并行闸定预算（同 sr_process）
+    first = _score_one(frames[0].path)
+    _assign(frames[0], first, 1)
+    nw = _score_workers(workers, total, first[4])
+    if nw > 1:
+        with ThreadPoolExecutor(max_workers=nw) as ex:
+            for i, r in enumerate(ex.map(_score_one, (f.path for f in frames[1:])), 2):
+                _assign(frames[i - 1], r, i)
+    else:
+        for i, f in enumerate(frames[1:], 2):
+            _assign(f, _score_one(f.path), i)
 
 
 def assign_relative(groups: Sequence[Sequence[Frame]]) -> None:
@@ -435,14 +515,14 @@ def default_out_dir(folder: Path) -> Path:
 
 
 def build_frames(folder: Path, after=None, first=None, last=None,
-                 verbose: bool = True) -> list[Frame]:
+                 verbose: bool = True, workers: int = 0) -> list[Frame]:
     raws = filter_files(scan_folder(folder), after=after, first=first, last=last)
     if verbose:
         print(f'扫描 {folder}：{len(raws)} 张 RAW')
     if not raws:
         return []
     frames = [Frame(path=p) for p in raws]
-    score_frames(frames, verbose=verbose)
+    score_frames(frames, verbose=verbose, workers=workers)
     return frames
 
 
@@ -556,6 +636,8 @@ def parse_args(argv=None):
     ap.add_argument('--keep-jpg', action='store_true', help='保留同名 JPG，不跟着 RAW 一起删')
     ap.add_argument('--out', default=None, help='报告输出目录（默认 %TEMP%\\blur_cull\\<文件夹名>）')
     ap.add_argument('--quiet', action='store_true', help='不逐帧打印')
+    ap.add_argument('--workers', type=int, default=0,
+                    help='解码打分并行数（0=按 CPU 与剩余内存自动，默认 0）')
     return ap.parse_args(argv)
 
 
@@ -601,7 +683,7 @@ def main(argv=None) -> int:
         print(f'[警告] {"、".join(bad)} 的值末尾看不出编号，对应筛选不会生效'
               '（要形如 P1093278.RW2 或 1093278）')
     frames = build_frames(folder, after=after, first=args.first, last=args.last,
-                          verbose=not args.quiet)
+                          verbose=not args.quiet, workers=args.workers)
     if not frames:
         print('没有可处理的 RAW 文件（可用 --after/--first/--last 缩小范围）')
         return 0
