@@ -348,6 +348,7 @@ py modules\blur_cull.py "D:\Pictures\raw\109_PANA" --after P1093278.RW2 --apply
 | `--hard` | 关 | 永久删除，不进回收站 |
 | `--keep-jpg` | 关 | 保留同名 JPG，不跟着 RAW 一起删 |
 | `--out` | `%TEMP%\blur_cull\<文件夹名>` | 报告输出目录 |
+| `--workers` | 0 | 解码打分并行数（0=按 CPU 与剩余内存自动；超大帧自动降到 4 路防内存打满） |
 
 ## 支持的品牌
 
