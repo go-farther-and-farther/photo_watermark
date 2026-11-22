@@ -24,6 +24,7 @@ import cv2
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / 'modules'))
 
 DEFAULT_DNG = r'C:\Users\LQL\Pictures\raw\100NCZ_6\SR输出\dng测试3_adobe结构_2x.dng'
 DEFAULT_NEF = r'C:\Users\LQL\Pictures\raw\100NCZ_6\DSC_0015.NEF'

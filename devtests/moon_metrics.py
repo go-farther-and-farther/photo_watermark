@@ -27,6 +27,7 @@ def load_nef_linear(p, use_camera_wb=True):
 def load_dng(dng_path):
     import sys
     sys.path.insert(0, r'D:\Software files\photo_watermark')
+    sys.path.insert(0, r'D:\Software files\photo_watermark\modules')
     from sr_process import load_subifd_rgb
     a = load_subifd_rgb(dng_path)
     return a.astype(np.float32) / 65535.0

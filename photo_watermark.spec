@@ -13,7 +13,9 @@ _CASCADES = [os.path.join(_CV2_DATA, n) for n in
 
 a = Analysis(
     ['photo_watermark.py'],
-    pathex=[],
+    # exif_viewer/compressor/sr_gui 等库模块在 modules/ 下（扁平 import，
+    # 源码模式靠 photo_watermark.py 顶部的 sys.path 引导；打包时靠这里的 pathex）
+    pathex=['modules'],
     binaries=[],
     # 内嵌品牌Logo、默认配置、演示照片与艺术字体：单独发 exe 也能用（exe 旁有同名文件时优先用外面的，可自定义）
     # 完整版：内置整个 ExifTool 便携目录（ExifTool.exe 启动器 + exiftool_files 引擎），EXIF 查看全格式可靠解析

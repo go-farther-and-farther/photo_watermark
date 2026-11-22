@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'modules'))
 
 
 def test_selected_files_never_scan_the_parent_directory(tmp_path, monkeypatch):

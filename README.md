@@ -264,7 +264,7 @@ photo_watermark.exe input.jpg --style border --text "©2026 My Photo"
 pip install rawpy opencv-python numpy tifffile exifread piexif
 
 # 单组合成：指定连拍文件夹
-python sr_process.py --input ./raw_burst/ --output result.tif --scale 2
+python modules/sr_process.py --input ./raw_burst/ --output result.tif --scale 2
 
 # 批量：整个文件夹自动按拍摄时间分成多组连拍，逐组合成（GUI 同款逻辑）
 python sr_gui.py
@@ -317,13 +317,13 @@ python sr_gui.py
 
 ```bash
 # 只出报告，不删任何文件（默认就是这一步）
-py blur_cull.py "D:\Pictures\raw\109_PANA"
+py modules\blur_cull.py "D:\Pictures\raw\109_PANA"
 
 # 只看某张之后拍的（按文件名编号，不含该文件）
-py blur_cull.py "D:\Pictures\raw\109_PANA" --after P1093278.RW2
+py modules\blur_cull.py "D:\Pictures\raw\109_PANA" --after P1093278.RW2
 
 # 确认报告后真删（进回收站，可恢复；同名 JPG 一起删）
-py blur_cull.py "D:\Pictures\raw\109_PANA" --after P1093278.RW2 --apply
+py modules\blur_cull.py "D:\Pictures\raw\109_PANA" --after P1093278.RW2 --apply
 ```
 
 不想敲命令就把文件夹拖到 `清糊片.bat` 上：它先跑一遍报告，问过你再删。
@@ -576,9 +576,16 @@ WORDMARK_TEXT_SHADOW = True            # 柔和阴影（白字在亮背景上推
 
 ```
 photo_watermark/
-├── photo_watermark.exe    # 可执行文件（Windows）
-├── photo_watermark.py     # 主程序（源码）
-├── config.py              # 配置文件
+├── photo_watermark.py     # 主程序（源码入口）
+├── sr_gui.py              # 超分窗口（主程序「🔬 超分」按钮打开，也可 python sr_gui.py 单独运行）
+├── config.py              # 代码默认配置
+├── modules/               # 库模块（核心实现都在这里，扁平 import，入口负责把目录加进 sys.path）
+│   ├── sr_process.py      #   超分全链路（CLI 可单独跑）
+│   ├── sr_moon.py         #   月亮/小主体 ROI 堆栈
+│   ├── blur_cull.py       #   糊片清理 CLI（连拍分组 + 相对锐度，糊的移入回收站）
+│   ├── blur_gui.py        #   糊片清理窗口
+│   ├── exif_viewer.py     #   EXIF 查看窗口（快门数）
+│   └── align.py / color_grade.py / compressor.py / exif_reader.py / quad_compare.py / ui_common.py …
 ├── logos/                  # Logo文件夹
 │   ├── nikon_logo.png
 │   ├── canon_logo.png
@@ -590,14 +597,17 @@ photo_watermark/
 │   └── panasonic_logo.jpeg
 ├── assets/fonts/           # 艺术字体（内置 Montserrat-Italic.ttf、PlayfairDisplay-Italic.ttf，均 SIL OFL）
 ├── assets/wordmarks/       # 官方LOGO字标（16品牌透明PNG，wordmark 样式第一行用）
-├── blur_cull.py           # 糊片清理（连拍分组 + 相对锐度，糊的移入回收站）
+├── tests/                 # 单元测试（py -3 -m pytest -q）
+├── docs/                  # 文档
+│   ├── TECHNICAL.md       #   技术文档（开发者参考）
+│   ├── super_res/         #   超分算法与使用文档
+│   └── AUTHORS.md         #   作者与致谢
 ├── 清糊片.bat             # 糊片清理的拖拽入口（先出报告再问你要不要删）
 ├── pkg/                   # 打包配置（开发者用）
 │   ├── setup.py
 │   └── pyproject.toml
 ├── requirements.txt       # 依赖
 ├── README.md              # 说明文档
-├── TECHNICAL.md           # 技术文档（开发者参考）
 ├── LICENSE                # 许可证
 └── .gitignore             # Git忽略文件
 ```
@@ -616,7 +626,7 @@ MIT License
 
 ## 开发者文档
 
-如需参与开发或了解项目内部实现，请参考 [TECHNICAL.md](TECHNICAL.md)，包含：
+如需参与开发或了解项目内部实现，请参考 [TECHNICAL.md](docs/TECHNICAL.md)，包含：
 
 - 架构概述和模块说明
 - 核心函数详解

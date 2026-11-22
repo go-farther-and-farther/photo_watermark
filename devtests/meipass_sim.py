@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'modules'))
 
 EXTRACT = ROOT / '_exe_t1' / 'extract'
 SAMPLE_NEF = r'D:\photo\raw\Z6_101\DSC_0299.NEF'

@@ -9,6 +9,7 @@ import tkinter as tk
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'modules'))
 
 import blur_cull as bc  # noqa: E402
 import blur_gui  # noqa: E402

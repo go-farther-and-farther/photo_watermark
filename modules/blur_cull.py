@@ -22,9 +22,9 @@
 
 用法
 ----
-    py blur_cull.py "C:\\Pictures\\raw\\109_PANA"                     # 只出报告
-    py blur_cull.py "C:\\Pictures\\raw\\109_PANA" --after P1093278.RW2 # 只处理这之后
-    py blur_cull.py "C:\\Pictures\\raw\\109_PANA" --apply              # 真删（回收站）
+    py modules\blur_cull.py "C:\\Pictures\\raw\\109_PANA"                     # 只出报告
+    py modules\blur_cull.py "C:\\Pictures\\raw\\109_PANA" --after P1093278.RW2 # 只处理这之后
+    py modules\blur_cull.py "C:\\Pictures\\raw\\109_PANA" --apply              # 真删（回收站）
 
 默认 dry-run，不动任何文件；报告与联系表写到 %TEMP%\\blur_cull\\<文件夹名>\\。
 """
@@ -563,9 +563,9 @@ USAGE = """糊片清理：连拍里明显糊的帧移入回收站
 
 把照片文件夹拖到 清糊片.bat 上，或者命令行：
 
-    py blur_cull.py "D:\\Pictures\\raw\\109_PANA"                     只出报告
-    py blur_cull.py "D:\\Pictures\\raw\\109_PANA" --after P1093278.RW2 只看这张之后
-    py blur_cull.py "D:\\Pictures\\raw\\109_PANA" --apply              真删
+    py modules\blur_cull.py "D:\\Pictures\\raw\\109_PANA"                     只出报告
+    py modules\blur_cull.py "D:\\Pictures\\raw\\109_PANA" --after P1093278.RW2 只看这张之后
+    py modules\blur_cull.py "D:\\Pictures\\raw\\109_PANA" --apply              真删
 
 默认 dry-run。判据：同场景连拍（默认 30 秒内、2 张以上）组内相对锐度
 低于 --ratio（默认 0.80）判糊；单张孤立的照片不会被判糊。

@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'modules'))
 
 cv2 = __import__('cv2') if True else None  # noqa: E402
 piexif = __import__('piexif')  # noqa: E402

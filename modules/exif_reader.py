@@ -62,6 +62,11 @@ def find_exiftool() -> str:
         base = Path(__file__).resolve().parent
     candidates.append(base / 'exiftool.exe')
     candidates.append(base / 'exiftool' / 'exiftool.exe')
+    if not getattr(sys, 'frozen', False):
+        # 源码模式本文件在 modules/ 下，仓库根（modules 的上级）也可能放 exiftool/
+        root = base.parent
+        candidates.append(root / 'exiftool.exe')
+        candidates.append(root / 'exiftool' / 'exiftool.exe')
 
     # 4. PATH
     which = shutil.which('exiftool')

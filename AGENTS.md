@@ -28,7 +28,7 @@ git tag -a v2.2.2 -m "v2.2.2 ..." && git push origin v2.2.2
 ## 代码与测试
 
 - 解释器：`py -3`（系统 Python 3.12，装了 rawpy/cv2/tifffile/piexif；仓库 `.venv` 里没有 rawpy）
-- 提交前跑全量：`py -3 -m pytest -q`（当前 392 项；GUI 项建议用独立桌面跑，
+- 提交前跑全量：`py -3 -m pytest -q`（当前 437 项；GUI 项建议用独立桌面跑，
   见 `分析输出/后台全量测试.py`）
 - 注释、docstring、提交信息一律中文；提交信息写清"改了什么 + 为什么 + 实测数据"
 - 新功能配单测，放在 `tests/`，用合成数据，不依赖真实 RAW
@@ -37,9 +37,10 @@ git tag -a v2.2.2 -m "v2.2.2 ..." && git push origin v2.2.2
 
 - **月亮 / 小主体（超分、堆栈、锐度度量）动手前先读 `devdocs/月面锐度度量.md`**：
   度量口径、已知坑（交点搜索窗、中文路径、warpAffine 求逆、2x 尺度）、以及每批素材的存档结论。
-- 已有实现，直接 import，缺什么补什么，不要另写平行脚本：
-  `sr_moon.py`（`detect_bright_subject` / `estimate_psf_sigma` / `select_lucky` / `fuse_rois` /
-  `wavelet_sharpen`）、`sr_process.py`（全链路）、`devtests/moon_metrics.py`（ESF/σ/噪声测量）、
+- 已有实现，直接 import，缺什么补什么，不要另写平行脚本（库模块都在 `modules/` 下，
+  源码运行时由入口 `photo_watermark.py` / `sr_gui.py` 顶部的 sys.path 引导加载）：
+  `modules/sr_moon.py`（`detect_bright_subject` / `estimate_psf_sigma` / `select_lucky` / `fuse_rois` /
+  `wavelet_sharpen`）、`modules/sr_process.py`（全链路）、`devtests/moon_metrics.py`（ESF/σ/噪声测量）、
   `devtests/sr_resolution.py`。
 - 每批素材的数字和结论在该批 `说明.md`（`Pictures\raw\SR输出\<批次>\`）。**拿它当基线，别重新推一遍。**
 

@@ -13,6 +13,7 @@ import numpy as np
 import cv2
 
 sys.path.insert(0, r'D:\Software files\photo_watermark')
+sys.path.insert(0, r'D:\Software files\photo_watermark\modules')
 import sr_process
 import sr_moon
 from align import read_raw_as_gray
