@@ -2194,6 +2194,39 @@ def get_demo_photo() -> str:
     return str(candidates[0]) if candidates else ''
 
 
+def pick_preview_photo(paths):
+    """从已选路径中找第一张可预览的图片（文件或文件夹内第一张）。
+
+    只认 SUPPORTED_FORMATS 后缀；RAW 等本工具不支持的格式不参与——
+    找不到返回 None，由调用方决定回退示例图还是提示用户（预览区
+    据此显示提示，避免"选了 RAW 却静默切回示例图"让人困惑）。
+    """
+    for p in (paths or []):
+        pp = Path(p)
+        if pp.is_file() and pp.suffix.lower() in SUPPORTED_FORMATS:
+            return str(pp)
+        if pp.is_dir():
+            for ext in SUPPORTED_FORMATS:
+                hits = sorted(pp.glob(f'*{ext}')) + sorted(pp.glob(f'*{ext.upper()}'))
+                if hits:
+                    return str(hits[0])
+    return None
+
+
+def preview_note_text(picked, has_selection: bool) -> str:
+    """预览区说明文字。
+
+    picked 为 pick_preview_photo 的结果：None 表示已选内容里没有可预览
+    的图片（如选了 RAW 或全是 RAW 的文件夹），此时明确告知用户预览
+    暂用示例图，而不是无声无息地换图。"""
+    if not has_selection:
+        return '未选照片时自动使用示例照片预览'
+    if picked:
+        return f'预览照片：{Path(picked).name}'
+    return ('所选内容没有可预览的图片（RAW 等格式不支持），'
+            '预览暂用示例图')
+
+
 def render_preview(
     photo_path: str,
     styles: list,
@@ -3321,25 +3354,16 @@ def select_paths_gui(on_process=None) -> tuple:
     # photo_img: {style: PhotoImage} 保持引用；pending: 防抖 after id
     pv_state = {'seq': 0, 'photo': get_demo_photo(), 'photo_img': {}, 'pending': None,
                 'view': 'all', 'single_style': ''}
+    # 预览区说明文字（动态：未选 / 预览中 / 选了不支持的格式）。固定 name 方便
+    # 冒烟脚本用 getvar 读取
+    pv_note_var = tk.StringVar(master=root, name='pv_note_var',
+                               value=preview_note_text(None, False))
     pv_placeholder_ids = {}  # style -> '未勾选' 文字 item id
     pv_cells = {}            # style -> (canvas, caption_label)
     pv_img_ids = {}          # style -> canvas item id
 
     def _checked_styles():
         return [k for k, _, _ in styles if style_vars[k].get()] or ['strip']
-
-    def _first_photo():
-        """从已选路径中找第一张可预览的图片（文件或文件夹内第一张）"""
-        for p in (result['paths'] or []):
-            pp = Path(p)
-            if pp.is_file() and pp.suffix.lower() in SUPPORTED_FORMATS:
-                return str(pp)
-            if pp.is_dir():
-                for ext in SUPPORTED_FORMATS:
-                    hits = sorted(pp.glob(f'*{ext}')) + sorted(pp.glob(f'*{ext.upper()}'))
-                    if hits:
-                        return str(hits[0])
-        return get_demo_photo()
 
     def _sync_single_style():
         """确保单个视图的样式是已勾选的，并刷新下拉列表"""
@@ -3490,7 +3514,10 @@ def select_paths_gui(on_process=None) -> tuple:
         pv_single_cv.itemconfig(pv_single_img_id, image=photo)
 
     def update_preview_photo():
-        pv_state['photo'] = _first_photo()
+        picked = pick_preview_photo(result['paths'])
+        pv_state['photo'] = picked or get_demo_photo()
+        # 选了 RAW 等不支持格式时显式提示（原来静默回退示例图，让人误以为选上的照片预览不了）
+        pv_note_var.set(preview_note_text(picked, bool(result['paths'])))
         refresh_main_preview()
 
     # ===== 全屏预览 =====
@@ -4104,7 +4131,7 @@ def select_paths_gui(on_process=None) -> tuple:
     pv_single_cv.pack()
     pv_single_img_id = pv_single_cv.create_image(310, 280, image='')
 
-    ttk.Label(pv_panel, text="未选照片时自动使用示例照片预览",
+    ttk.Label(pv_panel, textvariable=pv_note_var,
               style='Desc.TLabel').pack(anchor='w', pady=(6, 0))
 
     # 初始化预览视图（只勾了一种样式 → 自动单个视图）并首次渲染
