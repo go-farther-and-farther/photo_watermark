@@ -49,7 +49,8 @@ def _load_moon_metrics():
     global _MOON_METRICS
     if _MOON_METRICS is None:
         import sys
-        p = str(Path(__file__).resolve().parent / 'devtests')
+        # 本文件在 modules/ 下，devtests/ 是它的上上级目录
+        p = str(Path(__file__).resolve().parent.parent / 'devtests')
         if p not in sys.path:
             sys.path.insert(0, p)
         import moon_metrics

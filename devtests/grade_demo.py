@@ -6,6 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, r'D:\Software files\photo_watermark')
+sys.path.insert(0, r'D:\Software files\photo_watermark\modules')
 import color_grade as cg
 
 ROOT = Path(r'D:\Software files\photo_watermark')

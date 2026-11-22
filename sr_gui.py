@@ -37,11 +37,17 @@ import time
 import traceback
 from pathlib import Path
 
+# 库模块在 modules/ 下（扁平 import，见 photo_watermark.py 顶部同款引导），
+# 必须在首次 import ui_common 之前加进 sys.path
+_MODULES_DIR = str(Path(__file__).resolve().parent / 'modules')
+if os.path.isdir(_MODULES_DIR) and _MODULES_DIR not in sys.path:
+    sys.path.insert(0, _MODULES_DIR)
+
+sys.path.insert(0, str(Path(__file__).parent))
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
 from ui_common import apply_theme, place_window
 
-sys.path.insert(0, str(Path(__file__).parent))
 import sr_suggest
 from sr_suggest import scan_and_judge
 from sr_archive import burst_name

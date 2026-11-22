@@ -12,13 +12,13 @@
 pip install rawpy opencv-python numpy tifffile imagecodecs exifread piexif
 
 # 运行（省略 --output 时写在原片旁，按起止文件名命名）
-python sr_process.py --input ./你的RAW文件夹/ --output result.tif
+python modules/sr_process.py --input ./你的RAW文件夹/ --output result.tif
 ```
 
 ## 命令行参数
 
 ```bash
-python sr_process.py \
+python modules/sr_process.py \
   --input ./raw_burst/ \       # 输入文件夹（支持 RAW/JPG/PNG/TIFF）
   --output result.tif \         # 输出路径；省略时写在原片旁 <起止名>_2x.dng/.jpg
   --profile balanced \          # 性能/均衡/质量三档（默认均衡）
@@ -69,7 +69,7 @@ RAW 连拍可取消超分窗口的「出 JPG 预览」，CLI 对应 `--no-jpg`�
 画面与噪声，不能保证每组或每种分辨率都落在固定 MB 数内。
 
 ```bash
-python sr_process.py --input ./raw_burst/ --output ./result.tif --archive --keep-raw 2
+python modules/sr_process.py --input ./raw_burst/ --output ./result.tif --archive --keep-raw 2
 # 兼容模式：--dng-compression none
 ```
 

@@ -9,6 +9,7 @@ import pytest
 from PIL import Image, ImageOps, PngImagePlugin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'modules'))
 
 
 @pytest.fixture

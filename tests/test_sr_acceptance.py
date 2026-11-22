@@ -19,6 +19,7 @@ import cv2
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'modules'))
 pytest.importorskip('cv2')
 pytest.importorskip('tifffile')
 

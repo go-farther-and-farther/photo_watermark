@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, r'D:\Software files\photo_watermark')
+sys.path.insert(0, r'D:\Software files\photo_watermark\modules')
 
 import tkinter as tk
 

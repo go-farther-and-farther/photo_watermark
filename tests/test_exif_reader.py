@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
 """exif_reader 核心解析逻辑单元测试"""
 import os
+import sys
 from pathlib import Path
 
 import pytest
+
+# 仓库根 + modules/（exif_reader 等库模块在 modules/ 下）
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / 'modules'))
 
 from exif_reader import (
     find_exiftool,
@@ -13,7 +19,6 @@ from exif_reader import (
     _read_with_exifread,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 JPEG_PATH = PROJECT_ROOT / "input" / "demo_photo.jpg"
 # NEF 样张取自本机照片库（快门数只存在于 RAW MakerNote，JPEG 无法覆盖该路径）；
 # 文件缺失时相关用例自动 skip（见 needs_nef），不影响其余测试。

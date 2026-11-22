@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'modules'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 pytest.importorskip('cv2')
 pytest.importorskip('tifffile')

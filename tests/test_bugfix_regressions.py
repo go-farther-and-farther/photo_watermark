@@ -14,6 +14,7 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / 'modules'))
 
 SONY_JPG = PROJECT_ROOT / "input" / "Sony.JPG"
 needs_sony = pytest.mark.skipif(not SONY_JPG.exists(), reason="缺少 Sony 测试样张")
@@ -153,11 +154,17 @@ def _build_startup_project(tmp_path, user_ini_lines):
     而磁盘上的真实文件内容不受此限制。"""
     proj = tmp_path / "_startup_proj"
     proj.mkdir(exist_ok=True)
-    for fname in ("photo_watermark.py", "compressor.py", "color_grade.py",
-                  "config.py", "ui_common.py", "水印设置.ini"):
+    # 与仓库布局一致：入口和配置在根目录，库模块在 modules/ 子目录
+    for fname in ("photo_watermark.py", "config.py", "水印设置.ini"):
         src = PROJECT_ROOT / fname
         if src.exists():
             shutil.copy(src, proj / fname)
+    mod = proj / "modules"
+    mod.mkdir(exist_ok=True)
+    for fname in ("compressor.py", "color_grade.py", "ui_common.py"):
+        src = PROJECT_ROOT / "modules" / fname
+        if src.exists():
+            shutil.copy(src, mod / fname)
 
     sections = {}
     for section, key, value in user_ini_lines:

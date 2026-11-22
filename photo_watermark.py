@@ -30,6 +30,12 @@ except ImportError:
     print("错误: 请安装 exifread 库 - pip install exifread")
     sys.exit(1)
 
+# 库模块目录（exif_viewer / compressor / color_grade 等在 modules/ 下，
+# 沿用扁平 import，需先把该目录加进 sys.path；打包 exe 时由 spec 的 pathex 覆盖）
+_MODULES_DIR = str(Path(__file__).resolve().parent / 'modules')
+if os.path.isdir(_MODULES_DIR) and _MODULES_DIR not in sys.path:
+    sys.path.insert(0, _MODULES_DIR)
+
 # EXIF 查看窗口（快门数等），与主程序解耦的独立模块
 try:
     from exif_viewer import open_exif_window
