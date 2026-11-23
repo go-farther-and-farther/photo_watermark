@@ -2250,6 +2250,39 @@ def preview_styles(checked):
     return [k for k, _, _ in STYLE_OPTIONS if k in checked_set and k != 'none']
 
 
+def grid_shape_auto(n: int, aspect) -> tuple[int, int]:
+    """全部视图网格形状：按照片方向自动决定行列（横图→上下堆叠、
+    竖图→左右并排），让格子形状贴近照片、图片显示更大。
+
+    aspect = 照片宽/高；None（未知）回退到 grid_shape 的均衡布局。
+    1 个 → 1×1；2 个横图 → 2行1列（上下），2 个竖图 → 1行2列（左右）；
+    3 个以上横图 → 行数=ceil(n/2)、2 列；竖图 → 2 行、列数=ceil(n/2)。"""
+    n = max(0, int(n))
+    if n == 0:
+        return 0, 0
+    if n == 1:
+        return 1, 1
+    if aspect is None:
+        return grid_shape(n)
+    landscape = float(aspect) >= 1.0
+    if n == 2:
+        return (2, 1) if landscape else (1, 2)
+    if landscape:
+        return (n + 1) // 2, 2
+    return 2, (n + 1) // 2
+
+
+def fit_aspect_box(box_w: float, box_h: float, aspect) -> tuple[float, float]:
+    """在 box 内取照片长宽比的最大内接矩形（画布贴照片形状，消除空框）。
+
+    aspect None（未知）时直接返回整个 box。"""
+    if not aspect or box_w <= 0 or box_h <= 0:
+        return box_w, box_h
+    aspect = max(0.2, min(5.0, float(aspect)))
+    w = min(box_w, box_h * aspect)
+    return w, w / aspect
+
+
 def render_preview(
     photo_path: str,
     styles: list,
@@ -3388,7 +3421,8 @@ def select_paths_gui(on_process=None) -> tuple:
     # ===== 右侧实时预览（全部视图 2 列网格 / 单个视图大图） =====
     # photo_img: {style: PhotoImage} 保持引用；pending: 防抖 after id
     pv_state = {'seq': 0, 'photo': get_demo_photo(), 'photo_img': {}, 'pending': None,
-                'view': 'all', 'single_style': ''}
+                'view': 'all', 'single_style': '', 'shown': [],
+                'photo_aspect': None, 'grid_rows': 0, 'grid_cols': 0}
     # 预览区说明文字（动态：未选 / 预览中 / 选了不支持的格式）。固定 name 方便
     # 冒烟脚本用 getvar 读取
     pv_note_var = tk.StringVar(master=root, name='pv_note_var',
@@ -3590,9 +3624,23 @@ def select_paths_gui(on_process=None) -> tuple:
     def update_preview_photo():
         picked = pick_preview_photo(result['paths'])
         pv_state['photo'] = picked or get_demo_photo()
+        # 照片长宽比决定全部视图的行列方向（横图上下堆、竖图左右排）；
+        # 只读图片头取尺寸，几乎零开销；读不到回退均衡布局
+        pv_state['photo_aspect'] = _image_aspect(pv_state['photo'])
         # 选了 RAW 等不支持格式时显式提示（原来静默回退示例图，让人误以为选上的照片预览不了）
         pv_note_var.set(preview_note_text(picked, bool(result['paths'])))
-        refresh_main_preview()
+        _relayout_grid()
+
+    def _image_aspect(path):
+        """照片宽/高；读不到返回 None（布局回退均衡模式）。"""
+        if not path:
+            return None
+        try:
+            with Image.open(path) as im:
+                w, h = im.size
+            return (w / h) if h else None
+        except Exception:
+            return None
 
     # ===== 全屏预览 =====
     fs_state = {'win': None, 'img': None, 'idx': 0}
@@ -3896,18 +3944,20 @@ def select_paths_gui(on_process=None) -> tuple:
     # （函数在此提前定义；pv_cells 等名字在调用时解析，届时已构建完成）
     _normal_geom = {'value': None}
 
-    def _set_grid_canvas_size(new_w, new_h):
-        """统一设置全部视图 2xN 网格画布尺寸并居中图片/占位文字"""
+    def _set_grid_canvas_size(box_w, box_h):
+        """全部视图：画布取格内「照片长宽比的最大内接矩形」并居中图片。
+
+        画布贴照片形状（横图宽扁、竖图窄高），不再出现又高又窄的空格子；
+        图片由 make_preview_photoimage 按同一比例缩放，铺满画布。"""
         nonlocal pv_grid_canvas_h, pv_grid_canvas_w
+        aspect = pv_state.get('photo_aspect')
+        new_w, new_h = fit_aspect_box(box_w, box_h, aspect)
         if new_w <= 0 or new_h <= 0:
             return
-        pv_grid_canvas_w, pv_grid_canvas_h = new_w, new_h
+        pv_grid_canvas_w, pv_grid_canvas_h = int(new_w), int(new_h)
         for key, (cv, _cap) in pv_cells.items():
-            cv.configure(width=new_w, height=new_h)
-            cv.coords(pv_img_ids[key], new_w // 2, new_h // 2)
-            ph_id = pv_placeholder_ids.get(key)
-            if ph_id is not None:
-                cv.coords(ph_id, new_w // 2, new_h // 2)
+            cv.configure(width=pv_grid_canvas_w, height=pv_grid_canvas_h)
+            cv.coords(pv_img_ids[key], pv_grid_canvas_w // 2, pv_grid_canvas_h // 2)
 
     def toggle_fullscreen():
         """全屏/还原；内容自适应统一由 <Configure> 事件处理"""
@@ -4155,11 +4205,8 @@ def select_paths_gui(on_process=None) -> tuple:
     _grid_hint = ttk.Label(pv_grid_frame, text='勾选上方样式后此处显示预览',
                            style='Desc.TLabel', padding=(0, 30))
 
-    def _relayout_grid():
-        """全部视图只排参与预览的勾选样式（无水印(仅压缩)不占格子）：
-        1 个→整幅大图，2 个→一行两格，3-4 个→2×2……最多 6 格（2×3）。"""
-        shown = _preview_checked()
-        rows, cols = grid_shape(len(shown))
+    def _place_grid(rows, cols, shown):
+        """把参与预览的样式摆到 rows×cols 网格；空列表显示提示文案。"""
         pv_state['grid_rows'], pv_state['grid_cols'] = rows, cols
         for f in _cell_frames.values():
             f.grid_remove()
@@ -4168,11 +4215,19 @@ def select_paths_gui(on_process=None) -> tuple:
             _grid_hint.config(text=('「无水印(仅压缩)」不改变照片本体，没有可预览的效果' if raw
                                     else '勾选上方样式后此处显示预览'))
             _grid_hint.grid(row=0, column=0, padx=6, pady=4)
-        else:
-            _grid_hint.grid_remove()
-            for i, k in enumerate(shown):
-                _cell_frames[k].grid(row=i // cols, column=i % cols, padx=6, pady=4, sticky='n')
-        # 行数变了，画布尺寸要按新行列数重算：清缓存强制 _fit 重跑
+            return
+        _grid_hint.grid_remove()
+        for i, k in enumerate(shown):
+            _cell_frames[k].grid(row=i // cols, column=i % cols, padx=6, pady=4, sticky='n')
+
+    def _relayout_grid():
+        """全部视图只排参与预览的勾选样式；行列方向按照片长宽比自动决定
+        （横图→上下堆叠，竖图→左右并排），画布贴合照片形状。"""
+        shown = _preview_checked()
+        pv_state['shown'] = shown
+        rows, cols = grid_shape_auto(len(shown), pv_state.get('photo_aspect'))
+        _place_grid(rows, cols, shown)
+        # 行列可能变了，画布尺寸要按新形状重算：清缓存强制 _fit 重跑
         _fit_state['size'] = None
         _fit_preview_to_window()
 
@@ -4189,14 +4244,18 @@ def select_paths_gui(on_process=None) -> tuple:
                 return
             _fit_state['size'] = (pw, ph)
             if pv_state['view'] == 'all':
+                shown = pv_state.get('shown') or []
+                # 按面板实际形状重算行列（窗口拉高拉宽会翻转方向）：
+                # 横图→上下堆叠、竖图→左右并排；与 _relayout_grid 用同一纯函数
+                rows, cols = grid_shape_auto(len(shown), pv_state.get('photo_aspect'))
+                if (rows, cols) != (pv_state.get('grid_rows'), pv_state.get('grid_cols')):
+                    _place_grid(rows, cols, shown)
                 # 面板内固定占用：视图切换行 ≈40px、底部说明 ≈25px、边距 ≈25px；
                 # 每行图注/画布边距 ≈43px；顶部占用多留 10px 余量，
                 # 防止最大化/全屏时最后一行贴着窗口底被裁掉
-                cols = pv_state.get('grid_cols') or 2
-                rows = pv_state.get('grid_rows') or 1
-                new_w = max(200, pw - 44) if cols == 1 else max(200, (pw - 44) // 2)
-                new_h = max(90, (ph - 100) // rows - 43)
-                _set_grid_canvas_size(new_w, new_h)
+                box_w = max(200, pw - 44) if cols == 1 else max(200, (pw - 44) // 2)
+                box_h = max(90, (ph - 100) // rows - 43)
+                _set_grid_canvas_size(box_w, box_h)
             else:
                 # 单个视图：减去视图切换行、样式下拉行、底部说明与边距
                 new_w = max(320, pw - 30)
@@ -4241,6 +4300,7 @@ def select_paths_gui(on_process=None) -> tuple:
 
     # 初始化预览视图（只勾了一种样式 → 自动单个视图）并首次渲染
     _sync_single_style()
+    pv_state['photo_aspect'] = _image_aspect(pv_state['photo'])
     _relayout_grid()                  # 首排：只摆默认勾选的样式
     if len(_preview_checked()) == 1:
         _apply_view('single')

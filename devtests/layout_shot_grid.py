@@ -87,12 +87,51 @@ def main():
                     out.append((cv.winfo_width(), cv.winfo_height()))
             return out
 
+        def _grid_rc(self):
+            """已摆放格子的 (用过几行, 用过几列)。"""
+            frames = [f for f in _walk(self, lambda c: isinstance(c, ttk.Frame)
+                       and c.winfo_children()
+                       and isinstance(c.winfo_children()[0], tk.Canvas)) if f.grid_info()]
+            if not frames:
+                return 0, 0
+            rows = {f.grid_info()['row'] for f in frames}
+            cols = {f.grid_info()['column'] for f in frames}
+            return len(rows), len(cols)
+
+        def _cv_aspect(self):
+            geo = self._cells_geo()
+            if not geo:
+                return 0
+            w, h = geo[0]
+            return (w / h) if h else 0
+
+        def _demo_aspect(self):
+            from PIL import Image
+            with Image.open(PROJECT_ROOT / 'input' / 'demo_photo.jpg') as im:
+                return im.width / im.height
+
         def _s1(self):
             self.deiconify()
             checked, n_cells = _snapshot(self)
-            _check('初始格子数=勾选数', n_cells == len(checked),
+            _check('初始格子数=预览样式数', n_cells == len([c for c in checked if c != '无水印(仅压缩)']),
                    f'勾{len(checked)}个 格{n_cells}个 geo={self._cells_geo()[:2]}')
             _shot(self, 'layout_grid_默认勾选.png')
+            # 恰好两张横图（示例照 1.5:1）→ 应上下堆叠（2行1列），画布贴照片比例
+            for cb in _walk(self, lambda c: isinstance(c, ttk.Checkbutton)
+                            and str(c.cget('text')) in STYLE_LABELS):
+                want = str(cb.cget('text')) in ('白底条形', '半透明')
+                if cb.instate(['selected']) != want:
+                    cb.invoke()
+            self.after(1500, self._s2h)
+
+        def _s2h(self):
+            checked, n_cells = _snapshot(self)
+            rc = self._grid_rc()
+            _check('2张横图=上下堆叠', len(checked) == 2 and n_cells == 2 and rc == (2, 1),
+                   f'勾{len(checked)} 格{n_cells} 行列{rc}')
+            asp, want = self._cv_aspect(), self._demo_aspect()
+            _check('画布贴照片比例', abs(asp - want) <= 0.1, f'画布{asp:.3f} vs 照片{want:.3f}')
+            _shot(self, 'layout_grid_2横图上下.png')
             for cb in _walk(self, lambda c: isinstance(c, ttk.Checkbutton)
                             and str(c.cget('text')) in STYLE_LABELS):
                 if not cb.instate(['selected']):
@@ -101,9 +140,12 @@ def main():
 
         def _s2(self):
             checked, n_cells = _snapshot(self)
-            # 无水印(仅压缩)不参与预览：全勾 7 个 → 6 格（2×3）
-            _check('全勾7个显示6格', len(checked) == 7 and n_cells == 6,
-                   f'勾{len(checked)} 格{n_cells}')
+            # 无水印(仅压缩)不参与预览：全勾 7 个 → 6 格（横图→3行×2列）
+            rc = self._grid_rc()
+            _check('全勾7个显示6格', len(checked) == 7 and n_cells == 6 and rc == (3, 2),
+                   f'勾{len(checked)} 格{n_cells} 行列{rc}')
+            asp, want = self._cv_aspect(), self._demo_aspect()
+            _check('画布贴照片比例(6格)', abs(asp - want) <= 0.1, f'画布{asp:.3f} vs 照片{want:.3f}')
             _shot(self, 'layout_grid_全勾6格.png')
             sw = self.winfo_screenwidth()
             sh = self.winfo_screenheight()
