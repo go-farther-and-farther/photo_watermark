@@ -2241,6 +2241,15 @@ def grid_shape(n_checked: int) -> tuple[int, int]:
     return (n + 1) // 2, 2
 
 
+def preview_styles(checked):
+    """参与预览的样式：勾选样式去掉「无水印(仅压缩)」(none)。
+
+    无水印不改变照片本体，预览与原图完全一样、没有信息量；剩余最多 6 个
+    水印样式全部参与预览。顺序沿用 STYLE_OPTIONS 定义顺序。"""
+    checked_set = set(checked or ())
+    return [k for k, _, _ in STYLE_OPTIONS if k in checked_set and k != 'none']
+
+
 def render_preview(
     photo_path: str,
     styles: list,
@@ -2532,25 +2541,37 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         custom_text = v_text.get()
         overrides = build_preview_overrides()
         photo = preview_state['photo']
-        styles_list = preview_state['styles']
-        done = {'results': None, 'ready': False}
+        # 无水印(仅压缩)不改变照片本体，预览没有信息量，不参与
+        styles_list = [s for s in preview_state['styles'] if s != 'none']
+        done = {'results': {}, 'ready': False, 'cancel': False}
+        # 取消上一次还在跑的渲染线程，避免拖动滑杆时线程越积越多
+        prev = preview_state.get('inflight')
+        if prev is not None:
+            prev['cancel'] = True
+        preview_state['inflight'] = done
 
         def work():
-            results = {}
             for st in styles_list:
-                results[st] = render_preview(
-                    photo, [st],
-                    brand=brand, custom_text=custom_text,
-                    overrides=overrides, max_size=800,
-                )
-            done['results'] = results
+                if done['cancel']:
+                    return
+                try:
+                    img = render_preview(
+                        photo, [st],
+                        brand=brand, custom_text=custom_text,
+                        overrides=overrides, max_size=800,
+                    )
+                except Exception as exc:
+                    # 单样式失败不拖垮整组：该格标红提示，其余照常
+                    img = None
+                    print(f'  [预览] {st} 渲染失败: {exc}', flush=True)
+                done['results'][st] = img
             done['ready'] = True
 
         threading.Thread(target=work, daemon=True).start()
 
         # 主线程轮询渲染结果（不跨线程调 tkinter，绝对安全）
         def poll():
-            if seq != preview_state['seq']:
+            if seq != preview_state['seq'] or done['cancel']:
                 return  # 已有更新的渲染，放弃旧结果
             if not done['ready']:
                 try:
@@ -3379,13 +3400,17 @@ def select_paths_gui(on_process=None) -> tuple:
     def _checked_styles():
         return [k for k, _, _ in styles if style_vars[k].get()] or ['strip']
 
+    def _preview_checked():
+        """参与预览的勾选样式（无水印(仅压缩)不改变照片本体，不预览）。"""
+        return preview_styles([k for k, _, _ in styles if style_vars[k].get()])
+
     def _sync_single_style():
-        """确保单个视图的样式是已勾选的，并刷新下拉列表"""
-        checked = _checked_styles()
+        """确保单个视图的样式是已勾选的（无水印不参与预览），并刷新下拉列表"""
+        checked = _preview_checked()
         if pv_state['single_style'] not in checked:
             pv_state['single_style'] = checked[0] if checked else ''
         try:
-            _lbls = [lbl for k, lbl, _ in styles if style_vars[k].get()]
+            _lbls = [lbl for k, lbl, _ in styles if k in checked]
             pv_single_cb['values'] = _lbls
             cur = pv_single_name.get()
             if cur not in _lbls:
@@ -3421,13 +3446,12 @@ def select_paths_gui(on_process=None) -> tuple:
         refresh_main_preview()
 
     def on_style_changed():
-        """样式勾选变化：只勾一种时自动用单个视图（避免三个空格子），多选回全部视图"""
+        """样式勾选变化：预览样式只剩一种时自动用单个视图，多选回全部视图"""
         _sync_single_style()
         # 勾选数变了，格子按实际数量重排（单个视图下网格隐藏，先排好备用）；
         # 切回全部视图时 _apply_view 内部会再排一次，幂等
         _relayout_grid()
-        checked = _checked_styles()
-        target = 'single' if len(checked) == 1 else 'all'
+        target = 'single' if len(_preview_checked()) == 1 else 'all'
         if pv_state['view'] != target:
             _apply_view(target)
         refresh_main_preview()
@@ -3455,51 +3479,83 @@ def select_paths_gui(on_process=None) -> tuple:
         photo = pv_state['photo']
         brand = _brand_code.get(brand_var.get(), '')
         custom_text = DEFAULT_TEXT
-        done = {'results': None, 'single': None, 'ready': False}
+        done = {'results': {}, 'single': None, 'ready': False, 'cancel': False}
+        # 取消上一次还在跑的渲染：勾选连点会堆积渲染线程（45MP 原图单次全量
+        # 渲染约 7 秒），最新一次排最后反而最慢；置 cancel 后旧线程在样式
+        # 边界提前收工，结果本来也会被 seq 轮询丢弃
+        prev = pv_state.get('inflight')
+        if prev is not None:
+            prev['cancel'] = True
+        pv_state['inflight'] = done
 
         if pv_state['view'] == 'all':
-            styles_list = _checked_styles()
+            styles_list = _preview_checked()
 
             def work():
-                results = {}
                 for st in styles_list:
-                    results[st] = render_preview(photo, [st], brand=brand,
-                                                 custom_text=custom_text, max_size=800)
-                done['results'] = results
+                    if done['cancel']:
+                        return
+                    try:
+                        img = render_preview(photo, [st], brand=brand,
+                                             custom_text=custom_text, max_size=800)
+                    except Exception as exc:
+                        # 单样式失败不拖垮整组：格子标红提示，其余照常渲染
+                        img = None
+                        print(f'  [预览] {st} 渲染失败: {exc}', flush=True)
+                    done['results'][st] = img
                 done['ready'] = True
         else:
-            style = pv_state['single_style'] or (_checked_styles() or ['strip'])[0]
+            style = pv_state['single_style'] or (_preview_checked() or ['strip'])[0]
 
             def work():
-                done['single'] = render_preview(photo, [style], brand=brand,
-                                                custom_text=custom_text, max_size=1400)
+                try:
+                    img = render_preview(photo, [style], brand=brand,
+                                         custom_text=custom_text, max_size=1400)
+                except Exception as exc:
+                    img = None
+                    print(f'  [预览] {style} 渲染失败: {exc}', flush=True)
+                done['single'] = img
                 done['ready'] = True
 
         threading.Thread(target=work, daemon=True).start()
 
-        # 主线程轮询渲染结果（不跨线程调 tkinter）
+        # 主线程轮询渲染结果（不跨线程调 tkinter）。
+        # 渐进显示：每算完一个样式就先上屏，45MP 原图六样式全量约 7 秒，
+        # 不必等最后一个 wordmark(≈3s) 才见图
+        shown = {'n': -1}
+
         def poll():
-            if seq != pv_state['seq']:
+            if seq != pv_state['seq'] or done['cancel']:
                 return  # 过期结果丢弃
+            n = len(done['results'])
+            if pv_state['view'] == 'all':
+                if n != shown['n']:
+                    _show_main_preview_all(dict(done['results']), final=done['ready'])
+                    shown['n'] = n
+            elif done['ready']:
+                _show_main_preview_single(done['single'])
             if not done['ready']:
                 try:
                     root.after(40, poll)
                 except Exception:
                     pass
-                return
-            if pv_state['view'] == 'all':
-                _show_main_preview_all(done['results'])
-            else:
-                _show_main_preview_single(done['single'])
 
         try:
             root.after(40, poll)
         except Exception:
             pass
 
-    def _show_main_preview_all(results):
+    def _show_main_preview_all(results, final=False):
+        """results: {style: PIL图或None}；只包含已算完的样式。final=False 时
+        是渐进中间态——没出现在 results 里的格子保持原样（还在渲染）；
+        final=True 时缺项即渲染失败 → 红色提示。"""
         for st, (cv, cap_lb) in pv_cells.items():
-            img = results.get(st)
+            if st not in results:
+                if not final:
+                    continue          # 渐进中：未完成的格子不动
+                img = None
+            else:
+                img = results[st]
             checked = style_vars[st].get()
             if img is None:
                 pv_state['photo_img'][st] = None
@@ -3590,7 +3646,7 @@ def select_paths_gui(on_process=None) -> tuple:
         fs_render()
 
     def _fs_checked():
-        return _checked_styles()
+        return _preview_checked()
 
     def fs_render():
         checked = _fs_checked()
@@ -4074,7 +4130,8 @@ def select_paths_gui(on_process=None) -> tuple:
     # ---- 全部视图：网格（只排已勾选样式；画布高度自适应，屏幕放不下时才缩小）----
     # 实测固定占用：标题栏+头部+面板到网格顶 ≈259px，每行图注/边距 ≈43px，底部 ≈10px。
     # 行数按默认勾选数算（初始窗口不再为 7 格预留高度）
-    _init_checked = [k for k, _, _ in styles if style_vars[k].get()]
+    # 初始窗口高度按默认勾选的预览样式数算（无水印(仅压缩)不预览）
+    _init_checked = preview_styles([k for k, _, _ in styles if style_vars[k].get()])
     _rows0, _cols0 = grid_shape(len(_init_checked) or 1)
     full_h = 259 + _rows0 * (210 + 43)
     # 目标窗口高度 = 内容完整高度 与 屏幕可用高度 的较小值（小屏才压缩画布）
@@ -4099,14 +4156,17 @@ def select_paths_gui(on_process=None) -> tuple:
                            style='Desc.TLabel', padding=(0, 30))
 
     def _relayout_grid():
-        """全部视图只排已勾选样式的格子：1 个→整幅大图，2 个→一行两格，
-        3-4 个→2×2……未勾选的不占格子（想看效果勾一下立即出预览）。"""
-        shown = [k for k, _, _ in styles if style_vars[k].get()]
+        """全部视图只排参与预览的勾选样式（无水印(仅压缩)不占格子）：
+        1 个→整幅大图，2 个→一行两格，3-4 个→2×2……最多 6 格（2×3）。"""
+        shown = _preview_checked()
         rows, cols = grid_shape(len(shown))
         pv_state['grid_rows'], pv_state['grid_cols'] = rows, cols
         for f in _cell_frames.values():
             f.grid_remove()
         if not shown:
+            raw = [k for k, _, _ in styles if style_vars[k].get()]
+            _grid_hint.config(text=('「无水印(仅压缩)」不改变照片本体，没有可预览的效果' if raw
+                                    else '勾选上方样式后此处显示预览'))
             _grid_hint.grid(row=0, column=0, padx=6, pady=4)
         else:
             _grid_hint.grid_remove()
@@ -4182,7 +4242,7 @@ def select_paths_gui(on_process=None) -> tuple:
     # 初始化预览视图（只勾了一种样式 → 自动单个视图）并首次渲染
     _sync_single_style()
     _relayout_grid()                  # 首排：只摆默认勾选的样式
-    if len(_checked_styles()) == 1:
+    if len(_preview_checked()) == 1:
         _apply_view('single')
     refresh_main_preview()
 
