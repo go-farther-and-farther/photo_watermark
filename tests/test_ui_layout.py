@@ -645,3 +645,45 @@ def test_preview_styles_excludes_none_and_keeps_order():
     assert pw.preview_styles(None) == []
     # 乱序输入仍按定义顺序输出
     assert pw.preview_styles(['none', 'blur', 'strip']) == ['strip', 'blur']
+
+
+# ---------- 智能网格方向：横图上下堆叠、竖图左右并排；画布贴照片形状 ----------
+
+def test_grid_shape_auto_follows_photo_orientation():
+    """横图(aspect>=1)→上下堆叠（行多列少），竖图→左右并排；未知回退均衡。"""
+    import photo_watermark as pw
+    assert pw.grid_shape_auto(0, 1.33) == (0, 0)
+    assert pw.grid_shape_auto(1, 1.33) == (1, 1)
+    # 2 张：横图上下、竖图左右、方图视作横图
+    assert pw.grid_shape_auto(2, 1.5) == (2, 1)
+    assert pw.grid_shape_auto(2, 1.0) == (2, 1)
+    assert pw.grid_shape_auto(2, 0.75) == (1, 2)
+    # 3 个以上：横图 行=ceil(n/2) 列=2；竖图 行=2 列=ceil(n/2)
+    assert pw.grid_shape_auto(3, 1.33) == (2, 2)
+    assert pw.grid_shape_auto(4, 1.33) == (2, 2)
+    assert pw.grid_shape_auto(5, 1.33) == (3, 2)
+    assert pw.grid_shape_auto(6, 1.33) == (3, 2)
+    assert pw.grid_shape_auto(3, 0.75) == (2, 2)
+    assert pw.grid_shape_auto(5, 0.75) == (2, 3)
+    assert pw.grid_shape_auto(6, 0.75) == (2, 3)
+    # 方向未知 → 原均衡布局
+    assert pw.grid_shape_auto(2, None) == pw.grid_shape(2)
+    assert pw.grid_shape_auto(7, None) == pw.grid_shape(7)
+
+
+def test_fit_aspect_box_hugs_photo_shape():
+    """画布取格内照片长宽比的最大内接矩形：横图在窄高格里限宽、在宽扁格里限高。"""
+    import photo_watermark as pw
+    assert pw.fit_aspect_box(100, 100, None) == (100, 100)      # 未知→整格
+    w, h = pw.fit_aspect_box(460, 790, 4 / 3)                   # 横图进窄高格→限宽
+    assert abs(w - 460) < 1 and abs(h - 345) < 1 and abs(w / h - 4 / 3) < 0.01
+    w, h = pw.fit_aspect_box(956, 300, 4 / 3)                   # 横图进宽扁格→限高
+    assert abs(w - 400) < 1 and abs(h - 300) < 1
+    w, h = pw.fit_aspect_box(500, 700, 0.75)                    # 竖图进更瘦的格→限宽
+    assert abs(w - 500) < 1 and abs(h - 666.7) < 1
+    w, h = pw.fit_aspect_box(300, 700, 0.75)                    # 竖图进宽格→限高
+    assert abs(w - 300) < 1 and abs(h - 400) < 1
+    w, h = pw.fit_aspect_box(0, 100, 1.33)                      # 异常尺寸原样返回
+    assert (w, h) == (0, 100)
+    w, h = pw.fit_aspect_box(100, 100, 99)                      # 极端比例夹紧到 5:1 防御荒谬值
+    assert abs(w - 100) < 1 and abs(h - 20) < 1
