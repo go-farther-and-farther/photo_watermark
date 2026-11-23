@@ -132,6 +132,34 @@ def main():
             asp, want = self._cv_aspect(), self._demo_aspect()
             _check('画布贴照片比例', abs(asp - want) <= 0.1, f'画布{asp:.3f} vs 照片{want:.3f}')
             _shot(self, 'layout_grid_2横图上下.png')
+            # 3 张横图 + 窄高窗口 → 应竖着排 3 行 1 列，且不横向溢出
+            for cb in _walk(self, lambda c: isinstance(c, ttk.Checkbutton)
+                            and str(c.cget('text')) == '模糊边框'):
+                if not cb.instate(['selected']):
+                    cb.invoke()
+            self.geometry('1000x1150+0+0')
+            self.after(2000, self._s2n)
+
+        def _s2n(self):
+            checked, n_cells = _snapshot(self)
+            rc = self._grid_rc()
+            _check('窄高窗口3张=竖排3行1列', len(checked) == 3 and n_cells == 3 and rc == (3, 1),
+                   f'勾{len(checked)} 格{n_cells} 行列{rc}')
+            frames = [f for f in _walk(self, lambda c: isinstance(c, ttk.Frame)
+                       and c.winfo_children()
+                       and isinstance(c.winfo_children()[0], tk.Canvas)) if f.grid_info()]
+            win_right = self.winfo_rootx() + self.winfo_width()
+            cell_right = max(f.winfo_rootx() + f.winfo_width() for f in frames)
+            _check('格子不横向溢出窗口', cell_right <= win_right + 8,
+                   f'格子右缘{cell_right} 窗口右缘{win_right}')
+            panels = _walk(self, lambda c: isinstance(c, ttk.LabelFrame)
+                           and '实时预览' in str(c.cget('text')))
+            pw_ = panels[0].winfo_width() if panels else 0
+            geo = self._cells_geo()
+            _check('竖排格子占满面板宽', geo and geo[0][0] >= pw_ - 60,
+                   f'首格宽 {geo[0][0] if geo else 0} / 面板宽 {pw_}')
+            _shot(self, 'layout_grid_窄高3张竖排.png')
+            self.geometry('')                     # 还原自然尺寸
             for cb in _walk(self, lambda c: isinstance(c, ttk.Checkbutton)
                             and str(c.cget('text')) in STYLE_LABELS):
                 if not cb.instate(['selected']):

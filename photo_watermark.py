@@ -2250,13 +2250,13 @@ def preview_styles(checked):
     return [k for k, _, _ in STYLE_OPTIONS if k in checked_set and k != 'none']
 
 
-def grid_shape_auto(n: int, aspect) -> tuple[int, int]:
-    """全部视图网格形状：按照片方向自动决定行列（横图→上下堆叠、
-    竖图→左右并排），让格子形状贴近照片、图片显示更大。
+def grid_shape_auto(n: int, aspect, panel_w=None, panel_h=None) -> tuple[int, int]:
+    """全部视图网格形状：在所有行列组合里挑「图片显示面积最大」的一种。
 
-    aspect = 照片宽/高；None（未知）回退到 grid_shape 的均衡布局。
-    1 个 → 1×1；2 个横图 → 2行1列（上下），2 个竖图 → 1行2列（左右）；
-    3 个以上横图 → 行数=ceil(n/2)、2 列；竖图 → 2 行、列数=ceil(n/2)。"""
+    决策依据 = 照片长宽比 × 面板实际形状：又窄又高的面板竖着排（每格占满
+    面板宽）图最大，宽扁的面板横着排占优——自动适配，不写死方向。
+    aspect = 照片宽/高；panel 尺寸拿不到（窗口未量好）时退回只看照片方向
+    的启发式（横图→行多列少，竖图→行少列多）；再不行回退 grid_shape。"""
     n = max(0, int(n))
     if n == 0:
         return 0, 0
@@ -2264,12 +2264,26 @@ def grid_shape_auto(n: int, aspect) -> tuple[int, int]:
         return 1, 1
     if aspect is None:
         return grid_shape(n)
-    landscape = float(aspect) >= 1.0
-    if n == 2:
-        return (2, 1) if landscape else (1, 2)
-    if landscape:
-        return (n + 1) // 2, 2
-    return 2, (n + 1) // 2
+    if not panel_w or not panel_h or panel_w < 120 or panel_h < 120:
+        # 尺寸不可信（窗口还没量好）才走启发式；真实窄面板照样面积择优
+        landscape = float(aspect) >= 1.0
+        if n == 2:
+            return (2, 1) if landscape else (1, 2)
+        if landscape:
+            return (n + 1) // 2, 2
+        return 2, (n + 1) // 2
+    # 按面板形状择优：枚举行数（列数=放得下所需），算图片实际显示面积
+    aspect = max(0.2, min(5.0, float(aspect)))
+    best_shape, best_area = (1, n), -1.0
+    for r in range(1, min(n, 6) + 1):
+        c = -(-n // r)                       # ceil(n/r)
+        box_w = max(80.0, (panel_w - 44) / c)
+        box_h = max(60.0, (panel_h - 100) / r - 43)
+        w, h = fit_aspect_box(box_w, box_h, aspect)
+        area = w * h
+        if area > best_area:                 # 面积并列取行数少的（更紧凑）
+            best_shape, best_area = (r, c), area
+    return best_shape
 
 
 def fit_aspect_box(box_w: float, box_h: float, aspect) -> tuple[float, float]:
@@ -4221,11 +4235,13 @@ def select_paths_gui(on_process=None) -> tuple:
             _cell_frames[k].grid(row=i // cols, column=i % cols, padx=6, pady=4, sticky='n')
 
     def _relayout_grid():
-        """全部视图只排参与预览的勾选样式；行列方向按照片长宽比自动决定
-        （横图→上下堆叠，竖图→左右并排），画布贴合照片形状。"""
+        """全部视图只排参与预览的勾选样式；行列按照片比例×面板形状择优
+        （图片显示面积最大），画布贴合照片形状。"""
         shown = _preview_checked()
         pv_state['shown'] = shown
-        rows, cols = grid_shape_auto(len(shown), pv_state.get('photo_aspect'))
+        pw, ph = pv_panel.winfo_width(), pv_panel.winfo_height()
+        dims = (pw, ph) if pw >= 120 and ph >= 120 else (None, None)
+        rows, cols = grid_shape_auto(len(shown), pv_state.get('photo_aspect'), *dims)
         _place_grid(rows, cols, shown)
         # 行列可能变了，画布尺寸要按新形状重算：清缓存强制 _fit 重跑
         _fit_state['size'] = None
@@ -4240,14 +4256,16 @@ def select_paths_gui(on_process=None) -> tuple:
         try:
             pw = pv_panel.winfo_width()
             ph = pv_panel.winfo_height()
-            if pw < 300 or ph < 200 or (pw, ph) == _fit_state['size']:
+            # 只跳过未映射的假尺寸；窄窗口（面板可能 <300px）必须照常收缩，
+            # 否则格子保持宽窗口的尺寸、横向溢出窗口边缘也永不修正
+            if pw <= 1 or ph <= 1 or (pw, ph) == _fit_state['size']:
                 return
             _fit_state['size'] = (pw, ph)
             if pv_state['view'] == 'all':
                 shown = pv_state.get('shown') or []
-                # 按面板实际形状重算行列（窗口拉高拉宽会翻转方向）：
-                # 横图→上下堆叠、竖图→左右并排；与 _relayout_grid 用同一纯函数
-                rows, cols = grid_shape_auto(len(shown), pv_state.get('photo_aspect'))
+                # 按面板实际形状重算行列（窗口拉高拉宽会翻转方向），
+                # 与 _relayout_grid 用同一个「面积最大」纯函数
+                rows, cols = grid_shape_auto(len(shown), pv_state.get('photo_aspect'), pw, ph)
                 if (rows, cols) != (pv_state.get('grid_rows'), pv_state.get('grid_cols')):
                     _place_grid(rows, cols, shown)
                 # 面板内固定占用：视图切换行 ≈40px、底部说明 ≈25px、边距 ≈25px；
