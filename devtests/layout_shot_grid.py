@@ -101,9 +101,10 @@ def main():
 
         def _s2(self):
             checked, n_cells = _snapshot(self)
-            _check('全勾7格', len(checked) == 7 and n_cells == 7,
+            # 无水印(仅压缩)不参与预览：全勾 7 个 → 6 格（2×3）
+            _check('全勾7个显示6格', len(checked) == 7 and n_cells == 6,
                    f'勾{len(checked)} 格{n_cells}')
-            _shot(self, 'layout_grid_全勾7格.png')
+            _shot(self, 'layout_grid_全勾6格.png')
             sw = self.winfo_screenwidth()
             sh = self.winfo_screenheight()
             self.geometry(f'{sw}x{sh}+0+0')
@@ -111,7 +112,7 @@ def main():
 
         def _s3(self):
             checked, n_cells = _snapshot(self)
-            _check('拉大后仍7格', n_cells == 7, f'格{n_cells}')
+            _check('拉大后仍6格', n_cells == 6, f'格{n_cells}')
             geo = self._cells_geo()
             _check('拉大后格子横向变宽', all(w > 400 for w, _ in geo[:2]),
                    f'前两格宽高={geo[:2]}')
