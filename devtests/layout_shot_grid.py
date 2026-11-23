@@ -1,0 +1,150 @@
+# -*- coding: utf-8 -*-
+"""全部视图网格布局验证：只排已勾选样式 + 拉大窗口自适应 + 截图目视。
+
+为什么独立脚本不入 pytest：tkinterdnd2 的 tkdnd 二进制包无法在本进程
+已有第二个 Tk 解释器时加载（display fixture 先建 root 会卡死），见
+tests/test_ui_layout.py 同名小节的说明。
+
+用法: py -3 devtests/layout_shot_grid.py   （弹一次主窗口，自动截图三张）
+"""
+import sys
+import tkinter as tk
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / 'modules'))
+
+import tkinterdnd2  # noqa: E402
+from tkinter import ttk  # noqa: E402
+
+OUT_DIR = PROJECT_ROOT / 'devtests'
+STYLE_LABELS = ('白底条形', '半透明', '纯色边框', '模糊边框',
+                '艺术字体', '官方LOGO', '无水印(仅压缩)')
+fails = []
+captured = []
+
+
+def _walk(w, pred):
+    out = []
+    for c in w.winfo_children():
+        if pred(c):
+            out.append(c)
+        out.extend(_walk(c, pred))
+    return out
+
+
+def _shot(root, name):
+    root.update_idletasks()
+    root.attributes('-topmost', True)
+    root.lift()
+    root.update()
+    from PIL import ImageGrab
+    scale = ImageGrab.grab().width / root.winfo_screenwidth()
+    x, y, w, h = root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height()
+    img = ImageGrab.grab(bbox=(int(x * scale), int(y * scale),
+                               int((x + w) * scale), int((y + h) * scale)))
+    out = OUT_DIR / name
+    img.save(out)
+    print(f'SHOT {out} ({img.width}x{img.height})')
+
+
+def _snapshot(root):
+    cbs = _walk(root, lambda c: isinstance(c, ttk.Checkbutton)
+                and str(c.cget('text')) in STYLE_LABELS)
+    cells = [f for f in _walk(root, lambda c: isinstance(c, ttk.Frame)
+                              and c.winfo_children()
+                              and isinstance(c.winfo_children()[0], tk.Canvas))
+             if f.grid_info()]
+    checked = [str(cb.cget('text')) for cb in cbs if cb.instate(['selected'])]
+    return checked, len(cells)
+
+
+def _check(name, cond, detail):
+    print(('PASS' if cond else 'FAIL'), name, detail)
+    if not cond:
+        fails.append(f'{name}: {detail}')
+
+
+def main():
+    orig = tkinterdnd2.TkinterDnD.Tk
+
+    class Rec(orig):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            captured.append(self)
+            self.after(1800, self._s1)
+
+        def _cells_geo(self):
+            """每格画布的实际尺寸，验证格子真的变大。"""
+            root = self
+            out = []
+            for f in _walk(root, lambda c: isinstance(c, ttk.Frame)
+                           and c.winfo_children()
+                           and isinstance(c.winfo_children()[0], tk.Canvas)):
+                if f.grid_info():
+                    cv = f.winfo_children()[0]
+                    out.append((cv.winfo_width(), cv.winfo_height()))
+            return out
+
+        def _s1(self):
+            self.deiconify()
+            checked, n_cells = _snapshot(self)
+            _check('初始格子数=勾选数', n_cells == len(checked),
+                   f'勾{len(checked)}个 格{n_cells}个 geo={self._cells_geo()[:2]}')
+            _shot(self, 'layout_grid_默认勾选.png')
+            for cb in _walk(self, lambda c: isinstance(c, ttk.Checkbutton)
+                            and str(c.cget('text')) in STYLE_LABELS):
+                if not cb.instate(['selected']):
+                    cb.invoke()
+            self.after(1500, self._s2)
+
+        def _s2(self):
+            checked, n_cells = _snapshot(self)
+            _check('全勾7格', len(checked) == 7 and n_cells == 7,
+                   f'勾{len(checked)} 格{n_cells}')
+            _shot(self, 'layout_grid_全勾7格.png')
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+            self.geometry(f'{sw}x{sh}+0+0')
+            self.after(2000, self._s3)
+
+        def _s3(self):
+            checked, n_cells = _snapshot(self)
+            _check('拉大后仍7格', n_cells == 7, f'格{n_cells}')
+            geo = self._cells_geo()
+            _check('拉大后格子横向变宽', all(w > 400 for w, _ in geo[:2]),
+                   f'前两格宽高={geo[:2]}')
+            # 最后一格底边不得贴出窗口（防裁切）
+            last = [f for f in _walk(self, lambda c: isinstance(c, ttk.Frame)
+                     and c.winfo_children()
+                     and isinstance(c.winfo_children()[0], tk.Canvas)) if f.grid_info()]
+            if last:
+                bot = max(f.winfo_rooty() + f.winfo_height() for f in last)
+                _check('末行不被窗口底裁切', bot <= self.winfo_rooty() + self.winfo_height(),
+                       f'末格底={bot} 窗口底={self.winfo_rooty() + self.winfo_height()}')
+            _shot(self, 'layout_grid_拉大窗口.png')
+            self.destroy()
+
+    tkinterdnd2.TkinterDnD.Tk = Rec
+
+    import tkinter.messagebox as _mb
+    for _n in ('showinfo', 'showwarning', 'showerror'):
+        setattr(_mb, _n, lambda *a, **kw: 'ok')
+    for _n in ('askyesno', 'askokcancel', 'askretrycancel'):
+        setattr(_mb, _n, lambda *a, **kw: True)
+
+    import photo_watermark as pw
+    pw.select_paths_gui()
+
+    print('=' * 50)
+    if fails:
+        print(f'RESULT: {len(fails)} 项失败')
+        for f in fails:
+            print(' -', f)
+        sys.exit(1)
+    print('RESULT: 全部通过')
+
+
+if __name__ == '__main__':
+    main()
