@@ -650,7 +650,7 @@ def test_preview_styles_excludes_none_and_keeps_order():
 # ---------- 智能网格方向：横图上下堆叠、竖图左右并排；画布贴照片形状 ----------
 
 def test_grid_shape_auto_follows_photo_orientation():
-    """横图(aspect>=1)→上下堆叠（行多列少），竖图→左右并排；未知回退均衡。"""
+    """无面板尺寸时按照片方向启发式：横图行多列少、竖图行少列多；未知回退均衡。"""
     import photo_watermark as pw
     assert pw.grid_shape_auto(0, 1.33) == (0, 0)
     assert pw.grid_shape_auto(1, 1.33) == (1, 1)
@@ -669,6 +669,33 @@ def test_grid_shape_auto_follows_photo_orientation():
     # 方向未知 → 原均衡布局
     assert pw.grid_shape_auto(2, None) == pw.grid_shape(2)
     assert pw.grid_shape_auto(7, None) == pw.grid_shape(7)
+
+
+def test_grid_shape_auto_picks_best_area_for_panel_shape():
+    """给面板尺寸时按「图片显示面积最大」择优：
+    窄高面板竖着排（3张横图=3行1列，每格占满面板宽）、宽扁面板横着排。"""
+    import photo_watermark as pw
+    # 用户实测场景：面板 ~520×1150（窄高），3 张横图 → 竖着排 3 行 1 列
+    assert pw.grid_shape_auto(3, 1.5, 520, 1150) == (3, 1)
+    # 2 张横图在窄高面板 → 上下
+    assert pw.grid_shape_auto(2, 1.5, 520, 1150) == (2, 1)
+    # 宽扁面板（1290×600）横图 → 左右/少行多列
+    assert pw.grid_shape_auto(2, 1.5, 1290, 600) == (1, 2)
+    assert pw.grid_shape_auto(3, 1.5, 1290, 600) == (1, 3)
+    # 常规最大化窗口（1290×880）6 张横图 → 2×3
+    assert pw.grid_shape_auto(6, 1.5, 1290, 880) == (2, 3)
+    # 6 张横图在窄高面板 → 3×2（行优先占满宽度）
+    assert pw.grid_shape_auto(6, 1.5, 520, 1150) == (3, 2)
+    # 竖图在窄高面板 → 仍竖着排（每格宽度是最大瓶颈）
+    assert pw.grid_shape_auto(2, 0.75, 520, 1150) == (2, 1)
+    # 用户实测场景的精确复现：面板 288×1036（窄高）→ 竖排 3 行 1 列
+    assert pw.grid_shape_auto(3, 1.5, 288, 1036) == (3, 1)
+    # 面板尺寸无效（<120，窗口未量好）→ 回退启发式
+    assert pw.grid_shape_auto(3, 1.5, 0, 0) == (2, 2)
+    assert pw.grid_shape_auto(3, 1.5, 100, 100) == (2, 2)
+    # 极小但有效的面板：面积择优仍给可行解（格子按下限 80×60；
+    # r=3 时 hug=90×60 面积 5400 > r=1 的 80×53=4267 → 竖排胜出）
+    assert pw.grid_shape_auto(3, 1.5, 200, 150) == (3, 1)
 
 
 def test_fit_aspect_box_hugs_photo_shape():
