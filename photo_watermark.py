@@ -2227,6 +2227,20 @@ def preview_note_text(picked, has_selection: bool) -> str:
             '预览暂用示例图')
 
 
+def grid_shape(n_checked: int) -> tuple[int, int]:
+    """全部视图网格形状：按勾选数分配行列，格子尽量大。
+
+    1 个 → 1×1（整幅大图）；2 个 → 1×2；3-4 个 → 2×2；5-6 个 → 2×3；
+    7 个 → 2×4。只排已勾选的样式——原来固定 2×4 排满 7 个样式，
+    勾 2 个时 5 个空格子白白占掉大半高度，缩略图小到看不清。"""
+    n = max(0, int(n_checked))
+    if n == 0:
+        return 0, 0
+    if n == 1:
+        return 1, 1
+    return (n + 1) // 2, 2
+
+
 def render_preview(
     photo_path: str,
     styles: list,
@@ -3392,6 +3406,7 @@ def select_paths_gui(on_process=None) -> tuple:
             pv_single_frame.pack(fill='both')
         else:
             pv_single_frame.pack_forget()
+            _relayout_grid()          # 单个视图期间可能改过勾选，回全部视图先重排
             pv_grid_frame.pack()
         # 切换视图后按当前面板实际尺寸重新自适应（_fit_state 在构建期定义，调用时已存在）
         try:
@@ -3408,6 +3423,9 @@ def select_paths_gui(on_process=None) -> tuple:
     def on_style_changed():
         """样式勾选变化：只勾一种时自动用单个视图（避免三个空格子），多选回全部视图"""
         _sync_single_style()
+        # 勾选数变了，格子按实际数量重排（单个视图下网格隐藏，先排好备用）；
+        # 切回全部视图时 _apply_view 内部会再排一次，幂等
+        _relayout_grid()
         checked = _checked_styles()
         target = 'single' if len(checked) == 1 else 'all'
         if pv_state['view'] != target:
@@ -3920,7 +3938,9 @@ def select_paths_gui(on_process=None) -> tuple:
     # 左列：样式 + 照片选择 + 按钮
     left_col = tk.Frame(frame, bg='#f5f7fa')
     left_col.grid(row=0, column=0, sticky='nsew')
-    left_col.rowconfigure(2, weight=1)  # 照片选择区拉伸填满，消除底部留白
+    # 富余高度给底部按钮行（row 3 钉底）：照片卡片保持自然高度，拖放框不再
+    # 随窗口撑成巨大空框；卡片与按钮之间留背景空白，视觉更干净
+    left_col.rowconfigure(3, weight=1)
 
     # 样式选择区
     sf = ttk.LabelFrame(left_col, text=" 水印样式（可多选） ", padding=12)
@@ -4008,10 +4028,12 @@ def select_paths_gui(on_process=None) -> tuple:
     brand_var.trace_add('write', lambda *a: refresh_main_preview())
     ttk.Label(brand_row, text="（本次处理强制，自动=按EXIF识别）",
               style='Desc.TLabel').pack(side='left', padx=8)
-    # 拖放热区：虚线框填满卡片剩余空间，显示状态提示（也是拖放目标）
+    # 拖放热区：虚线框固定高度，显示状态提示（也是拖放目标）。
+    # 不再随窗口拉高撑成巨大空框（原来 pack(expand=True) 会吸走整列富余高度）；
+    # 富余高度交给底部按钮行（见下方 rowconfigure），卡片与按钮之间留背景空白
     dz = tk.Canvas(pf, bg='#fafbfd', highlightthickness=1, highlightbackground='#c3cddd',
                    bd=0, height=90)
-    dz.pack(fill='both', expand=True, padx=4, pady=(10, 2))
+    dz.pack(fill='x', padx=4, pady=(10, 2))
 
     def _redraw_dz(event=None):
         dz.delete('all')
@@ -4049,20 +4071,21 @@ def select_paths_gui(on_process=None) -> tuple:
     ttk.Button(view_row, text="⛶ 全屏", command=open_fullscreen, width=6).pack(
         side='right')
 
-    # ---- 全部视图：网格（画布高度自适应：默认全尺寸，屏幕放不下时才缩小）----
-    # 实测固定占用：标题栏+头部+面板到网格顶 ≈259px，每行图注/边距 ≈43px，底部 ≈10px
-    n_rows = (len(styles) + 1) // 2
-    full_h = 259 + n_rows * (210 + 43)
+    # ---- 全部视图：网格（只排已勾选样式；画布高度自适应，屏幕放不下时才缩小）----
+    # 实测固定占用：标题栏+头部+面板到网格顶 ≈259px，每行图注/边距 ≈43px，底部 ≈10px。
+    # 行数按默认勾选数算（初始窗口不再为 7 格预留高度）
+    _init_checked = [k for k, _, _ in styles if style_vars[k].get()]
+    _rows0, _cols0 = grid_shape(len(_init_checked) or 1)
+    full_h = 259 + _rows0 * (210 + 43)
     # 目标窗口高度 = 内容完整高度 与 屏幕可用高度 的较小值（小屏才压缩画布）
     target_h = max(620, min(root.winfo_screenheight() - 40, full_h))
-    pv_grid_canvas_h = max(100, min(210, (target_h - 259) // n_rows - 43))
+    pv_grid_canvas_h = max(100, min(210, (target_h - 259) // _rows0 - 43))
     pv_grid_canvas_w = 320
     pv_grid_frame = tk.Frame(pv_panel, bg='#f5f7fa')
     pv_grid_frame.pack()
-    for _i, (key, label, desc) in enumerate(styles):
-        _row, _col = _i // 2, _i % 2
+    _cell_frames = {}                      # style -> 格子 Frame（建一次，重排复用）
+    for key, label, desc in styles:
         _cell = ttk.Frame(pv_grid_frame)
-        _cell.grid(row=_row, column=_col, padx=6, pady=4, sticky='n')
         _cv = tk.Canvas(_cell, width=pv_grid_canvas_w, height=pv_grid_canvas_h, bg='#f5f6f8',
                         highlightthickness=1, highlightbackground='#d5dce8', bd=0)
         _cv.pack()
@@ -4070,9 +4093,28 @@ def select_paths_gui(on_process=None) -> tuple:
         _cap.pack(fill='x')
         pv_cells[key] = (_cv, _cap)
         pv_img_ids[key] = _cv.create_image(160, pv_grid_canvas_h // 2, image='')
-        if not style_vars[key].get():
-            pv_placeholder_ids[key] = _cv.create_text(160, pv_grid_canvas_h // 2,
-                                                      text='未勾选', fill='#6e6e6e')
+        _cell_frames[key] = _cell
+    # 未勾选任何样式时的空态提示（替代原来的 7 个常驻格子/未勾选占位）
+    _grid_hint = ttk.Label(pv_grid_frame, text='勾选上方样式后此处显示预览',
+                           style='Desc.TLabel', padding=(0, 30))
+
+    def _relayout_grid():
+        """全部视图只排已勾选样式的格子：1 个→整幅大图，2 个→一行两格，
+        3-4 个→2×2……未勾选的不占格子（想看效果勾一下立即出预览）。"""
+        shown = [k for k, _, _ in styles if style_vars[k].get()]
+        rows, cols = grid_shape(len(shown))
+        pv_state['grid_rows'], pv_state['grid_cols'] = rows, cols
+        for f in _cell_frames.values():
+            f.grid_remove()
+        if not shown:
+            _grid_hint.grid(row=0, column=0, padx=6, pady=4)
+        else:
+            _grid_hint.grid_remove()
+            for i, k in enumerate(shown):
+                _cell_frames[k].grid(row=i // cols, column=i % cols, padx=6, pady=4, sticky='n')
+        # 行数变了，画布尺寸要按新行列数重算：清缓存强制 _fit 重跑
+        _fit_state['size'] = None
+        _fit_preview_to_window()
 
     # ---- 预览区自适应窗口尺寸（自由缩放 / 全屏通用）----
     # 预览区自适应：以预览面板的“实际”尺寸为准（自由缩放 / 全屏通用）
@@ -4088,9 +4130,12 @@ def select_paths_gui(on_process=None) -> tuple:
             _fit_state['size'] = (pw, ph)
             if pv_state['view'] == 'all':
                 # 面板内固定占用：视图切换行 ≈40px、底部说明 ≈25px、边距 ≈25px；
-                # 每行图注/画布边距 ≈43px
-                new_w = max(200, (pw - 44) // 2)
-                new_h = max(90, (ph - 90) // n_rows - 43)
+                # 每行图注/画布边距 ≈43px；顶部占用多留 10px 余量，
+                # 防止最大化/全屏时最后一行贴着窗口底被裁掉
+                cols = pv_state.get('grid_cols') or 2
+                rows = pv_state.get('grid_rows') or 1
+                new_w = max(200, pw - 44) if cols == 1 else max(200, (pw - 44) // 2)
+                new_h = max(90, (ph - 100) // rows - 43)
                 _set_grid_canvas_size(new_w, new_h)
             else:
                 # 单个视图：减去视图切换行、样式下拉行、底部说明与边距
@@ -4136,6 +4181,7 @@ def select_paths_gui(on_process=None) -> tuple:
 
     # 初始化预览视图（只勾了一种样式 → 自动单个视图）并首次渲染
     _sync_single_style()
+    _relayout_grid()                  # 首排：只摆默认勾选的样式
     if len(_checked_styles()) == 1:
         _apply_view('single')
     refresh_main_preview()

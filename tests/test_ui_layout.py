@@ -609,3 +609,21 @@ def test_preview_note_text_branches(tmp_path):
     assert pw.preview_note_text(str(jpg), True) == f"预览照片：{jpg.name}"
     note = pw.preview_note_text(None, True)
     assert "RAW" in note and "示例图" in note
+
+
+# ---------- 全部视图网格形状（纯函数；格子排布的 GUI 行为由
+# devtests/layout_shot_grid.py 独立脚本验证——tkinterdnd2 在 pytest 进程里
+# 与 display fixture 的既有 Tk 解释器冲突会卡死，不能进 CI） ----------
+
+def test_grid_shape_all_branches():
+    """勾选数 → 行列数：1 个整幅大图，2 个一行两格，3-4→2×2，5-6→2×3，7→2×4。"""
+    import photo_watermark as pw
+    assert pw.grid_shape(0) == (0, 0)
+    assert pw.grid_shape(1) == (1, 1)
+    assert pw.grid_shape(2) == (1, 2)
+    assert pw.grid_shape(3) == (2, 2)
+    assert pw.grid_shape(4) == (2, 2)
+    assert pw.grid_shape(5) == (3, 2)
+    assert pw.grid_shape(6) == (3, 2)
+    assert pw.grid_shape(7) == (4, 2)
+    assert pw.grid_shape(-3) == (0, 0)
