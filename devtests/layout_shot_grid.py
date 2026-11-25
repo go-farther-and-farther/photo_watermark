@@ -5,9 +5,12 @@
 已有第二个 Tk 解释器时加载（display fixture 先建 root 会卡死），见
 tests/test_ui_layout.py 同名小节的说明。
 
-用法: py -3 devtests/layout_shot_grid.py   （弹一次主窗口，自动截图三张）
+用法: py -3 devtests/layout_shot_grid.py   （弹一次主窗口，自动截图四张）
 """
+import contextlib
+import io
 import sys
+import time
 import tkinter as tk
 from pathlib import Path
 
@@ -194,7 +197,61 @@ def main():
                 bot = max(f.winfo_rooty() + f.winfo_height() for f in last)
                 _check('末行不被窗口底裁切', bot <= self.winfo_rooty() + self.winfo_height(),
                        f'末格底={bot} 窗口底={self.winfo_rooty() + self.winfo_height()}')
+            # 多列时最右格不得超出窗口右缘（与 _s2n 同口径；多列格子宽按列数
+            # 均分后才量得出真实溢出，2 列时代码写死恰好放得下、量不出来）
+            if last:
+                win_right = self.winfo_rootx() + self.winfo_width()
+                cell_right = max(f.winfo_rootx() + f.winfo_width() for f in last)
+                _check('拉大后格子不横向溢出窗口', cell_right <= win_right + 8,
+                       f'格子右缘{cell_right} 窗口右缘{win_right} 溢出{cell_right - win_right}px')
             _shot(self, 'layout_grid_拉大窗口.png')
+            self.after(1500, self._s4)
+
+        def _s4(self):
+            """只勾「无水印(仅压缩)」/全部取消：全屏不该开黑窗、缩放不再报错。"""
+            # 全屏按钮是预览面板视图行里的 ttk.Button「⛶ 全屏」；标题栏那个
+            # 同名 tk.Button 走窗口全屏切换（F11 同款），别点错
+            fs_btns = _walk(self, lambda c: isinstance(c, ttk.Button)
+                            and str(c.cget('text')) == '⛶ 全屏')
+            _check('找到预览区全屏按钮', bool(fs_btns), f'{len(fs_btns)} 个')
+            # 取消勾选/缩放期间会触发格子重排，重排里的异常打印全部截获备查
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                for cb in _walk(self, lambda c: isinstance(c, ttk.Checkbutton)
+                                and str(c.cget('text')) in STYLE_LABELS):
+                    want = str(cb.cget('text')) == '无水印(仅压缩)'
+                    if cb.instate(['selected']) != want:
+                        cb.invoke()
+                self.update_idletasks()
+                self.update()
+                before = [w for w in self.winfo_children()
+                          if isinstance(w, tk.Toplevel)]
+                if fs_btns:
+                    fs_btns[0].invoke()
+                self.update_idletasks()
+                self.update()
+                now = [w for w in self.winfo_children()
+                       if isinstance(w, tk.Toplevel)]
+                for w in now:
+                    if w not in before:
+                        w.destroy()
+                # 缩放窗口：没有任何可预览样式时不再走格子尺寸除法
+                self.geometry('1100x760+0+0')
+                for _ in range(30):
+                    self.update()
+                    time.sleep(0.03)
+            noise = buf.getvalue()
+            _check('只勾无水印不开全屏黑窗', len(now) == len(before),
+                   f'全屏后 Toplevel 数 {len(before)}→{len(now)}')
+            self.update_idletasks()
+            hint = _walk(self, lambda c: isinstance(c, ttk.Label)
+                         and ('勾选上方样式' in str(c.cget('text'))
+                              or '没有可预览的效果' in str(c.cget('text'))))
+            _check('空态提示显示', any(c.winfo_ismapped() for c in hint),
+                   f'提示标签 {len(hint)} 个')
+            _check('全取消后缩放无[内容自适应失败]',
+                   '内容自适应失败' not in noise,
+                   (noise.strip() or '无异常输出')[:160])
             self.destroy()
 
     tkinterdnd2.TkinterDnD.Tk = Rec

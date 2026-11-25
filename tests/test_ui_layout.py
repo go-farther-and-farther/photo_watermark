@@ -714,3 +714,79 @@ def test_fit_aspect_box_hugs_photo_shape():
     assert (w, h) == (0, 100)
     w, h = pw.fit_aspect_box(100, 100, 99)                      # 极端比例夹紧到 5:1 防御荒谬值
     assert abs(w - 100) < 1 and abs(h - 20) < 1
+
+
+# ---------- 格子尺寸口径统一（多列溢出回归）：选形评估的格子 = 实际画出的格子 ----------
+
+def test_grid_shape_auto_shapes_fit_inside_panel():
+    """任意选出的行列组合，行宽/列高都必须放进面板，多列不再横向溢出。
+
+    旧口径把格宽按 2 列写死：(pw-44)//2。3 列以上每列还有自己的 padx
+    与画布高亮开销没被摊进去，实测最大化窗口 6 格溢出 693px；且
+    _fit_state 缓存面板尺寸后溢出永不自愈。现在选形（grid_shape_auto）
+    与摆放（_apply_preview_layout）共用 grid_cell_box，口径一致。"""
+    import photo_watermark as pw
+    for n in range(1, 8):
+        for aspect in (1.5, 0.75):
+            for panel_w, panel_h in ((1290, 880), (1900, 900), (520, 1150), (800, 900)):
+                rows, cols = pw.grid_shape_auto(n, aspect, panel_w, panel_h)
+                if rows == 0:
+                    continue
+                box_w, box_h = pw.grid_cell_box(rows, cols, panel_w, panel_h)
+                w, _h = pw.fit_aspect_box(box_w, box_h, aspect)
+                # 行宽 = 每格画布宽 + 高亮边框 2 + padx 12；LabelFrame 内边距 20
+                row_w = cols * (int(w) + 2 + 12)
+                assert row_w <= panel_w - 20, \
+                    (n, aspect, panel_w, panel_h, rows, cols, row_w)
+                # 列高 = 每行画布盒 + 图注/pady 43（同一 43 口径）
+                assert rows * (box_h + 43) <= panel_h - 20, \
+                    (n, aspect, panel_w, panel_h, rows, cols)
+
+
+def test_grid_cell_box_positive_and_keeps_two_column_budget():
+    """grid_cell_box 对任意行列不除零、结果恒为正；2 列口径与旧实现一致
+    （选形结果不因统一口径而变）；空网格仍回 (0,0) 不进尺寸计算。"""
+    import photo_watermark as pw
+    assert pw.grid_shape_auto(0, 1.5, 800, 900) == (0, 0)
+    for rows, cols in ((0, 0), (1, 1), (3, 1), (1, 7), (6, 2)):
+        box_w, box_h = pw.grid_cell_box(rows, cols, 800, 900)
+        assert box_w > 0 and box_h > 0
+    box_w, box_h = pw.grid_cell_box(3, 2, 1290, 880)
+    # 横向 = 旧预算 (pw-44)/2 再减画布高亮 2px/列（旧 44 恰好=内边距 20+两列
+    # padx 24，量到 2 列时一致；高亮 2px 是旧口径漏掉的溢出来源之一）
+    assert abs(box_w - (1290 - 20 - 14 * 2) / 2) < 1e-9
+    assert abs(box_h - ((880 - 100) / 3 - 43)) < 1e-9   # 旧纵向预算 (ph-100)/r - 43
+
+
+# ---------- 照片长宽比带 EXIF 方向转正（竖拍被当横图的回归）----------
+
+def test_image_aspect_honors_exif_orientation(tmp_path):
+    """相机竖拍存横向像素 + Orientation=6/8：布局长宽比必须按转正后算。
+
+    旧 _image_aspect 直接用 im.size，竖拍照片长宽比 1.5（横）而预览渲染
+    是 0.67（竖），两边口径不一致，「竖图左右并排」永远排不出来。"""
+    import photo_watermark as pw
+    from PIL import Image
+    im = Image.new('RGB', (600, 400), (10, 20, 30))
+    for tag in (5, 6, 7, 8):                            # 5-8 都表示旋转了 90°
+        p = tmp_path / f'orientation_{tag}.jpg'
+        exif = Image.Exif()
+        exif[0x0112] = tag
+        im.save(p, exif=exif.tobytes())
+        got = pw.image_aspect(str(p))
+        assert abs(got - 400 / 600) < 1e-6, (tag, got)
+    for tag in (1, 2, 3, 4):                            # 不换向的取向原样保留
+        p = tmp_path / f'plain_{tag}.jpg'
+        exif = Image.Exif()
+        exif[0x0112] = tag
+        im.save(p, exif=exif.tobytes())
+        assert abs(pw.image_aspect(str(p)) - 1.5) < 1e-6, tag
+    # 无 EXIF → 原始像素比；坏文件/None/空串 → None（布局回退均衡模式）
+    p = tmp_path / 'no_exif.jpg'
+    im.save(p)
+    assert abs(pw.image_aspect(str(p)) - 1.5) < 1e-9
+    bad = tmp_path / 'bad.jpg'
+    bad.write_bytes(b'not an image')
+    assert pw.image_aspect(str(bad)) is None
+    assert pw.image_aspect(None) is None
+    assert pw.image_aspect('') is None
