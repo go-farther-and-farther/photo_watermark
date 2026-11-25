@@ -2250,6 +2250,39 @@ def preview_styles(checked):
     return [k for k, _, _ in STYLE_OPTIONS if k in checked_set and k != 'none']
 
 
+# ---- 全部视图网格的尺寸口径（选形与摆放共用一套，见 grid_cell_box）----
+# 预览面板（LabelFrame padding=10）左右内边距合计
+_GRID_PANEL_PAD_X = 20
+# 每列固定开销：格子 padx=6 两侧共 12 + 画布高亮边框 1px 两侧共 2。
+# 旧代码横向只减常数 44（= 面板内边距 20 + 两列 padx 24），列数一多就漏算：
+# 6 列时光 padx 就比预留多出 28px，再摊进每格宽度必然横向溢出
+_GRID_PER_COL_COST = 14
+# 面板纵向固定占用：面板标题/内边距、视图切换行、底部说明与余量 ≈100px
+_GRID_FIXED_H = 100
+# 每行固定开销：图注高度 + pady 4×2 + 画布高亮 2 ≈43px
+_GRID_PER_ROW_COST = 43
+# 格子最小尺寸下限：选形与摆放必须用同一套下限。旧代码选形 80×60、
+# 摆放 200×90 各说各话，小面板上「选出的形状」和「实际画出的形状」对不上
+_GRID_MIN_CELL_W = 80.0
+_GRID_MIN_CELL_H = 60.0
+
+
+def grid_cell_box(rows, cols, panel_w, panel_h) -> tuple[float, float]:
+    """rows×cols 网格在预览面板里的单格可用尺寸 (box_w, box_h)。
+
+    横向按列数摊销面板内宽（每列再扣自己的 padx 与画布高亮开销），
+    纵向减面板固定占用后按行均分、再扣每行图注/pady。grid_shape_auto
+    的面积择优和 _apply_preview_layout 的实际摆放都用它——「选形时评估
+    的格子」就是「实际画出的格子」，多列不会再溢出面板。"""
+    rows = max(1, int(rows))
+    cols = max(1, int(cols))
+    box_w = max(_GRID_MIN_CELL_W,
+                (panel_w - _GRID_PANEL_PAD_X - _GRID_PER_COL_COST * cols) / cols)
+    box_h = max(_GRID_MIN_CELL_H,
+                (panel_h - _GRID_FIXED_H) / rows - _GRID_PER_ROW_COST)
+    return box_w, box_h
+
+
 def grid_shape_auto(n: int, aspect, panel_w=None, panel_h=None) -> tuple[int, int]:
     """全部视图网格形状：在所有行列组合里挑「图片显示面积最大」的一种。
 
@@ -2277,8 +2310,7 @@ def grid_shape_auto(n: int, aspect, panel_w=None, panel_h=None) -> tuple[int, in
     best_shape, best_area = (1, n), -1.0
     for r in range(1, min(n, 6) + 1):
         c = -(-n // r)                       # ceil(n/r)
-        box_w = max(80.0, (panel_w - 44) / c)
-        box_h = max(60.0, (panel_h - 100) / r - 43)
+        box_w, box_h = grid_cell_box(r, c, panel_w, panel_h)
         w, h = fit_aspect_box(box_w, box_h, aspect)
         area = w * h
         if area > best_area:                 # 面积并列取行数少的（更紧凑）
@@ -2295,6 +2327,29 @@ def fit_aspect_box(box_w: float, box_h: float, aspect) -> tuple[float, float]:
     aspect = max(0.2, min(5.0, float(aspect)))
     w = min(box_w, box_h * aspect)
     return w, w / aspect
+
+
+def image_aspect(path):
+    """照片按 EXIF 方向转正后的宽/高；读不到返回 None（布局回退均衡模式）。
+
+    相机竖拍普遍存成横向像素 + Orientation=6/8，预览渲染（render_preview）
+    和样式合成（exif_transpose）都会把它转正；布局若按原始像素算长宽比，
+    竖拍照片会被当成横图，永远排不出「竖图左右并排」。EXIF Orientation
+    5-8 表示存储时旋转了 90°，宽高需互换。"""
+    if not path:
+        return None
+    try:
+        with Image.open(path) as im:
+            w, h = im.size
+            try:
+                orientation = int(im.getexif().get(0x0112, 1) or 1)
+            except Exception:
+                orientation = 1
+        if orientation in (5, 6, 7, 8):
+            w, h = h, w
+        return (w / h) if h else None
+    except Exception:
+        return None
 
 
 def render_preview(
@@ -3481,10 +3536,12 @@ def select_paths_gui(on_process=None) -> tuple:
             pv_single_frame.pack_forget()
             _relayout_grid()          # 单个视图期间可能改过勾选，回全部视图先重排
             pv_grid_frame.pack()
-        # 切换视图后按当前面板实际尺寸重新自适应（_fit_state 在构建期定义，调用时已存在）
+        # 切换视图后按当前面板实际尺寸重新自适应（_fit_state 在构建期定义，调用时已存在）；
+        # 只重排几何，重渲由调用方 set_view 显式做（这里原来顺带排队一次
+        # 250ms 刷新，会把调用方刚排的渲染取消再重算一遍）
         try:
             _fit_state['size'] = None
-            _fit_preview_to_window()
+            _apply_preview_layout()
         except Exception:
             pass
 
@@ -3639,22 +3696,15 @@ def select_paths_gui(on_process=None) -> tuple:
         picked = pick_preview_photo(result['paths'])
         pv_state['photo'] = picked or get_demo_photo()
         # 照片长宽比决定全部视图的行列方向（横图上下堆、竖图左右排）；
-        # 只读图片头取尺寸，几乎零开销；读不到回退均衡布局
-        pv_state['photo_aspect'] = _image_aspect(pv_state['photo'])
+        # 只读图片头取尺寸（含 EXIF 方向转正，模块级 image_aspect），几乎
+        # 零开销；读不到回退均衡布局
+        pv_state['photo_aspect'] = image_aspect(pv_state['photo'])
         # 选了 RAW 等不支持格式时显式提示（原来静默回退示例图，让人误以为选上的照片预览不了）
         pv_note_var.set(preview_note_text(picked, bool(result['paths'])))
         _relayout_grid()
-
-    def _image_aspect(path):
-        """照片宽/高；读不到返回 None（布局回退均衡模式）。"""
-        if not path:
-            return None
-        try:
-            with Image.open(path) as im:
-                w, h = im.size
-            return (w / h) if h else None
-        except Exception:
-            return None
+        # 重排不再顺带排队渲染（见 _relayout_grid），换图后自己刷新一次；
+        # 原来换图依赖 _fit 排队的那次隐式刷新，要等 150+250ms 才开始渲染
+        refresh_main_preview()
 
     # ===== 全屏预览 =====
     fs_state = {'win': None, 'img': None, 'idx': 0}
@@ -3667,7 +3717,10 @@ def select_paths_gui(on_process=None) -> tuple:
                 return
             except Exception:
                 fs_state['win'] = None
-        checked = _checked_styles()
+        # 口径必须和 fs_render 一致（_fs_checked → _preview_checked，不含
+        # 无水印也不兜底）：原来用 _checked_styles()（含无水印、空时兜底
+        # ['strip']），守卫永远过 → 只勾无水印/全不勾时也开出纯黑 Toplevel
+        checked = _preview_checked()
         if not checked:
             return
         win = tk.Toplevel(root)
@@ -4243,16 +4296,52 @@ def select_paths_gui(on_process=None) -> tuple:
         dims = (pw, ph) if pw >= 120 and ph >= 120 else (None, None)
         rows, cols = grid_shape_auto(len(shown), pv_state.get('photo_aspect'), *dims)
         _place_grid(rows, cols, shown)
-        # 行列可能变了，画布尺寸要按新形状重算：清缓存强制 _fit 重跑
+        # 行列可能变了，画布尺寸要按新形状重算：清缓存让下一次 <Configure>
+        # 照常重算。这里只重排几何、不排队渲染——原来顺带排队的 250ms 刷新
+        # 会把调用方（勾选/换图）刚排的 150ms 渲染拦腰取消，等锁后全量重算，
+        # 每次勾样式都跑两遍渲染还在屏上留半成品
         _fit_state['size'] = None
-        _fit_preview_to_window()
+        _apply_preview_layout()
 
     # ---- 预览区自适应窗口尺寸（自由缩放 / 全屏通用）----
     # 预览区自适应：以预览面板的“实际”尺寸为准（自由缩放 / 全屏通用）
     _fit_state = {'size': None, 'job': None}
 
+    def _apply_preview_layout():
+        """按预览面板当前实际尺寸重排（纯几何，不排队任何重渲）。
+
+        全部视图：重算行列摆格、按新形状定画布尺寸；单个视图：大图铺满。
+        拆自 _fit_preview_to_window：拖拽缩放走 <Configure>（几何即时跟随
+        + 停止 250ms 后重渲一次）；勾选/切视图/换图等显式路径只调这里，
+        重渲由调用方自己 refresh_main_preview，同一动作不再排两次渲染。"""
+        pw = pv_panel.winfo_width()
+        ph = pv_panel.winfo_height()
+        if pw <= 1 or ph <= 1:
+            return
+        if pv_state['view'] != 'all':
+            # 单个视图：减去视图切换行、样式下拉行、底部说明与边距
+            new_w = max(320, pw - 30)
+            new_h = max(200, ph - 115)
+            pv_single_cv.configure(width=new_w, height=new_h)
+            pv_single_cv.coords(pv_single_img_id, new_w // 2, new_h // 2)
+            return
+        shown = pv_state.get('shown') or []
+        # 按面板实际形状重算行列（窗口拉高拉宽会翻转方向），
+        # 与 _relayout_grid 用同一个「面积最大」纯函数
+        rows, cols = grid_shape_auto(len(shown), pv_state.get('photo_aspect'), pw, ph)
+        if (rows, cols) != (pv_state.get('grid_rows'), pv_state.get('grid_cols')):
+            _place_grid(rows, cols, shown)
+        if not shown:
+            # 空态提示已就位，没有格子可算尺寸（原来继续往下会 (ph-100)//0
+            # 除零，被宽 except 吞成 [内容自适应失败] 每次重排/缩放刷一遍）
+            return
+        # 选形与摆放共用 grid_cell_box（口径含面板内边距、每列 padx 与画布
+        # 高亮、每行图注/pady）：旧代码按 2 列写死格宽，3 列以上直接溢出面板
+        box_w, box_h = grid_cell_box(rows, cols, pw, ph)
+        _set_grid_canvas_size(box_w, box_h)
+
     def _fit_preview_to_window(event=None):
-        """按预览面板实际尺寸重算画布：全部视图均分 2 列 N 行，单个视图铺满"""
+        """<Configure>：面板尺寸变了才重排几何；停止缩放 250ms 后重渲一次"""
         try:
             pw = pv_panel.winfo_width()
             ph = pv_panel.winfo_height()
@@ -4261,25 +4350,7 @@ def select_paths_gui(on_process=None) -> tuple:
             if pw <= 1 or ph <= 1 or (pw, ph) == _fit_state['size']:
                 return
             _fit_state['size'] = (pw, ph)
-            if pv_state['view'] == 'all':
-                shown = pv_state.get('shown') or []
-                # 按面板实际形状重算行列（窗口拉高拉宽会翻转方向），
-                # 与 _relayout_grid 用同一个「面积最大」纯函数
-                rows, cols = grid_shape_auto(len(shown), pv_state.get('photo_aspect'), pw, ph)
-                if (rows, cols) != (pv_state.get('grid_rows'), pv_state.get('grid_cols')):
-                    _place_grid(rows, cols, shown)
-                # 面板内固定占用：视图切换行 ≈40px、底部说明 ≈25px、边距 ≈25px；
-                # 每行图注/画布边距 ≈43px；顶部占用多留 10px 余量，
-                # 防止最大化/全屏时最后一行贴着窗口底被裁掉
-                box_w = max(200, pw - 44) if cols == 1 else max(200, (pw - 44) // 2)
-                box_h = max(90, (ph - 100) // rows - 43)
-                _set_grid_canvas_size(box_w, box_h)
-            else:
-                # 单个视图：减去视图切换行、样式下拉行、底部说明与边距
-                new_w = max(320, pw - 30)
-                new_h = max(200, ph - 115)
-                pv_single_cv.configure(width=new_w, height=new_h)
-                pv_single_cv.coords(pv_single_img_id, new_w // 2, new_h // 2)
+            _apply_preview_layout()
             # 拖拽缩放期间 Configure 连续触发，重渲整组预览很重（大图 × 多样式）；
             # 画布尺寸实时跟随，重渲只取「停止缩放 250ms 后」的最终尺寸
             if _fit_state['job'] is not None:
@@ -4318,7 +4389,7 @@ def select_paths_gui(on_process=None) -> tuple:
 
     # 初始化预览视图（只勾了一种样式 → 自动单个视图）并首次渲染
     _sync_single_style()
-    pv_state['photo_aspect'] = _image_aspect(pv_state['photo'])
+    pv_state['photo_aspect'] = image_aspect(pv_state['photo'])
     _relayout_grid()                  # 首排：只摆默认勾选的样式
     if len(_preview_checked()) == 1:
         _apply_view('single')
