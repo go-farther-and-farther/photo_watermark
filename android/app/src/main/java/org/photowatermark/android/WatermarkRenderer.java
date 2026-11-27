@@ -19,11 +19,13 @@ import android.util.LruCache;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Locale;
 
 final class WatermarkRenderer {
     enum Style {
         STRIP("白底参数条", ExportSizing.Frame.STRIP),
+        PARAMETER_CARD("取色参数卡", ExportSizing.Frame.PARAMETER_CARD),
         WORDMARK("品牌字标", ExportSizing.Frame.OVERLAY),
         BLUR("模糊边框", ExportSizing.Frame.BLUR),
         TEXT("半透明文字", ExportSizing.Frame.OVERLAY),
@@ -77,6 +79,10 @@ final class WatermarkRenderer {
         int shortSide = Math.min(w, h);
         int side = style.frame.side(shortSide);
         int bottom = style.frame.bottom(shortSide);
+        if (style == Style.PARAMETER_CARD && signature.isEmpty() && photo.metadata().camera().isEmpty()
+                && photo.metadata().parameters().isEmpty()) {
+            bottom = 0;
+        }
         Bitmap result = Bitmap.createBitmap(w + side * 2, h + side + bottom, Bitmap.Config.ARGB_8888);
         Bitmap toned = source;
         try {
@@ -103,6 +109,11 @@ final class WatermarkRenderer {
             switch (style) {
                 case STRIP, BORDER -> drawFooter(canvas, photo.metadata(), signature, side, w, h + side,
                         bottom, shortSide, darkBorder);
+                case PARAMETER_CARD -> {
+                    if (bottom > 0) {
+                        drawParameterCard(canvas, result, photo.metadata(), signature, w, h, bottom);
+                    }
+                }
                 case WORDMARK -> drawWordmark(canvas, photo.metadata(), signature, w, h, shortSide);
                 case BLUR -> drawBlurText(canvas, photo.metadata(), signature, w + 2 * side,
                         h + side, bottom, shortSide);
@@ -118,6 +129,55 @@ final class WatermarkRenderer {
             if (toned != source) {
                 toned.recycle();
             }
+        }
+    }
+
+    private static void drawParameterCard(Canvas canvas, Bitmap result, PhotoLibrary.Metadata metadata,
+                                          String signature, int width, int height, int footer) {
+        // 从已调色的底部照片区域采样，颜色和成品一致。
+        int red = 0;
+        int green = 0;
+        int blue = 0;
+        for (int row = 0; row < 3; row++) {
+            int y = (int) (height * (.76 + row * .09));
+            for (int column = 0; column < 5; column++) {
+                int color = result.getPixel((int) (width * (.1 + column * .2)), y);
+                red += Color.red(color);
+                green += Color.green(color);
+                blue += Color.blue(color);
+            }
+        }
+        int sample = Color.rgb(red / 15, green / 15, blue / 15);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(WatermarkRules.parameterCardColor(sample, 8));
+        canvas.drawRect(0, height, width, height + footer, paint);
+
+        float inset = Math.min(width, height) * .04f;
+        float inner = width - 2 * inset;
+        int ink = 0xff201e25;
+        String camera = metadata.camera();
+        List<String> badges = WatermarkRules.parameterBadges(metadata.parameters());
+        boolean hasHeading = !camera.isEmpty() || !signature.isEmpty();
+        if (hasHeading) {
+            float y = height + footer * (badges.isEmpty() ? .50f : .29f);
+            drawText(canvas, camera, inset, y, signature.isEmpty() ? inner : inner * .56f,
+                    footer * .23f, ink, BOLD, Paint.Align.LEFT);
+            drawText(canvas, signature, width - inset, y, camera.isEmpty() ? inner : inner * .40f,
+                    footer * .20f, ink, Typeface.DEFAULT, Paint.Align.RIGHT);
+        }
+        if (badges.isEmpty()) {
+            return;
+        }
+        paint.setColor(WatermarkRules.parameterCardColor(sample, 20));
+        float y = height + footer * (hasHeading ? .71f : .50f);
+        float radius = footer * .15f;
+        float gap = inset * .46f;
+        float cell = (inner - gap * (badges.size() - 1)) / badges.size();
+        for (int i = 0; i < badges.size(); i++) {
+            float x = inset + i * (cell + gap);
+            canvas.drawRoundRect(x, y - radius, x + cell, y + radius, radius, radius, paint);
+            drawText(canvas, badges.get(i), x + cell / 2, y, cell * .88f, footer * .185f,
+                    ink, Typeface.DEFAULT, Paint.Align.CENTER);
         }
     }
 

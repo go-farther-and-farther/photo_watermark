@@ -1,5 +1,7 @@
 package org.photowatermark.android;
 
+import java.util.List;
+
 import org.junit.Test;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -8,6 +10,21 @@ import static org.photowatermark.android.WatermarkRules.fitInside;
 import static org.photowatermark.android.WatermarkRules.parameters;
 
 public class WatermarkRulesTest {
+    @Test
+    public void parameterCardOmitsMissingBadgesAndKeepsIsoTogether() {
+        assertEquals(List.of("50mm", "ISO 100"), WatermarkRules.parameterBadges(parameters(50, 0, 0, 100)));
+        assertEquals(List.of(), WatermarkRules.parameterBadges(""));
+    }
+
+    @Test
+    public void parameterCardTintUsesSourceColorAndRemainsLight() {
+        int warm = WatermarkRules.parameterCardColor(0xffdc501e, 20);
+        int cool = WatermarkRules.parameterCardColor(0xff1e50dc, 20);
+        assertEquals(248, warm >> 16 & 255);
+        assertEquals(210, cool >> 16 & 255);
+        assertEquals(248, cool & 255);
+    }
+
     @Test
     public void highResolutionPreviewDecodesAtPreviewSize() {
         assertArrayEquals(new int[]{1440, 960}, fitInside(8256, 5504, 1440));

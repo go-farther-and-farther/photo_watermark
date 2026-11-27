@@ -1620,6 +1620,68 @@ def apply_wordmark_style(
     return img.convert('RGB')
 
 
+def apply_parameter_card(image, exif_data, signature):
+    """从照片下缘取色，用独立胶囊显示实际读取到的参数。"""
+    camera = (exif_data.get('camera') or '').strip()
+    signature = ' '.join((signature or '').split())
+    values = [(exif_data.get(key) or '').strip() for key in ('focal_length', 'aperture', 'shutter', 'iso')]
+    focal, aperture, shutter, iso = values
+    if aperture.startswith('F'):
+        aperture = 'f/' + aperture[1:].lstrip('/')
+    if shutter and not shutter.endswith('s'):
+        shutter += 's'
+    if iso.startswith('ISO'):
+        iso = 'ISO ' + iso[3:].lstrip()
+    badges = [value for value in (focal, aperture, shutter, iso) if value]
+    if not (camera or signature or badges):
+        return image
+
+    width, height = image.size
+    short = min(width, height)
+    footer = max(1, round(short * .145))
+    source = image.resize((1, 1), Image.Resampling.BOX, box=(0, height * .72, width, height)).getpixel((0, 0))
+    paper = tuple(round(255 * .92 + channel * .08) for channel in source)
+    tint = tuple(round(255 * .80 + channel * .20) for channel in source)
+    ink = (32, 30, 37)
+    result = Image.new('RGB', (width, height + footer), paper)
+    result.paste(image, (0, 0))
+    draw = ImageDraw.Draw(result)
+    inset = short * .04
+    inner = width - 2 * inset
+
+    def draw_label(text, x, y, max_width, size, bold, anchor):
+        font = get_font(max(1, round(size)), bold)
+        measured = font.getlength(text)
+        if measured > max_width:
+            font = get_font(max(1, round(size * max(.74, max_width / measured))), bold)
+            if font.getlength(text) > max_width:
+                left, right = 0, len(text)
+                while left < right:
+                    middle = (left + right + 1) // 2
+                    if font.getlength(text[:middle] + '…') <= max_width:
+                        left = middle
+                    else:
+                        right = middle - 1
+                text = text[:left] + '…' if left else ''
+        draw.text((x, y), text, font=font, fill=ink, anchor=anchor)
+
+    has_heading = bool(camera or signature)
+    if has_heading:
+        y = height + footer * (.29 if badges else .5)
+        draw_label(camera, inset, y, inner * .56 if signature else inner, footer * .23, True, 'lm')
+        draw_label(signature, width - inset, y, inner * .40 if camera else inner, footer * .20, False, 'rm')
+    if badges:
+        gap = inset * .46
+        cell = (inner - gap * (len(badges) - 1)) / len(badges)
+        y = height + footer * (.71 if has_heading else .5)
+        radius = footer * .15
+        for index, value in enumerate(badges):
+            x = inset + index * (cell + gap)
+            draw.rounded_rectangle((x, y - radius, x + cell, y + radius), radius=radius, fill=tint)
+            draw_label(value, x + cell / 2, y, cell * .88, footer * .185, False, 'mm')
+    return result
+
+
 def apply_single_style(image, style, exif_data, custom_text, logo_path, **kwargs):
     """
     应用单个水印样式
@@ -1692,6 +1754,8 @@ def apply_single_style(image, style, exif_data, custom_text, logo_path, **kwargs
             text_color=kwargs.get('text_color', None),
             text_shadow=kwargs.get('text_shadow', None),
         )
+    elif style == 'parameter_card':
+        return apply_parameter_card(image, exif_data, custom_text)
     elif style == 'none':
         # 无水印(仅压缩)：原图直通，缩放/编码策略由 process_single_image 的输出分支处理
         return image
@@ -2268,7 +2332,7 @@ def grid_shape(n_checked: int) -> tuple[int, int]:
 def preview_styles(checked):
     """参与预览的样式：勾选样式去掉「无水印(仅压缩)」(none)。
 
-    无水印不改变照片本体，预览与原图完全一样、没有信息量；剩余最多 6 个
+    无水印不改变照片本体，预览与原图完全一样、没有信息量；其余
     水印样式全部参与预览。顺序沿用 STYLE_OPTIONS 定义顺序。"""
     checked_set = set(checked or ())
     return [k for k, _, _ in STYLE_OPTIONS if k in checked_set and k != 'none']
@@ -3349,6 +3413,7 @@ STYLE_OPTIONS = [
     ('blur', '模糊边框', '边缘模糊背景，效果自然'),
     ('art', '艺术字体', '品牌艺术字+参数，叠加照片底部（字体可自定义）'),
     ('wordmark', '官方LOGO', '品牌官方LOGO字标+机型+参数，叠加照片底部'),
+    ('parameter_card', '取色参数卡', '从照片下缘取色，分开显示已有的拍摄参数'),
     ('none', '无水印(仅压缩)', '不加水印，压缩/转换输出 JPG 到子文件夹（游戏截图、批量减小体积）'),
 ]
 
@@ -4802,7 +4867,7 @@ def main():
     parser.add_argument(
         '-s', '--style',
         default=argparse.SUPPRESS,
-        help='边框样式: strip(白底条形), transparent(半透明), border(纯色边框), blur(模糊边框)，多样式用逗号分隔如 strip,blur；不指定且拖入多个文件时弹出样式选择窗口',
+        help='水印样式，可用逗号分隔多选：' + '、'.join(f'{key}（{label}）' for key, label, _ in STYLE_OPTIONS),
     )
     parser.add_argument(
         '-t', '--text',
@@ -4981,7 +5046,7 @@ def main():
             sys.exit(0)
 
     # 验证样式参数
-    valid_styles = {'strip', 'transparent', 'border', 'blur', 'art', 'wordmark', 'none'}
+    valid_styles = [key for key, _, _ in STYLE_OPTIONS]
     for s in args.style.split(','):
         if s.strip() not in valid_styles:
             print(f"错误: 未知样式 '{s.strip()}'，支持的样式: {', '.join(valid_styles)}")

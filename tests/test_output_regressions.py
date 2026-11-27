@@ -31,6 +31,25 @@ def wm(monkeypatch):
     return pw
 
 
+@pytest.mark.parametrize('size', [(600, 400), (400, 600)])
+def test_parameter_card_keeps_pixels_and_omits_missing_badges(wm, size):
+    width, height = size
+    warm = Image.new('RGB', size, (220, 80, 30))
+    cool = Image.new('RGB', size, (30, 80, 220))
+    metadata = {'focal_length': '50mm', 'iso': 'ISO100', 'aperture': '', 'shutter': ''}
+    rendered = wm.apply_single_style(warm, 'parameter_card', metadata, '', '')
+    other = wm.apply_single_style(cool, 'parameter_card', metadata, '', '')
+    assert rendered.width == width
+    assert rendered.height > height
+    assert rendered.crop((0, 0, width, height)).tobytes() == warm.tobytes()
+    assert rendered.getpixel((0, height)) != other.getpixel((0, height))
+    sample_y = height + (rendered.height - height) // 2
+    background = rendered.getpixel((0, sample_y))
+    runs = [rendered.getpixel((x, sample_y)) != background for x in range(width)]
+    assert sum(current and not previous for previous, current in zip([False] + runs, runs)) == 2
+    assert wm.apply_single_style(warm, 'parameter_card', {}, '', '') is warm
+
+
 def test_blur_border_adds_soft_shadow_without_resampling_photo(wm, monkeypatch):
     monkeypatch.setattr(wm, 'TEMPLATE_BLUR', '')
     monkeypatch.setattr(wm, 'TEMPLATE_BLUR_LINE2', '')
