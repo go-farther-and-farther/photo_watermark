@@ -244,7 +244,7 @@ def test_none_target_size_via_global(wm, monkeypatch):
 def test_none_skips_when_output_not_smaller(wm):
     pw, tmp_path = wm
     src = flat_rgb_png(tmp_path / 'flat.png')              # 纯色 PNG 极小，转 JPG 更大
-    assert pw.process_single_image(str(src), str(tmp_path / 'x.png'), 'none', '', explicit_style=True) == 'ok'
+    assert pw.process_single_image(str(src), str(tmp_path / 'x.png'), 'none', '', explicit_style=True) == 'skipped'
     assert not (tmp_path / 'JPEG' / 'flat.jpg').exists()   # 变大跳过
 
 
