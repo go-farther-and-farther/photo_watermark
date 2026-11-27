@@ -18,6 +18,7 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -25,6 +26,8 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.ViewConfiguration;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -50,6 +53,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -66,6 +70,7 @@ import java.util.function.IntConsumer;
 
 public final class MainActivity extends Activity {
     private static final int PICK_PHOTOS = 1;
+    private static final int REPLACE_PHOTO = 2;
     private static final int MAX_SELECTION = 50;
     private static final int PREVIEW_EDGE = 1440;
     private static final int INK = 0xff23212a;
@@ -80,6 +85,9 @@ public final class MainActivity extends Activity {
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(
             1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private final ArrayList<Uri> selected = new ArrayList<>();
+    private final Map<Uri, CollageLayout.Crop> tileCrops = new HashMap<>();
+    private String replaceTile;
+    private boolean originalPreview;
     private final WatermarkRenderer.Style[] styles = WatermarkRenderer.Style.values();
     private final Runnable startPreview = this::submitPreview;
     private final EnumMap<EditorTool, LinearLayout> toolPanels = new EnumMap<>(EditorTool.class);
@@ -107,6 +115,7 @@ public final class MainActivity extends Activity {
     private ColorAdjustments.Preset colorPreset = ColorAdjustments.DEFAULT.preset();
     private int colorStrength = ColorAdjustments.DEFAULT.strength();
     private final EnumMap<ToneControl, Integer> toneValues = new EnumMap<>(ToneControl.class);
+    private CardOptions cardOptions = CardOptions.DEFAULT;
     private ExportOptions.Performance performance = ExportOptions.DEFAULT.performance();
     private ExportOptions.Resolution resolution = ExportOptions.DEFAULT.resolution();
     private ExportOptions.Format format = ExportOptions.DEFAULT.format();
@@ -159,6 +168,10 @@ public final class MainActivity extends Activity {
     private LinearLayout orderActions;
     private Button moveEarlier;
     private Button moveLater;
+    private Button replacePhoto;
+    private Button resetCrop;
+    private Button cardTemplates;
+    private Button originalButton;
     private RadioGroup fitPicker;
     private ChipStrip<CollageLayout.Aspect> aspectPicker;
     private ChipStrip<CollageLayout.Spacing> spacingPicker;
@@ -190,6 +203,17 @@ public final class MainActivity extends Activity {
                 selected.addAll(restored);
             }
             photoIndex = Math.min(saved.getInt("index"), Math.max(0, selected.size() - 1));
+            replaceTile = saved.getString("replace_tile");
+            float[] crops = saved.getFloatArray("tile_crops");
+            if (crops != null && crops.length == selected.size() * 4) {
+                for (int i = 0; i < selected.size(); i++) {
+                    int offset = i * 4;
+                    if (crops[offset] != 0) {
+                        tileCrops.put(selected.get(i), new CollageLayout.Crop(
+                                crops[offset + 1], crops[offset + 2], crops[offset + 3]));
+                    }
+                }
+            }
         }
         buildScreen(savedSignature);
         updateSelectionControls();
@@ -209,12 +233,28 @@ public final class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         out.putParcelableArrayList("selected", new ArrayList<>(selected));
         out.putInt("index", photoIndex);
+        out.putString("replace_tile", replaceTile);
+        float[] crops = new float[selected.size() * 4];
+        for (int i = 0; i < selected.size(); i++) {
+            CollageLayout.Crop crop = tileCrops.get(selected.get(i));
+            if (crop != null) {
+                int offset = i * 4;
+                crops[offset] = 1;
+                crops[offset + 1] = crop.x();
+                crops[offset + 2] = crop.y();
+                crops[offset + 3] = crop.zoom();
+            }
+        }
+        out.putFloatArray("tile_crops", crops);
         savePreferences();
         super.onSaveInstanceState(out);
     }
 
     @Override
     protected void onStop() {
+        if (originalPreview) {
+            setOriginalPreview(false);
+        }
         savePreferences();
         super.onStop();
     }
@@ -240,6 +280,9 @@ public final class MainActivity extends Activity {
         for (ToneControl control : ToneControl.values()) {
             toneValues.put(control, prefs.getInt(control.key, 0));
         }
+        cardOptions = new CardOptions(prefs.getInt("card_fields", CardOptions.DEFAULT.fields()),
+                prefs.getString("card_camera", ""),
+                readChoice(prefs, "card_theme", CardOptions.Theme.values(), CardOptions.Theme.AUTO));
         performance = readChoice(prefs, "performance", ExportOptions.Performance.values(), performance);
         resolution = readChoice(prefs, "resolution", ExportOptions.Resolution.values(), resolution);
         format = readChoice(prefs, "format", ExportOptions.Format.values(), format);
@@ -271,6 +314,8 @@ public final class MainActivity extends Activity {
                 .putInt("text_scale", textScale).putString("text_content", textContent.name())
                 .putString("text_font", textFont.name()).putString("text_ink", textInk.name())
                 .putBoolean("dark_frame", darkFrame)
+                .putInt("card_fields", cardOptions.fields()).putString("card_camera", cardOptions.manualCamera())
+                .putString("card_theme", cardOptions.theme().name())
                 .putString("preset", colorPreset.name()).putInt("strength", colorStrength)
                 .putString("performance", performance.name()).putString("resolution", resolution.name())
                 .putString("format", format.name()).putInt("jpeg_quality", jpegQuality)
@@ -370,6 +415,21 @@ public final class MainActivity extends Activity {
         next.setContentDescription("下一张照片");
         next.setOnClickListener(v -> showNeighbor(1));
         navigation.addView(next, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        originalButton = chipButton("原图", 12);
+        originalButton.setContentDescription("按住查看原图");
+        originalButton.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> setOriginalPreview(true);
+                case MotionEvent.ACTION_UP -> {
+                    setOriginalPreview(false);
+                    view.performClick();
+                }
+                case MotionEvent.ACTION_CANCEL -> setOriginalPreview(false);
+                default -> { }
+            }
+            return true;
+        });
+        navigation.addView(originalButton, new LinearLayout.LayoutParams(dp(52), dp(48)));
         page.addView(navigation, spaced(dp(48), 0));
 
         photoDetails = text("", 12, MUTED);
@@ -604,6 +664,15 @@ public final class MainActivity extends Activity {
         }
         styleStrip.addView(cards, new HorizontalScrollView.LayoutParams(-2, -1));
         stylePanel.addView(styleStrip, spaced(dp(81), 8));
+        cardTemplates = button("水印模板", false, 13);
+        cardTemplates.setOnClickListener(v -> CardTemplateEditor.open(this, getPreferences(MODE_PRIVATE),
+                cardOptions, signature.getText().toString(), (options, text) -> {
+                    cardOptions = options;
+                    signature.setText(text);
+                    savePreferences();
+                    schedulePreview(false, 0);
+                }));
+        stylePanel.addView(cardTemplates, spaced(dp(44), 4));
 
         LinearLayout textPanel = toolPanel(panels, EditorTool.TEXT);
         addSignature(textPanel, savedSignature);
@@ -685,6 +754,26 @@ public final class MainActivity extends Activity {
         moveParams.leftMargin = dp(5);
         orderActions.addView(moveLater, moveParams);
         layoutPanel.addView(orderActions, spaced(-2, 5));
+        replacePhoto = button("替换选中格", false, 13);
+        replacePhoto.setOnClickListener(v -> {
+            if (collageMode && canPreview()) {
+                replaceTile = selected.get(photoIndex).toString();
+                pickFromFiles(true, REPLACE_PHOTO);
+            }
+        });
+        resetCrop = button("重置构图", false, 13);
+        resetCrop.setOnClickListener(v -> {
+            if (collageMode && canPreview()) {
+                tileCrops.remove(selected.get(photoIndex));
+                updateSelectionControls();
+                schedulePreview(false, 0);
+            }
+        });
+        LinearLayout cropActions = row();
+        cropActions.addView(replacePhoto, new LinearLayout.LayoutParams(0, dp(48), 1));
+        cropActions.addView(resetCrop, new LinearLayout.LayoutParams(0, dp(48), 1));
+        layoutPanel.addView(cropActions, spaced(-2, 4));
+        layoutPanel.addView(text("拖动选中格可移构图，双指可缩放", 12, MUTED));
 
         LinearLayout borderPanel = toolPanel(panels, EditorTool.BORDER);
         spacingPicker = new ChipStrip<>(CollageLayout.Spacing.values(), collageSpacing,
@@ -696,7 +785,7 @@ public final class MainActivity extends Activity {
         fitPicker = new RadioGroup(this);
         fitPicker.setOrientation(RadioGroup.HORIZONTAL);
         RadioButton fit = addChoice(fitPicker, "保留全图", false);
-        RadioButton fill = addChoice(fitPicker, "铺满（居中裁切）", true);
+        RadioButton fill = addChoice(fitPicker, "铺满", true);
         fitPicker.check(fillTiles ? fill.getId() : fit.getId());
         fitPicker.setOnCheckedChangeListener((group, id) -> {
             fillTiles = id == fill.getId();
@@ -721,7 +810,7 @@ public final class MainActivity extends Activity {
     }
 
     private enum ToneGroup {
-        PRESET("预设"), LIGHT("光线"), COLOR("色彩");
+        PRESET("预设"), LIGHT("光线"), COLOR("色彩"), ORANGE("橙红"), GREEN("绿叶"), BLUE("蓝天");
 
         final String label;
 
@@ -738,7 +827,16 @@ public final class MainActivity extends Activity {
         CONTRAST("contrast", "对比度", ToneGroup.LIGHT, 100),
         TEMPERATURE("temperature", "色温", ToneGroup.COLOR, 100),
         TINT("tint", "色偏", ToneGroup.COLOR, 100),
-        SATURATION("saturation", "饱和度", ToneGroup.COLOR, 100);
+        SATURATION("saturation", "饱和度", ToneGroup.COLOR, 100),
+        ORANGE_HUE("orange_hue", "色相", ToneGroup.ORANGE, 100),
+        ORANGE_SAT("orange_sat", "饱和度", ToneGroup.ORANGE, 100),
+        ORANGE_LIGHT("orange_light", "明度", ToneGroup.ORANGE, 100),
+        GREEN_HUE("green_hue", "色相", ToneGroup.GREEN, 100),
+        GREEN_SAT("green_sat", "饱和度", ToneGroup.GREEN, 100),
+        GREEN_LIGHT("green_light", "明度", ToneGroup.GREEN, 100),
+        BLUE_HUE("blue_hue", "色相", ToneGroup.BLUE, 100),
+        BLUE_SAT("blue_sat", "饱和度", ToneGroup.BLUE, 100),
+        BLUE_LIGHT("blue_light", "明度", ToneGroup.BLUE, 100);
 
         final String key;
         final String label;
@@ -753,7 +851,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private record ToneSlider(SeekBar slider, TextView label) {}
+    private record ToneSlider(SeekBar slider, TextView label, Button reset) {}
 
     private int toneValue(ToneControl control) {
         return toneValues.getOrDefault(control, 0);
@@ -790,13 +888,19 @@ public final class MainActivity extends Activity {
         for (ToneControl control : ToneControl.values()) {
             LinearLayout content = groups.get(control.group);
             TextView label = text("", 13, MUTED);
-            content.addView(label);
+            LinearLayout heading = row();
+            heading.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+            Button reset = chipButton("复位", 12);
+            reset.setContentDescription(control.group.label + " " + control.label + "复位");
+            heading.addView(reset, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            content.addView(heading);
             SeekBar slider = addSlider(content, control.label, control.range * 2,
                     toneValue(control) + control.range, value -> {
                         toneValues.put(control, value - control.range);
                         toneChanged();
                     });
-            toneSliders.put(control, new ToneSlider(slider, label));
+            reset.setOnClickListener(v -> slider.setProgress(control.range));
+            toneSliders.put(control, new ToneSlider(slider, label, reset));
         }
         resetTone = button("重置调色", false, 13);
         resetTone.setOnClickListener(v -> {
@@ -925,6 +1029,7 @@ public final class MainActivity extends Activity {
         toneSliders.forEach((control, item) -> {
             item.slider().setEnabled(editing);
             int value = toneValue(control);
+            item.reset().setEnabled(editing && value != 0);
             item.label().setText(control == ToneControl.EXPOSURE
                     ? getString(R.string.exposure_adjustment, value / 100.0)
                     : getString(R.string.tone_adjustment, control.label, value));
@@ -990,17 +1095,23 @@ public final class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void pickFromFiles(boolean includeRaw) {
+        pickFromFiles(includeRaw, PICK_PHOTOS);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pickFromFiles(boolean includeRaw, int request) {
         // 部分文件提供方会把相机 RAW 标为 application/octet-stream。
         Intent documents = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(includeRaw ? "*/*" : "image/*")
-                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, request == PICK_PHOTOS);
         if (!includeRaw) {
             documents.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png"});
         }
         try {
-            startActivityForResult(documents, PICK_PHOTOS);
+            startActivityForResult(documents, request);
         } catch (ActivityNotFoundException error) {
+            replaceTile = null;
             setExportStatus("这台设备没有可用的系统文件选择器");
         }
     }
@@ -1009,6 +1120,28 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REPLACE_PHOTO) {
+            String target = replaceTile;
+            replaceTile = null;
+            if (result == RESULT_OK && data != null && target != null && data.getData() != null) {
+                Uri before = Uri.parse(target);
+                Uri after = data.getData();
+                int index = selected.indexOf(before);
+                if (index >= 0 && !before.equals(after)) {
+                    if (selected.contains(after)) {
+                        setExportStatus("这张照片已在拼图中");
+                        return;
+                    }
+                    selected.set(index, after);
+                    tileCrops.remove(before);
+                    photoIndex = index;
+                    updateSelectionControls();
+                    setExportStatus(exportHint());
+                    schedulePreview(true);
+                }
+            }
+            return;
+        }
         if (request != PICK_PHOTOS || result != RESULT_OK || data == null) {
             return;
         }
@@ -1028,6 +1161,7 @@ public final class MainActivity extends Activity {
             return;
         }
         selected.clear();
+        tileCrops.clear();
         for (Uri photo : photos) {
             if (selected.size() == MAX_SELECTION) {
                 break;
@@ -1076,13 +1210,18 @@ public final class MainActivity extends Activity {
         previous.setContentDescription(collageMode ? "选中前一格" : "上一张照片");
         next.setContentDescription(collageMode ? "选中后一格" : "下一张照片");
         orderActions.setVisibility(collageMode && canPreview() ? View.VISIBLE : View.GONE);
+        replacePhoto.setEnabled(collageMode && canMove);
+        resetCrop.setEnabled(collageMode && canMove && tileCrops.containsKey(selected.get(photoIndex)));
         moveEarlier.setEnabled(previous.isEnabled());
         moveLater.setEnabled(next.isEnabled());
+        originalButton.setEnabled(canMove);
         for (Map.Entry<WatermarkRenderer.Style, Button> entry : styleCards.entrySet()) {
             entry.getValue().setEnabled(editing);
             entry.getValue().setSelected(entry.getKey() == style);
         }
         textOptions.setVisibility(!collageMode && style.supportsTextOptions() ? View.VISIBLE : View.GONE);
+        cardTemplates.setVisibility(!collageMode && style.isParameterCard() ? View.VISIBLE : View.GONE);
+        cardTemplates.setEnabled(editing);
         positionPicker.setEnabled(editing);
         textContentPicker.setEnabled(editing);
         textFontPicker.setEnabled(editing);
@@ -1175,6 +1314,18 @@ public final class MainActivity extends Activity {
     }
 
     private void schedulePreview(boolean photoChanged) {
+        schedulePreview(photoChanged, photoChanged ? 0 : 160);
+    }
+
+    private void setOriginalPreview(boolean enabled) {
+        if (originalPreview != enabled && exportCancellation == null) {
+            originalPreview = enabled;
+            originalButton.setSelected(enabled);
+            schedulePreview(false, 0);
+        }
+    }
+
+    private void schedulePreview(boolean photoChanged, int delay) {
         if (exportCancellation != null) {
             return;
         }
@@ -1204,20 +1355,20 @@ public final class MainActivity extends Activity {
                 photoLabel.setText(photoPosition());
             }
         }
-        preview.postDelayed(startPreview, photoChanged ? 0 : 160);
+        preview.postDelayed(startPreview, delay);
     }
 
     private void submitPreview() {
         int revision = previewRevision;
-        String userText = signature.getText().toString().trim();
-        ColorAdjustments color = currentColor();
+        String userText = originalPreview ? "" : signature.getText().toString().trim();
+        ColorAdjustments color = originalPreview ? ColorAdjustments.DEFAULT : currentColor();
         if (collageMode) {
             submitCollagePreview(revision, collageEdit(PREVIEW_EDGE, userText, color), new ArrayList<>(selected));
             return;
         }
         Uri uri = selected.get(photoIndex);
         String position = photoPosition();
-        WatermarkRenderer.Style currentStyle = style;
+        WatermarkRenderer.Style currentStyle = originalPreview ? WatermarkRenderer.Style.NONE : style;
         WatermarkRenderer.TextOptions text = currentTextOptions();
         previewTask = new FutureTask<>(() -> {
             retainCollageTiles(Collections.emptyList());
@@ -1236,7 +1387,9 @@ public final class MainActivity extends Activity {
                 String details = PhotoExif.previewNote(cachedPhoto.metadata().model(), cachedPhoto.metadata().parameters());
                 if (cachedPhoto.raw()) {
                     caption = "RAW · " + caption;
-                    details = details.isEmpty() ? PhotoLibrary.RAW_NOTE : PhotoLibrary.RAW_NOTE + "\n" + details;
+                    String rawInfo = cachedPhoto.decodeKind().label + " · " + cachedPhoto.decodedWidth() + " × "
+                            + cachedPhoto.decodedHeight() + " · " + cachedPhoto.decodeMs() + " ms";
+                    details = details.isEmpty() ? rawInfo : rawInfo + "\n" + details;
                 }
                 publishPreview(revision, image, caption, details, null);
             } catch (OutOfMemoryError error) {
@@ -1253,19 +1406,24 @@ public final class MainActivity extends Activity {
     private CollageRenderer.Edit collageEdit(int edge, String userText, ColorAdjustments color) {
         CollageLayout layout = new CollageLayout(edge, selected.size(), collageTemplate,
                 collageAspect, collageSpacing, !userText.isEmpty());
-        return new CollageRenderer.Edit(layout, userText, fillTiles, color, collagePaper);
+        return new CollageRenderer.Edit(layout, userText, fillTiles, color, collagePaper, Map.copyOf(tileCrops));
     }
 
     private ColorAdjustments currentColor() {
         return new ColorAdjustments(colorPreset, colorStrength, toneValue(ToneControl.BRIGHTNESS),
                 toneValue(ToneControl.CONTRAST), toneValue(ToneControl.SATURATION), toneValue(ToneControl.EXPOSURE),
                 toneValue(ToneControl.HIGHLIGHTS), toneValue(ToneControl.SHADOWS),
-                toneValue(ToneControl.TEMPERATURE), toneValue(ToneControl.TINT));
+                toneValue(ToneControl.TEMPERATURE), toneValue(ToneControl.TINT),
+                new HslAdjustments(toneValue(ToneControl.ORANGE_HUE), toneValue(ToneControl.ORANGE_SAT),
+                        toneValue(ToneControl.ORANGE_LIGHT), toneValue(ToneControl.GREEN_HUE),
+                        toneValue(ToneControl.GREEN_SAT), toneValue(ToneControl.GREEN_LIGHT),
+                        toneValue(ToneControl.BLUE_HUE), toneValue(ToneControl.BLUE_SAT),
+                        toneValue(ToneControl.BLUE_LIGHT)));
     }
 
     private WatermarkRenderer.TextOptions currentTextOptions() {
         return new WatermarkRenderer.TextOptions(textPosition, textOpacity, darkFrame, textScale,
-                textContent, textFont, textInk);
+                textContent, textFont, textInk, cardOptions);
     }
 
     private void submitCollagePreview(int revision, CollageRenderer.Edit edit, List<Uri> photos) {
@@ -1327,6 +1485,7 @@ public final class MainActivity extends Activity {
         }
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(signature.getWindowToken(), 0);
         signature.clearFocus();
+        setOriginalPreview(false);
         invalidatePreview();
         ArrayList<Uri> batch = new ArrayList<>(selected);
         ColorAdjustments color = currentColor();
@@ -1399,7 +1558,8 @@ public final class MainActivity extends Activity {
         int downscaled = 0;
         double minReduction = 100.0;
         double maxReduction = 0.0;
-        boolean savedRaw = false;
+        EnumSet<RawFormat.DecodeKind> rawKinds = EnumSet.noneOf(RawFormat.DecodeKind.class);
+        long begin = SystemClock.elapsedRealtime();
         List<Uri> outputs = new ArrayList<>();
         String firstFailure = "";
         String lastSize = "";
@@ -1412,7 +1572,9 @@ public final class MainActivity extends Activity {
                 Uri result = PhotoLibrary.saveImage(getContentResolver(), output.bitmap(), name, options, output.tags());
                 outputs.add(result);
                 completed++;
-                savedRaw |= output.raw();
+                if (output.decodeKind() != RawFormat.DecodeKind.NONE) {
+                    rawKinds.add(output.decodeKind());
+                }
                 lastSize = getString(R.string.photo_size, output.bitmap().getWidth(), output.bitmap().getHeight());
                 double reduction = output.pixelReductionPercent();
                 if (reduction > 0) {
@@ -1445,6 +1607,7 @@ public final class MainActivity extends Activity {
             });
         }
         String reductionNote = "";
+        boolean savedRaw = !rawKinds.isEmpty();
         if (downscaled > 0) {
             String min = formatPixelPercent(minReduction);
             String max = formatPixelPercent(maxReduction);
@@ -1458,12 +1621,19 @@ public final class MainActivity extends Activity {
             reductionNote = "\n" + getString(savedRaw ? R.string.decoded_pixels_unchanged
                     : R.string.photo_pixels_unchanged);
         }
+        StringBuilder rawInfo = new StringBuilder();
+        for (RawFormat.DecodeKind kind : rawKinds) {
+            rawInfo.append('\n').append(kind.label);
+        }
+        if (savedRaw) {
+            rawInfo.append("\n导出耗时 ").append(SystemClock.elapsedRealtime() - begin).append(" ms");
+        }
         String summary = (cancellation.get() ? "已取消 · " : "")
                 + "已保存 " + completed + " 张"
                 + (completed == 1 ? " · " + lastSize : "")
                 + (failed > 0 ? "，失败 " + failed + " 张。首个失败项 " + firstFailure : "")
                 + reductionNote
-                + (savedRaw ? "\n" + PhotoLibrary.RAW_NOTE : "")
+                + rawInfo
                 + (completed > 0 ? "\n相册 · " + PhotoLibrary.ALBUM_NAME : "");
         finishExport(cancellation, summary, outputs, options.format());
     }
@@ -1498,12 +1668,12 @@ public final class MainActivity extends Activity {
         try (PhotoLibrary.Photo photo = PhotoLibrary.readForExport(getContentResolver(), uri,
                 edit.style().frame, budget, edgeLimit)) {
             Bitmap bitmap = renderer.render(photo, edit.style(), edit.signature(), edit.color(), edit.text(), true);
-            return new ExportImage(bitmap, photo.pixelReductionPercent(), photo.metadata().shootingTags(), photo.raw());
+            return new ExportImage(bitmap, photo.pixelReductionPercent(), photo.metadata().shootingTags(), photo.decodeKind());
         }
     }
 
     private record ExportImage(Bitmap bitmap, double pixelReductionPercent,
-                               Map<String, String> tags, boolean raw) implements AutoCloseable {
+                               Map<String, String> tags, RawFormat.DecodeKind decodeKind) implements AutoCloseable {
         @Override
         public void close() {
             bitmap.recycle();
@@ -1599,14 +1769,33 @@ public final class MainActivity extends Activity {
 
     private final class PreviewImage extends ImageView {
         private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int touchSlop;
+        private final ScaleGestureDetector pinch;
         private CollageLayout layout;
         private int tile = -1;
+        private Uri gesturePhoto;
+        private float lastX;
+        private float lastY;
+        private boolean dragged;
+        private long lastInteractiveFrame;
 
         PreviewImage() {
             super(MainActivity.this);
             outline.setStyle(Paint.Style.STROKE);
             outline.setStrokeWidth(dp(2.5f));
             outline.setColor(ACCENT);
+            touchSlop = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+            pinch = new ScaleGestureDetector(MainActivity.this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScale(ScaleGestureDetector detector) {
+                    if (gesturePhoto == null) {
+                        return false;
+                    }
+                    CollageLayout.Crop old = tileCrops.getOrDefault(gesturePhoto, CollageLayout.Crop.DEFAULT);
+                    saveCrop(new CollageLayout.Crop(old.x(), old.y(), old.zoom() * detector.getScaleFactor()));
+                    return true;
+                }
+            });
+            pinch.setQuickScaleEnabled(false);
         }
 
         void highlightTile(int index) {
@@ -1624,18 +1813,60 @@ public final class MainActivity extends Activity {
             if (!collageMode || exportCancellation != null || layout == null || getDrawable() == null) {
                 return super.onTouchEvent(event);
             }
-            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
                 float scale = layoutScale();
                 float x = (event.getX() - (getWidth() - layout.width() * scale) / 2) / scale;
                 float y = (event.getY() - (getHeight() - layout.height() * scale) / 2) / scale;
-                int selectedTile = layout.tileAt(x, y);
-                if (selectedTile >= 0 && selectedTile < selected.size()) {
-                    photoIndex = selectedTile;
+                int index = layout.tileAt(x, y);
+                gesturePhoto = null;
+                if (index >= 0 && index < selected.size()) {
+                    gesturePhoto = selected.get(index);
+                    photoIndex = index;
                     updateSelectionControls();
+                }
+                lastX = event.getX();
+                lastY = event.getY();
+                dragged = false;
+            }
+            pinch.onTouchEvent(event);
+            if (action == MotionEvent.ACTION_MOVE && gesturePhoto != null && event.getPointerCount() == 1) {
+                float dx = event.getX() - lastX;
+                float dy = event.getY() - lastY;
+                if (dragged || Math.abs(dx) + Math.abs(dy) >= touchSlop) {
+                    dragged = true;
+                    CollageLayout.Crop old = tileCrops.getOrDefault(gesturePhoto, CollageLayout.Crop.DEFAULT);
+                    float size = Math.max(1, layout.tile(photoIndex).size() * layoutScale());
+                    saveCrop(new CollageLayout.Crop(old.x() - 2 * dx / size,
+                            old.y() - 2 * dy / size, old.zoom()));
+                    lastX = event.getX();
+                    lastY = event.getY();
+                }
+            } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                int remaining = event.getActionIndex() == 0 ? 1 : 0;
+                lastX = event.getX(remaining);
+                lastY = event.getY(remaining);
+                dragged = true;
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (action == MotionEvent.ACTION_UP && gesturePhoto != null && !dragged) {
                     performClick();
                 }
+                if (gesturePhoto != null && tileCrops.containsKey(gesturePhoto)) {
+                    schedulePreview(false, 0);
+                }
+                gesturePhoto = null;
             }
             return true;
+        }
+
+        private void saveCrop(CollageLayout.Crop crop) {
+            tileCrops.put(gesturePhoto, crop);
+            resetCrop.setEnabled(true);
+            long now = SystemClock.uptimeMillis();
+            if (now - lastInteractiveFrame >= 80) {
+                lastInteractiveFrame = now;
+                schedulePreview(false, 0);
+            }
         }
 
         @Override

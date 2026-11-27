@@ -17,7 +17,7 @@ final class CollageRenderer {
     private CollageRenderer() {}
 
     record Edit(CollageLayout layout, String signature, boolean fill, ColorAdjustments color,
-                CollageLayout.Paper paper) {}
+                CollageLayout.Paper paper, Map<Uri, CollageLayout.Crop> crops) {}
 
     record DecodedTile(Bitmap bitmap, int edge, int fillSquare) {}
 
@@ -38,16 +38,23 @@ final class CollageRenderer {
             for (int i = 0; i < photos.size(); i++) {
                 checkCancellation(cancelled);
                 CollageLayout.Box tile = layout.tile(i);
-                int fillSquare = edit.fill() ? tile.size() : 0;
-                int limit = edit.fill() ? Math.min(maxEdge, tile.size() * 2) : tile.size();
-                Bitmap photo = readTile(resolver, photos.get(i), limit, fillSquare, previewTiles, i);
+                Uri uri = photos.get(i);
+                CollageLayout.Crop crop = edit.crops().getOrDefault(uri, CollageLayout.Crop.DEFAULT);
+                boolean fill = edit.fill() || edit.crops().containsKey(uri);
+                int fillSquare = fill ? tile.size() : 0;
+                int limit = fill ? Math.min(maxEdge, tile.size() * 2) : tile.size();
+                if (fill && previewTiles == null) {
+                    fillSquare = Math.min(maxEdge, Math.round(fillSquare * crop.zoom()));
+                    limit = Math.min(maxEdge, Math.max(limit, fillSquare * 2));
+                }
+                Bitmap photo = readTile(resolver, uri, limit, fillSquare, previewTiles, i);
                 Bitmap toned = photo;
                 try {
                     checkCancellation(cancelled);
-                    toned = WatermarkRenderer.applyTone(photo, curve, previewTiles == null);
+                    toned = WatermarkRenderer.applyTone(photo, curve, edit.color().hsl(), previewTiles == null);
                     canvas.drawRect(tile.left(), tile.top(), tile.right(), tile.bottom(), background);
-                    if (edit.fill()) {
-                        canvas.drawBitmap(toned, rect(CollageLayout.centerCrop(photo.getWidth(), photo.getHeight())),
+                    if (fill) {
+                        canvas.drawBitmap(toned, rect(crop.source(photo.getWidth(), photo.getHeight())),
                                 rect(tile), imagePaint);
                     } else {
                         CollageLayout.Box picture = layout.photoBounds(i, photo.getWidth(), photo.getHeight());

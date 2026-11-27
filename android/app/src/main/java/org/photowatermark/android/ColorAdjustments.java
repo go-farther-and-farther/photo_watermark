@@ -1,7 +1,7 @@
 package org.photowatermark.android;
 
 record ColorAdjustments(Preset preset, int strength, int brightness, int contrast, int saturation,
-                        int exposure, int highlights, int shadows, int temperature, int tint) {
+                        int exposure, int highlights, int shadows, int temperature, int tint, HslAdjustments hsl) {
     enum Preset {
         ORIGINAL("原色", 1f, 1f, 1f, 1f, 1f),
         WARM("暖色", 1.10f, 1.015f, .84f, 1f, 1f),
@@ -40,6 +40,12 @@ record ColorAdjustments(Preset preset, int strength, int brightness, int contras
 
     ColorAdjustments(Preset preset, int strength, int brightness, int contrast, int saturation) {
         this(preset, strength, brightness, contrast, saturation, 0, 0, 0, 0, 0);
+    }
+
+    ColorAdjustments(Preset preset, int strength, int brightness, int contrast, int saturation,
+                     int exposure, int highlights, int shadows, int temperature, int tint) {
+        this(preset, strength, brightness, contrast, saturation, exposure, highlights, shadows,
+                temperature, tint, HslAdjustments.NONE);
     }
 
     // Android 使用 4×5 RGBA 矩阵。相片和背景绘制时应用，文字与字标保持原色。

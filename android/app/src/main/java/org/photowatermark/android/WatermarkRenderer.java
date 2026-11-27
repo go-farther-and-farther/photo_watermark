@@ -46,10 +46,31 @@ final class WatermarkRenderer {
         boolean supportsTextOptions() {
             return this == TEXT || this == ART || this == CUSTOM;
         }
+
+        boolean isParameterCard() {
+            return this == PARAMETER_CARD || this == LEICA_CARD;
+        }
     }
 
     record TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
-                       WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink) {}
+                       WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink,
+                       CardOptions card) {
+        TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
+                    WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink) {
+            this(position, opacity, darkFrame, scale, content, font, ink, CardOptions.DEFAULT);
+        }
+    }
+
+    private record CardContent(String camera, String signature, String details, List<String> badges,
+                               Bitmap badge, LeicaAssets leica, CardOptions.Theme theme) {
+        boolean hasHeading() {
+            return badge != null || !camera.isEmpty() || !signature.isEmpty();
+        }
+
+        int rows() {
+            return (hasHeading() ? 1 : 0) + (details.isEmpty() ? 0 : 1) + (badges.isEmpty() ? 0 : 1);
+        }
+    }
 
     private static final Typeface BOLD = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final String[] BRANDS = {
@@ -83,14 +104,14 @@ final class WatermarkRenderer {
         int shortSide = Math.min(w, h);
         int side = style.frame.side(shortSide);
         int bottom = style.frame.bottom(shortSide);
-        if (style == Style.PARAMETER_CARD && signature.isEmpty() && photo.metadata().camera().isEmpty()
-                && photo.metadata().parameters().isEmpty()) {
-            bottom = 0;
+        CardContent card = style.isParameterCard() ? cardContent(style, photo.metadata(), signature, options.card()) : null;
+        if (card != null) {
+            bottom = card.rows() == 0 ? 0 : Math.max(1, Math.round(shortSide * (card.rows() == 3 ? .19f : .145f)));
         }
         Bitmap result = Bitmap.createBitmap(w + side * 2, h + side + bottom, Bitmap.Config.ARGB_8888);
         Bitmap toned = source;
         try {
-            toned = applyTone(source, color.toneCurve(), canChangeSource);
+            toned = applyTone(source, color.toneCurve(), color.hsl(), canChangeSource);
             Canvas canvas = new Canvas(result);
             boolean darkBorder = style == Style.BORDER && options.darkFrame();
             canvas.drawColor(darkBorder ? 0xff10151c : Color.WHITE);
@@ -115,8 +136,7 @@ final class WatermarkRenderer {
                         bottom, shortSide, darkBorder);
                 case PARAMETER_CARD, LEICA_CARD -> {
                     if (bottom > 0) {
-                        drawParameterCard(canvas, result, photo.metadata(), signature, w, h, bottom,
-                                style == Style.LEICA_CARD ? leicaAssets() : null);
+                        drawParameterCard(canvas, result, card, w, h, bottom);
                     }
                 }
                 case WORDMARK -> drawWordmark(canvas, photo.metadata(), signature, w, h, shortSide);
@@ -176,25 +196,45 @@ final class WatermarkRenderer {
         return Color.rgb(red / 15, green / 15, blue / 15);
     }
 
-    private void drawParameterCard(Canvas canvas, Bitmap result, PhotoLibrary.Metadata metadata,
-                                   String signature, int width, int height, int footer, LeicaAssets leica) {
-        int sample = leica == null ? parameterCardSample(result, width, height) : 0;
+    private CardContent cardContent(Style style, PhotoLibrary.Metadata metadata, String signature, CardOptions options) {
+        LeicaAssets leica = style == Style.LEICA_CARD ? leicaAssets() : null;
+        Bitmap badge = options.has(CardOptions.LOGO)
+                ? leica == null ? findWordmark(metadata.make(), metadata.model()) : leica.badge() : null;
+        String camera = options.camera(metadata.model().isEmpty() && !options.manualCamera().isEmpty()
+                ? "" : metadata.camera());
+        String lens = options.has(CardOptions.LENS) ? metadata.shootingTags().getOrDefault("LensModel", "") : "";
+        String date = options.has(CardOptions.DATE) ? metadata.shootingTags().getOrDefault("DateTimeOriginal", "") : "";
+        date = date.substring(0, Math.min(date.length(), 10)).replace(':', '-');
+        String details = lens.isEmpty() ? date : date.isEmpty() ? lens : lens + "  ·  " + date;
+        return new CardContent(camera, options.has(CardOptions.SIGNATURE) ? signature : "", details,
+                options.has(CardOptions.PARAMETERS) ? WatermarkRules.parameterBadges(metadata.parameters()) : List.of(),
+                badge, leica, options.theme());
+    }
+
+    private void drawParameterCard(Canvas canvas, Bitmap result, CardContent content, int width, int height, int footer) {
+        boolean dark = content.theme() == CardOptions.Theme.DARK;
+        boolean autoColor = content.leica() == null && content.theme() == CardOptions.Theme.AUTO;
+        int sample = autoColor ? parameterCardSample(result, width, height) : 0;
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(leica == null ? WatermarkRules.parameterCardColor(sample, 8) : 0xfffcfaf9);
+        paint.setColor(dark ? 0xff181a1f : autoColor ? WatermarkRules.parameterCardColor(sample, 8) : 0xfffcfaf9);
         canvas.drawRect(0, height, width, height + footer, paint);
 
         float inset = Math.min(width, height) * .04f;
         float inner = width - 2 * inset;
-        int ink = 0xff201e25;
-        String camera = metadata.camera();
-        List<String> badges = WatermarkRules.parameterBadges(metadata.parameters());
-        boolean hasHeading = leica != null || !camera.isEmpty() || !signature.isEmpty();
-        if (hasHeading) {
-            float y = height + footer * (badges.isEmpty() ? .50f : .29f);
+        int ink = dark ? 0xfff8f5f1 : 0xff201e25;
+        String camera = content.camera();
+        String signature = content.signature();
+        List<String> badges = content.badges();
+        int rows = content.rows();
+        float[] positions = rows == 3 ? new float[]{.21f, .50f, .78f}
+                : rows == 2 ? new float[]{.29f, .71f} : new float[]{.5f};
+        int row = 0;
+        if (content.hasHeading()) {
+            float y = height + footer * positions[row++];
             float start = inset;
-            if (leica != null && leica.badge() != null) {
-                Bitmap badge = leica.badge();
-                float edge = footer * (badges.isEmpty() ? .66f : .44f);
+            if (content.badge() != null) {
+                Bitmap badge = content.badge();
+                float edge = footer * (rows == 3 ? .31f : rows == 2 ? .44f : .66f);
                 float scale = Math.min(2 * edge / badge.getWidth(), edge / badge.getHeight());
                 float badgeWidth = scale * badge.getWidth();
                 float halfHeight = scale * badge.getHeight() / 2;
@@ -208,19 +248,23 @@ final class WatermarkRenderer {
             drawText(canvas, signature, width - inset, y, camera.isEmpty() ? room : room * .40f,
                     footer * .20f, ink, Typeface.DEFAULT, Paint.Align.RIGHT);
         }
+        if (!content.details().isEmpty()) {
+            drawText(canvas, content.details(), inset, height + footer * positions[row++], inner,
+                    footer * .185f, ink, Typeface.DEFAULT, Paint.Align.LEFT);
+        }
         if (badges.isEmpty()) {
             return;
         }
-        paint.setColor(leica == null ? WatermarkRules.parameterCardColor(sample, 20) : 0xfff6e7e6);
-        float y = height + footer * (hasHeading ? .71f : .50f);
-        float radius = footer * .15f;
+        paint.setColor(dark ? 0xff31343b : autoColor ? WatermarkRules.parameterCardColor(sample, 20) : 0xfff6e7e6);
+        float y = height + footer * positions[row];
+        float radius = footer * (rows == 3 ? .12f : .15f);
         float gap = inset * .46f;
         float cell = (inner - gap * (badges.size() - 1)) / badges.size();
         for (int i = 0; i < badges.size(); i++) {
             float x = inset + i * (cell + gap);
             canvas.drawRoundRect(x, y - radius, x + cell, y + radius, radius, radius, paint);
             drawText(canvas, badges.get(i), x + cell / 2, y, cell * .88f, footer * .185f,
-                    ink, leica == null ? Typeface.DEFAULT : leica.parameters(), Paint.Align.CENTER);
+                    ink, content.leica() == null ? Typeface.DEFAULT : content.leica().parameters(), Paint.Align.CENTER);
         }
     }
 
@@ -407,8 +451,9 @@ final class WatermarkRenderer {
         paint.setColorFilter(matrix == null ? null : new ColorMatrixColorFilter(matrix));
     }
 
-    static Bitmap applyTone(Bitmap source, int[] curve, boolean canChangeSource) {
-        if (curve == null) {
+    static Bitmap applyTone(Bitmap source, int[] curve, HslAdjustments hsl, boolean canChangeSource) {
+        boolean mix = !hsl.equals(HslAdjustments.NONE);
+        if (curve == null && !mix) {
             return source;
         }
         Bitmap output = canChangeSource && source.isMutable() ? source : source.copy(Bitmap.Config.ARGB_8888, true);
@@ -422,8 +467,11 @@ final class WatermarkRenderer {
                 output.getPixels(pixels, 0, width, 0, top, width, rows);
                 for (int i = 0, count = rows * width; i < count; i++) {
                     int pixel = pixels[i];
-                    pixels[i] = (pixel & 0xff000000) | curve[(pixel >>> 16) & 255] << 16
-                            | curve[(pixel >>> 8) & 255] << 8 | curve[pixel & 255];
+                    if (curve != null) {
+                        pixel = (pixel & 0xff000000) | curve[(pixel >>> 16) & 255] << 16
+                                | curve[(pixel >>> 8) & 255] << 8 | curve[pixel & 255];
+                    }
+                    pixels[i] = mix ? hsl.apply(pixel) : pixel;
                 }
                 output.setPixels(pixels, 0, width, 0, top, width, rows);
             }

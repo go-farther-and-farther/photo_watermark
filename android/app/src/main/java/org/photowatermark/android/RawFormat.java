@@ -14,6 +14,24 @@ final class RawFormat {
 
     private RawFormat() {}
 
+    enum DecodeKind {
+        NONE(""), DNG("RAW · DNG 显影（系统）"), JPEG_PREVIEW("RAW · 系统返回 JPEG 预览"),
+        SYSTEM("RAW · 系统解码，像素来源未确认");
+
+        final String label;
+
+        DecodeKind(String label) {
+            this.label = label;
+        }
+    }
+
+    static DecodeKind decodeKind(String decodedMime) {
+        if ("image/x-adobe-dng".equals(decodedMime)) {
+            return DecodeKind.DNG;
+        }
+        return "image/jpeg".equals(decodedMime) ? DecodeKind.JPEG_PREVIEW : DecodeKind.SYSTEM;
+    }
+
     static boolean matches(String filename, String mime) {
         int dot = filename.lastIndexOf('.');
         return (dot >= 0 && EXTENSIONS.contains(filename.substring(dot + 1).toLowerCase(Locale.ROOT)))

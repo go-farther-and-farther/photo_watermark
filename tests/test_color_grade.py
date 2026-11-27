@@ -22,6 +22,12 @@ def _grad(h=32, w=32):
 
 
 class TestGradeMath:
+    def test_selective_color_changes_orange_and_preserves_green(self):
+        sample = np.array([[[.82, .43, .20], [.23, .77, .31], [.5, .5, .5]]], np.float32)
+        out = cg.grade_array(sample, {'orange_sat': -.65, 'orange_hue': .25, 'orange_light': .2})
+        assert np.ptp(out[0, 0]) < .4
+        assert np.allclose(out[0, 1:], sample[0, 1:], atol=1e-5)
+
     def test_midtone_brightens_gray_without_moving_endpoints(self):
         a = _grad(w=33)
         result = cg.grade_array(a, {'midtones': .8})

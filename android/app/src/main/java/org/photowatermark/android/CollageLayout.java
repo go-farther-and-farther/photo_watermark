@@ -196,6 +196,27 @@ final class CollageLayout {
         return new Box(x, y, x + fittedWidth, y + fittedHeight);
     }
 
+    record Crop(float x, float y, float zoom) {
+        static final Crop DEFAULT = new Crop(0, 0, 1);
+
+        Crop {
+            x = bounded(x, -1, 1, 0);
+            y = bounded(y, -1, 1, 0);
+            zoom = bounded(zoom, 1, 4, 1);
+        }
+
+        Box source(int width, int height) {
+            int edge = Math.max(1, Math.round(Math.min(width, height) / zoom));
+            int left = (int) ((width - edge) * (x + 1) / 2);
+            int top = (int) ((height - edge) * (y + 1) / 2);
+            return new Box(left, top, left + edge, top + edge);
+        }
+
+        private static float bounded(float value, float min, float max, float fallback) {
+            return Float.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+        }
+    }
+
     static Box centerCrop(int width, int height) {
         int size = Math.min(width, height);
         int left = (width - size) / 2;

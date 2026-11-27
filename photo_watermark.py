@@ -19,6 +19,7 @@ import os
 import threading
 import webbrowser
 import configparser
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Tuple
@@ -51,6 +52,7 @@ from compressor import (
 
 # 照片调色模板（线性光 8 参数，见 color_grade.py）
 import color_grade
+from card_options import CARD_FIELDS, THEMES, CardOptions, load_card_settings
 from raw_photo import RAW_FORMATS, develop_raw, is_raw, raw_dimensions
 import ui_common
 
@@ -329,6 +331,7 @@ SQUARE_STYLE = get_config_value('智能样式', '方形样式', SQUARE_STYLE if 
 GRADE_TEMPLATE = get_config_value('基础设置', '调色模板', GRADE_TEMPLATE if 'GRADE_TEMPLATE' in dir() else '原图')
 GRADE_STRENGTH = get_config_value('基础设置', '调色强度', GRADE_STRENGTH if 'GRADE_STRENGTH' in dir() else 100, 'int')
 GRADE_TEMPLATES = color_grade.load_templates(_ini_config)
+CARD_OPTIONS, CARD_TEMPLATES = load_card_settings(_ini_config.get('参数卡', '预设', fallback=''))
 
 # 确保必要变量存在
 if 'DEFAULT_LOGO' not in dir():
@@ -528,6 +531,7 @@ def read_exif(image_path: str) -> Dict[str, str]:
         for tag in ['EXIF DateTimeOriginal', 'EXIF DateTimeDigitized', 'Image DateTime']:
             if tag in tags:
                 exif_data['datetime'] = str(tags[tag]).strip()
+                exif_data['capture_date'] = exif_data['datetime'][:10].replace(':', '-')
                 break
         if not exif_data['datetime']:
             ctime = os.path.getctime(image_path)
@@ -1620,10 +1624,15 @@ def apply_wordmark_style(
     return img.convert('RGB')
 
 
-def apply_parameter_card(image, exif_data, signature, *, leica=False):
+def apply_parameter_card(image, exif_data, signature, *, leica=False, options=None, logo_path=''):
     """从照片下缘取色，用独立胶囊显示实际读取到的参数。"""
-    camera = (exif_data.get('camera') or '').strip()
-    signature = ' '.join((signature or '').split())
+    options = CARD_OPTIONS if options is None else options
+    fields = options.fields
+    camera = options.camera(exif_data)
+    signature = ' '.join((signature or '').split()) if 'signature' in fields else ''
+    details = '  ·  '.join(value for key, value in
+                           (('lens', exif_data.get('lens')), ('date', exif_data.get('capture_date')))
+                           if key in fields and value)
     values = [(exif_data.get(key) or '').strip() for key in ('focal_length', 'aperture', 'shutter', 'iso')]
     focal, aperture, shutter, iso = values
     if aperture.startswith('F'):
@@ -1632,20 +1641,25 @@ def apply_parameter_card(image, exif_data, signature, *, leica=False):
         shutter += 's'
     if iso.startswith('ISO'):
         iso = 'ISO ' + iso[3:].lstrip()
-    badges = [value for value in (focal, aperture, shutter, iso) if value]
-    if not (leica or camera or signature or badges):
+    badges = [value for value in (focal, aperture, shutter, iso) if value] if 'parameters' in fields else []
+    use_logo = 'logo' in fields and (leica or logo_path)
+    if not (use_logo or camera or signature or badges or details):
         return image
 
     width, height = image.size
     short = min(width, height)
-    footer = max(1, round(short * .145))
-    if leica:
+    has_heading = bool(use_logo or camera or signature)
+    row_count = sum((has_heading, bool(details), bool(badges)))
+    footer = max(1, round(short * (.19 if row_count == 3 else .145)))
+    if options.theme == 'dark':
+        paper, tint = (24, 26, 31), (49, 52, 59)
+    elif leica or options.theme == 'light':
         paper, tint = (252, 250, 249), (246, 231, 230)
     else:
         source = image.resize((1, 1), Image.Resampling.BOX, box=(0, height * .72, width, height)).getpixel((0, 0))
         paper = tuple(round(255 * .92 + channel * .08) for channel in source)
         tint = tuple(round(255 * .80 + channel * .20) for channel in source)
-    ink = (32, 30, 37)
+    ink = (248, 245, 241) if options.theme == 'dark' else (32, 30, 37)
     result = Image.new('RGB', (width, height + footer), paper)
     result.paste(image, (0, 0))
     draw = ImageDraw.Draw(result)
@@ -1679,16 +1693,17 @@ def apply_parameter_card(image, exif_data, signature, *, leica=False):
                 text = text[:left] + '…' if left else ''
         draw.text((x, y), text, font=font, fill=ink, anchor=anchor)
 
-    has_heading = bool(leica or camera or signature)
+    positions = iter({1: (.5,), 2: (.29, .71), 3: (.21, .50, .78)}[row_count])
     if has_heading:
-        y = height + footer * (.29 if badges else .5)
+        y = height + footer * next(positions)
         start = inset
-        if leica:
-            for path in (local_pack / 'badge.webp', resource_path('assets/wordmarks/leica.png')):
+        if use_logo:
+            paths = (local_pack / 'badge.webp', resource_path('assets/wordmarks/leica.png')) if leica else (logo_path,)
+            for path in paths:
                 try:
                     with Image.open(path) as opened:
                         mark = opened.convert('RGBA')
-                    edge = max(1, round(footer * (.44 if badges else .66)))
+                    edge = max(1, round(footer * (.31 if row_count == 3 else .44 if row_count == 2 else .66)))
                     mark.thumbnail((edge * 2, edge), Image.Resampling.LANCZOS)
                     result.paste(mark, (round(start), round(y - mark.height / 2)), mark)
                     start += mark.width + footer * .15
@@ -1698,11 +1713,13 @@ def apply_parameter_card(image, exif_data, signature, *, leica=False):
         room = width - inset - start
         draw_label(camera, start, y, room * .56 if signature else room, footer * .23, True, 'lm')
         draw_label(signature, width - inset, y, room * .40 if camera else room, footer * .20, False, 'rm')
+    if details:
+        draw_label(details, inset, height + footer * next(positions), inner, footer * .185, False, 'lm')
     if badges:
         gap = inset * .46
         cell = (inner - gap * (len(badges) - 1)) / len(badges)
-        y = height + footer * (.71 if has_heading else .5)
-        radius = footer * .15
+        y = height + footer * next(positions)
+        radius = footer * (.12 if row_count == 3 else .15)
         for index, value in enumerate(badges):
             x = inset + index * (cell + gap)
             draw.rounded_rectangle((x, y - radius, x + cell, y + radius), radius=radius, fill=tint)
@@ -1783,7 +1800,8 @@ def apply_single_style(image, style, exif_data, custom_text, logo_path, **kwargs
             text_shadow=kwargs.get('text_shadow', None),
         )
     elif style in ('parameter_card', 'leica_card'):
-        return apply_parameter_card(image, exif_data, custom_text, leica=style == 'leica_card')
+        return apply_parameter_card(image, exif_data, custom_text, leica=style == 'leica_card',
+                                    logo_path=logo_path, options=kwargs.get('card_options'))
     elif style == 'none':
         # 无水印(仅压缩)：原图直通，缩放/编码策略由 process_single_image 的输出分支处理
         return image
@@ -1824,11 +1842,11 @@ def _apply_grade(image):
         return image
 
 
-def _render_raw(path, max_edge=0, *, preview=False):
+def _render_raw(path, max_edge=0, *, preview=False, original=False):
     """显影后在量化前调色，方向由 LibRaw 处理。"""
     pixels = develop_raw(path, max_edge, preview=preview)
     params = GRADE_TEMPLATES.get(GRADE_TEMPLATE, {}) if GRADE_TEMPLATE != color_grade.OFF_TEMPLATE else {}
-    return color_grade.grade_rgb_to_image(pixels, params, GRADE_STRENGTH / 100.0)
+    return color_grade.grade_rgb_to_image(pixels, params, 0 if original else GRADE_STRENGTH / 100.0)
 
 
 def process_single_image(
@@ -2218,6 +2236,7 @@ def fmt_float(value: float, digits: int = 3) -> str:
 
 
 def refresh_globals_from_ini():
+    global CARD_OPTIONS, CARD_TEMPLATES
     """设置窗口保存后，重新读取 ini 并更新程序内配置（立即生效）"""
     global _ini_config, DEFAULT_STYLE, DEFAULT_TEXT, JPEG_QUALITY, JPEG_SUBSAMPLING, AUTO_OPEN_OUTPUT, \
         SHOW_CONSOLE_WINDOW, BORDER_BACKGROUND_IMAGE, BORDER_BACKGROUND_OPACITY, \
@@ -2263,6 +2282,7 @@ def refresh_globals_from_ini():
     GRADE_TEMPLATE = get_config_value('基础设置', '调色模板', GRADE_TEMPLATE)
     GRADE_STRENGTH = get_config_value('基础设置', '调色强度', GRADE_STRENGTH, 'int')
     GRADE_TEMPLATES = color_grade.load_templates(_ini_config)
+    CARD_OPTIONS, CARD_TEMPLATES = load_card_settings(_ini_config.get('参数卡', '预设', fallback=''))
     _art_font_cache.clear()  # 字体可能变了，清缓存
 
 
@@ -2478,6 +2498,8 @@ def render_preview(
     custom_text: str = '',
     overrides: dict = None,
     max_size: int = 1600,
+    *,
+    original=False,
 ):
     """
     渲染一张照片的水印效果预览图（不保存文件）。
@@ -2502,11 +2524,10 @@ def render_preview(
                     if k in PREVIEW_OVERRIDABLE and k in globals():
                         saved[k] = globals()[k]
                         globals()[k] = v
-
             # 2. 读取图片（统一规范为 RGB，非常规模式同样会导致部分样式渲染失败）
             raw_input = is_raw(photo_path)
             if raw_input:
-                image = _render_raw(photo_path, max(256, max_size), preview=True)
+                image = _render_raw(photo_path, max(256, max_size), preview=True, original=original)
             else:
                 with Image.open(photo_path) as opened:
                     image = flatten_to_rgb(opened)
@@ -2528,14 +2549,15 @@ def render_preview(
                 logo_path = get_logo_by_brand(exif_data['brand'])
 
             # 5. 调色模板（照片本体；预览与导出一致）
-            if not raw_input:
+            if not raw_input and not original:
                 image = _apply_grade(image)
 
             # 6. 渲染指定样式（预览按所选样式原样渲染，不做智能样式替换，
             #    让用户能直观对比各样式的差异）
             if not styles:
                 return None
-            result = apply_single_style(image, styles[0], exif_data, custom_text, logo_path)
+            result = image if original else apply_single_style(image, styles[0], exif_data, custom_text, logo_path,
+                                                               card_options=(overrides or {}).get('CARD_OPTIONS'))
 
             # 7. 缩小到预览尺寸
             result.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
@@ -2685,6 +2707,19 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     v_g_black = tk.IntVar(value=0)
     v_g_mid = tk.IntVar(value=0)
     v_g_vibrance = tk.IntVar(value=0)
+    v_color_mix = {f'{band}_{axis}': tk.IntVar(value=0)
+                   for band, *_ in color_grade.COLOR_BANDS for axis, _ in color_grade.COLOR_AXES}
+    v_original = tk.BooleanVar(value=False)
+    card_templates = dict(CARD_TEMPLATES)
+    card_flags = {key: tk.BooleanVar(value=key in CARD_OPTIONS.fields) for key in CARD_FIELDS}
+    manual_camera = tk.StringVar(value=CARD_OPTIONS.manual_camera)
+    card_theme = tk.StringVar(value=THEMES[CARD_OPTIONS.theme])
+    card_name = tk.StringVar()
+
+    def current_card():
+        return CardOptions(tuple(key for key, flag in card_flags.items() if flag.get()),
+                           manual_camera.get().strip()[:100],
+                           next(key for key, label in THEMES.items() if label == card_theme.get()))
     v_g_auto = tk.BooleanVar(value=True)
 
     def _parse_max_edge(s: str) -> int:
@@ -2738,6 +2773,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             'WORDMARK_TEXT_SHADOW': v_wm_shadow.get(),
             'GRADE_TEMPLATE': v_grade_preview.get(),
             'GRADE_STRENGTH': v_grade_strength.get(),
+            'CARD_OPTIONS': current_card(),
         }
 
     def refresh_preview():
@@ -2768,6 +2804,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         brand = _brand_code.get(v_brand.get(), '') or preview_brand
         custom_text = v_text.get()
         overrides = build_preview_overrides()
+        original = v_original.get()
         photo = preview_state['photo']
         # 无水印(仅压缩)不改变照片本体，预览没有信息量，不参与
         styles_list = [s for s in preview_state['styles'] if s != 'none']
@@ -2779,19 +2816,22 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         preview_state['inflight'] = done
 
         def work():
+            original_image = None
             for st in styles_list:
                 if done['cancel']:
                     return
                 try:
-                    img = render_preview(
+                    img = original_image if original and original_image is not None else render_preview(
                         photo, [st],
                         brand=brand, custom_text=custom_text,
-                        overrides=overrides, max_size=800,
+                        overrides=overrides, max_size=800, original=original,
                     )
                 except Exception as exc:
                     # 单样式失败不拖垮整组：该格标红提示，其余照常
                     img = None
                     print(f'  [预览] {st} 渲染失败: {exc}', flush=True)
+                if original:
+                    original_image = img
                 done['results'][st] = img
             done['ready'] = True
 
@@ -2827,7 +2867,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             cv.itemconfig(pv_img_ids[st], image=photo)
             cap_lb.config(foreground='#1f3a5f')
 
-    def add_scale(parent, row, label, var, frm, to, fmt, divisor=1, tip=''):
+    def add_scale(parent, row, label, var, frm, to, fmt, divisor=1, tip='', neutral=None):
         """一行：文字 + 滑杆 + 可编辑数值框（可输入任意数值，滑杆范围不变，实时生效）"""
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', pady=2)
 
@@ -2860,6 +2900,11 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         evar.trace_add('write', _on_type)
         e_val.bind('<Return>', _normalize)
         e_val.bind('<FocusOut>', _normalize)
+        if neutral is not None:
+            def reset():
+                var.set(neutral)
+                _normalize()
+            ttk.Button(parent, text="复位", width=4, command=reset).grid(row=row, column=3, padx=(4, 0))
         if tip:
             ToolTip(sc, tip)
             ToolTip(e_val, tip + "\n可直接输入任意数值，不受滑杆范围限制。")
@@ -2945,6 +2990,14 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
 
     def on_save():
         from tkinter import messagebox
+        selected_grade = v_grade.get()
+        if v_grade_preview.get() == _EDIT:
+            selected_grade = '当前调色'
+            try:
+                color_grade.save_template(get_base_dir(), selected_grade, _grade_edit_vars())
+            except (OSError, ValueError) as error:
+                messagebox.showerror('调色保存失败', str(error), parent=win)
+                return
         save_items = [
             ('基础设置', '自定义文字', v_text.get()),
             ('基础设置', '默认样式', _style_code.get(v_style.get(), v_style.get())),
@@ -2974,8 +3027,10 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             ('官方字标', '字标大小', fmt_float(v_wm_ratio.get() / 1000)),
             ('官方字标', '文字颜色', v_wm_color.get()),
             ('官方字标', '文字阴影', '是' if v_wm_shadow.get() else '否'),
-            ('基础设置', '调色模板', v_grade.get()),
+            ('基础设置', '调色模板', selected_grade),
             ('基础设置', '调色强度', str(v_grade_strength.get())),
+            ('参数卡', '预设', json.dumps({'current': current_card().to_dict(), 'templates': card_templates},
+                                       ensure_ascii=False)),
         ]
         failures = []
         for sec, key, val in save_items:
@@ -3232,6 +3287,55 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
 
     # ===== 右侧：实时预览（2 列网格，全部样式同步更新） =====
     # ---------------- 调色 ----------------
+    tab_card = ttk.Frame(nb, padding=12)
+    nb.add(tab_card, text="  水印模板  ")
+    ttk.Label(tab_card, text="用于取色参数卡和徕卡参数卡").pack(anchor='w')
+    fields_frame = ttk.Frame(tab_card)
+    fields_frame.pack(fill='x', pady=6)
+    for number, (key, label) in enumerate(CARD_FIELDS.items()):
+        ttk.Checkbutton(fields_frame, text=label, variable=card_flags[key]).grid(
+            row=number // 3, column=number % 3, sticky='w', padx=(0, 15), pady=4)
+    ttk.Label(tab_card, text="相机名缺失时显示").pack(anchor='w')
+    ttk.Entry(tab_card, textvariable=manual_camera).pack(fill='x', pady=(4, 8))
+    ttk.Label(tab_card, text="签名").pack(anchor='w')
+    ttk.Entry(tab_card, textvariable=v_text).pack(fill='x', pady=(4, 8))
+    ttk.Label(tab_card, text="配色").pack(anchor='w')
+    ttk.Combobox(tab_card, values=list(THEMES.values()), state='readonly',
+                 textvariable=card_theme).pack(anchor='w', pady=(4, 8))
+    ttk.Label(tab_card, text="我的模板").pack(anchor='w')
+    card_combo = ttk.Combobox(tab_card, values=sorted(card_templates), textvariable=card_name)
+    card_combo.pack(fill='x', pady=(4, 6))
+
+    def load_card_template():
+        profile = card_templates.get(card_name.get().strip())
+        if not isinstance(profile, dict):
+            return
+        option = CardOptions.from_dict(profile)
+        for key, flag in card_flags.items():
+            flag.set(key in option.fields)
+        manual_camera.set(option.manual_camera)
+        card_theme.set(THEMES[option.theme])
+        v_text.set(str(profile.get('signature', v_text.get())))
+
+    def save_card_template():
+        name = card_name.get().strip()[:40]
+        if name:
+            card_templates[name] = dict(current_card().to_dict(), signature=v_text.get())
+            card_combo.configure(values=sorted(card_templates))
+            card_name.set(name)
+            card_status.set(f'模板「{name}」已添加，点底部「保存」写入本机。')
+        else:
+            card_status.set('请输入模板名。')
+
+    card_status = tk.StringVar(value='')
+    card_actions = ttk.Frame(tab_card)
+    card_actions.pack(fill='x')
+    ttk.Button(card_actions, text="套用", command=load_card_template).pack(side='left')
+    ttk.Button(card_actions, text="另存模板", command=save_card_template).pack(side='left', padx=5)
+    ttk.Label(tab_card, textvariable=card_status, wraplength=330).pack(anchor='w', pady=5)
+    for variable in (*card_flags.values(), manual_camera, card_theme, v_original):
+        variable.trace_add('write', lambda *_: refresh_preview())
+
     tab_c = ttk.Frame(nb, padding=12)
     nb.add(tab_c, text="  调色  ")
     ttk.Label(tab_c, text="调整照片本体。调好后可另存为模板，应用到整批照片。"
@@ -3253,6 +3357,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             midtones=v_g_mid.get() / 100.0,
             vibrance=v_g_vibrance.get() / 100.0,
             black_auto=bool(v_g_auto.get()),
+            **{key: value.get() / 100.0 for key, value in v_color_mix.items()},
         )
 
     def _load_grade_ui(name):
@@ -3271,6 +3376,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         v_g_black.set(int(round(p['black'] * 1000)))
         v_g_mid.set(int(round(p.get('midtones', 0) * 100)))
         v_g_vibrance.set(int(round(p.get('vibrance', 0) * 100)))
+        for key, value in v_color_mix.items():
+            value.set(round(p.get(key, 0) * 100))
         v_g_auto.set(bool(p.get('black_auto')))
         v_grade_name.set(name)
 
@@ -3285,7 +3392,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         refresh_preview()
 
     for _v in (v_g_expo, v_g_cont, v_g_hi, v_g_sh, v_g_sat, v_g_temp, v_g_tint,
-               v_g_black, v_g_mid, v_g_vibrance, v_g_auto):
+               v_g_black, v_g_mid, v_g_vibrance, v_g_auto, *v_color_mix.values()):
         _v.trace_add('write', _on_grade_edit)
     v_grade.trace_add('write', _on_grade_pick)
     v_grade_strength.trace_add('write', lambda *a: refresh_preview())
@@ -3350,29 +3457,40 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     c2.grid(row=0, column=1, sticky='nsew')
     c2.columnconfigure(1, weight=1)
     add_scale(c2, 0, "曝光(EV):", v_g_expo, -200, 200, "%.2f", 100,
-              tip="整体明暗，单位 EV（0.5 ≈ 半档）。")
+              tip="整体明暗，单位 EV（0.5 ≈ 半档）。", neutral=0)
     add_scale(c2, 1, "对比:", v_g_cont, 50, 150, "%.2f", 100,
-              tip="1.0 = 原样，越大反差越强（绕 18% 灰）。")
+              tip="1.0 = 原样，越大反差越强（绕 18% 灰）。", neutral=100)
     add_scale(c2, 2, "高光:", v_g_hi, 0, 30, "%.2f", 100,
-              tip="压暗亮部（天空/白墙不炸），0 = 不压。")
+              tip="压暗亮部（天空/白墙不炸），0 = 不压。", neutral=0)
     add_scale(c2, 3, "阴影:", v_g_sh, 0, 50, "%.3f", 1000,
-              tip="提亮暗部，0 = 不提。")
+              tip="提亮暗部，0 = 不提。", neutral=0)
     add_scale(c2, 4, "饱和:", v_g_sat, 0, 160, "%.2f", 100,
-              tip="1.0 = 原样，0 = 黑白；近中性色（肤色/灰面）自动保护。")
+              tip="1.0 = 原样，0 = 黑白；近中性色（肤色/灰面）自动保护。", neutral=100)
     add_scale(c2, 5, "色温:", v_g_temp, -100, 100, "%.2f", 100,
-              tip="正 = 暖（偏黄），负 = 冷（偏蓝）。")
+              tip="正 = 暖（偏黄），负 = 冷（偏蓝）。", neutral=0)
     add_scale(c2, 6, "色调:", v_g_tint, -100, 100, "%.2f", 100,
-              tip="正 = 偏品红，负 = 偏绿。")
+              tip="正 = 偏品红，负 = 偏绿。", neutral=0)
     add_scale(c2, 7, "黑点:", v_g_black, 0, 20, "%.3f", 1000,
-              tip="切掉暗部底噪的线性黑点，白点保持不变。\n照片建议用下面的「自动」。")
+              tip="切掉暗部底噪的线性黑点，白点保持不变。\n照片建议用下面的「自动」。", neutral=0)
     cb_gauto = ttk.Checkbutton(c2, text="黑点按图像自动（推荐）", variable=v_g_auto)
     cb_gauto.grid(row=8, column=0, columnspan=3, sticky='w', pady=(4, 0))
     ToolTip(cb_gauto, "按照片自身暗部（线性 P0.5）定黑点，上限 0.012。\n"
                       "视频那条 look 的固定黑点 0.012 会把照片暗部吃掉，故改自适应。")
     add_scale(c2, 9, "中间调:", v_g_mid, -100, 100, "%.2f", 100,
-              tip="提亮或压暗中间调，保留纯白和纯黑。")
+              tip="提亮或压暗中间调，保留纯白和纯黑。", neutral=0)
     add_scale(c2, 10, "自然饱和度:", v_g_vibrance, -100, 100, "%.2f", 100,
-              tip="优先调整低饱和区域，减少鲜艳区域的变化。")
+              tip="优先调整低饱和区域，减少鲜艳区域的变化。", neutral=0)
+    tab_hsl = ttk.Frame(nb, padding=12)
+    nb.add(tab_hsl, text="  分颜色  ")
+    hsl_tabs = ttk.Notebook(tab_hsl)
+    hsl_tabs.pack(fill='x')
+    for band, label, _, _ in color_grade.COLOR_BANDS:
+        page = ttk.Frame(hsl_tabs, padding=8)
+        page.columnconfigure(1, weight=1)
+        hsl_tabs.add(page, text=label)
+        for row, (axis, axis_label) in enumerate(color_grade.COLOR_AXES):
+            add_scale(page, row, axis_label, v_color_mix[f'{band}_{axis}'], -100, 100, "%d", neutral=0)
+    ttk.Label(tab_hsl, text="设置随调色模板保存，可在「调色」页另存模板。", wraplength=325).pack(anchor='w', pady=8)
     if show_grade:
         nb.select(tab_c)
     _load_grade_ui(v_grade.get())
@@ -3381,6 +3499,11 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
 
     f5 = ttk.LabelFrame(outer, text=" 实时预览（全部样式同步更新） ", padding=8)
     f5.grid(row=0, column=1, sticky='ns')
+    original_button = ttk.Button(f5, text="按住看原图")
+    original_button.pack(anchor='e')
+    original_button.bind('<ButtonPress-1>', lambda _: v_original.set(True))
+    original_button.bind('<ButtonRelease-1>', lambda _: v_original.set(False))
+    original_button.bind('<Leave>', lambda _: v_original.set(False))
     pv_cells = {}     # style -> (canvas, caption_label)
     pv_img_ids = {}   # style -> canvas item id
     _pv_g = tk.Frame(f5)
@@ -3720,6 +3843,7 @@ def select_paths_gui(on_process=None) -> tuple:
         photo = pv_state['photo']
         brand = _brand_code.get(brand_var.get(), '')
         custom_text = DEFAULT_TEXT
+        original = pv_state.get('original', False)
         done = {'results': {}, 'single': None, 'ready': False, 'cancel': False}
         # 取消上一次还在跑的渲染：勾选连点会堆积渲染线程（45MP 原图单次全量
         # 渲染约 7 秒），最新一次排最后反而最慢；置 cancel 后旧线程在样式
@@ -3733,16 +3857,19 @@ def select_paths_gui(on_process=None) -> tuple:
             styles_list = _preview_checked()
 
             def work():
+                original_image = None
                 for st in styles_list:
                     if done['cancel']:
                         return
                     try:
-                        img = render_preview(photo, [st], brand=brand,
-                                             custom_text=custom_text, max_size=800)
+                        img = original_image if original and original_image is not None else render_preview(
+                            photo, [st], brand=brand, custom_text=custom_text, max_size=800, original=original)
                     except Exception as exc:
                         # 单样式失败不拖垮整组：格子标红提示，其余照常渲染
                         img = None
                         print(f'  [预览] {st} 渲染失败: {exc}', flush=True)
+                    if original:
+                        original_image = img
                     done['results'][st] = img
                 done['ready'] = True
         else:
@@ -3751,7 +3878,7 @@ def select_paths_gui(on_process=None) -> tuple:
             def work():
                 try:
                     img = render_preview(photo, [style], brand=brand,
-                                         custom_text=custom_text, max_size=1400)
+                                         custom_text=custom_text, max_size=1400, original=original)
                 except Exception as exc:
                     img = None
                     print(f'  [预览] {style} 渲染失败: {exc}', flush=True)
@@ -4414,6 +4541,17 @@ def select_paths_gui(on_process=None) -> tuple:
                     command=lambda: set_view('single')).pack(side='left')
     ttk.Button(view_row, text="⛶ 全屏", command=open_fullscreen, width=6).pack(
         side='right')
+    peek = ttk.Button(view_row, text="按住看原图")
+    peek.pack(side='right', padx=(0, 5))
+
+    def change_original(enabled):
+        if enabled != pv_state.get('original', False):
+            pv_state['original'] = enabled
+            refresh_main_preview()
+
+    peek.bind('<ButtonPress-1>', lambda _: change_original(True))
+    peek.bind('<ButtonRelease-1>', lambda _: change_original(False))
+    peek.bind('<Leave>', lambda _: change_original(False))
 
     # ---- 全部视图：网格（只排已勾选样式；画布高度自适应，屏幕放不下时才缩小）----
     # 实测固定占用：标题栏+头部+面板到网格顶 ≈259px，每行图注/边距 ≈43px，底部 ≈10px。

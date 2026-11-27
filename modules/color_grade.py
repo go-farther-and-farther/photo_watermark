@@ -19,6 +19,9 @@ from pathlib import Path
 import numpy as np
 
 LUM = np.array([0.2126, 0.7152, 0.0722], np.float32)
+COLOR_BANDS = (('orange', '橙红', 24., 48.), ('green', '绿叶', 115., 55.),
+               ('blue', '蓝天', 218., 62.))
+COLOR_AXES = (('hue', '色相'), ('sat', '饱和度'), ('light', '明度'))
 
 # 参数定义：(ini 键, 内部名, 恒等值, 下限, 上限)
 PARAM_DEFS = (
@@ -32,7 +35,8 @@ PARAM_DEFS = (
     ('黑点', 'black', 0.0, 0.0, 0.02),
     ('中间调', 'midtones', 0.0, -1.0, 1.0),
     ('自然饱和度', 'vibrance', 0.0, -1.0, 1.0),
-)
+) + tuple((label + axis_label, f'{band}_{axis}', 0., -1., 1.)
+          for band, label, _, _ in COLOR_BANDS for axis, axis_label in COLOR_AXES)
 IDENTITY = {name: ident for _k, name, ident, _lo, _hi in PARAM_DEFS}
 NAME_OF = {name: key for key, name, _i, _lo, _hi in PARAM_DEFS}   # 内部名 -> ini 键
 
@@ -170,7 +174,32 @@ def grade_array(rgb01, params, strength=1.0, black_auto_value=None):
             relative_chroma = (mx - mn) / np.maximum(mx, 1e-6)
             k += vibrance * (1.0 - _smoothstep(relative_chroma))
         x = y[..., None] + k[..., None] * (x - y[..., None])
-    return linear_to_srgb(np.clip(x, 0.0, 1.0)).astype(np.float32)
+    srgb = linear_to_srgb(x).astype(np.float32)
+    return _mix_colors(srgb, p, t)
+
+
+def _mix_colors(srgb, p, strength):
+    edits = [(center, width, *(float(np.clip(p[f'{band}_{axis}'], -1, 1)) * strength
+                               for axis, _ in COLOR_AXES))
+             for band, _, center, width in COLOR_BANDS]
+    if not any(hue or sat or light for _, _, hue, sat, light in edits):
+        return srgb
+    import cv2
+
+    hls = cv2.cvtColor(srgb, cv2.COLOR_RGB2HLS)
+    hue = hls[..., 0].copy()
+    neutral = _smoothstep(hls[..., 2] / .16)
+    for center, width, hue_delta, sat_delta, light_delta in edits:
+        if not (hue_delta or sat_delta or light_delta):
+            continue
+        distance = np.abs((hue - center + 180) % 360 - 180)
+        weight = _smoothstep(1 - distance / width) * neutral
+        hls[..., 0] += 38 * hue_delta * weight
+        hls[..., 2] *= 1 + sat_delta * weight
+        hls[..., 1] += .28 * light_delta * weight
+    hls[..., 0] %= 360
+    np.clip(hls[..., 1:], 0, 1, out=hls[..., 1:])
+    return cv2.cvtColor(hls, cv2.COLOR_HLS2RGB)
 
 
 def apply_grade(image, params, strength=1.0, band_rows=256):
@@ -288,15 +317,9 @@ def save_template(base_dir, name, params):
         sec = SECTION_PREFIX + name
         if not cp.has_section(sec):
             cp.add_section(sec)
-        cp.set(sec, '曝光', f"{p['exposure']:.3f}")
-        cp.set(sec, '对比', f"{p['contrast']:.3f}")
-        cp.set(sec, '高光', f"{p['highlights']:.3f}")
-        cp.set(sec, '阴影', f"{p['shadows']:.4f}")
-        cp.set(sec, '饱和', f"{p['saturation']:.3f}")
-        cp.set(sec, '色温', f"{p['temp']:.3f}")
-        cp.set(sec, '色调', f"{p['tint']:.3f}")
-        cp.set(sec, '中间调', f"{p['midtones']:.3f}")
-        cp.set(sec, '自然饱和度', f"{p['vibrance']:.3f}")
+        for key, field, _, _, _ in PARAM_DEFS:
+            if field != 'black':
+                cp.set(sec, key, f'{p[field]:.4f}')
         cp.set(sec, '黑点', 'auto' if black == 'auto' else f"{float(black):.4f}")
     return _write_user_sections(base_dir, mutate)
 
