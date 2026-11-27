@@ -48,6 +48,7 @@
   - 解析引擎自动选择：内置 ExifTool → 系统安装的 ExifTool → exifread 回退
 
 - **多帧超分合成（连拍分组版）**
+  - **RAW 多帧超分目前仅支持电脑端，手机端暂不支持。** 高像素 RAW 连拍合成耗时较长，且需要较大的内存空间。
   - 主窗口标题栏「🔬 超分」按钮打开独立窗口，也可单独运行 `python sr_gui.py`
   - **自动扫描判定**：给一个几百上千张的照片文件夹（RAW+JPG 混放），自动找出连拍组并判定
     ✅ 可超分（默认勾选）/ 🧊 仅降噪（三脚架）/ ❌ 不可（帧数、抖动、内容运动）/ ✔️ 已完成（不重复合成），勾选后批量合成
@@ -178,6 +179,10 @@ git clone https://github.com/go-farther-and-farther/photo_watermark.git
 cd photo_watermark
 pip install -r requirements.txt
 ```
+
+### 安卓版（开发预览）
+
+支持 Android 10 及以上，提供 EXIF 水印、2–9 张拼图、调色、性能档位和 JPG / PNG 批量导出。构建和试用见 [安卓版说明](android/README.md)。
 
 ## 使用方法
 

@@ -1,0 +1,86 @@
+package org.photowatermark.android;
+
+import org.junit.Test;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+public class ExportSizingTest {
+    private static final long MIB = 1_048_576;
+
+    @Test
+    public void ordinaryTwelveMegapixelJpegKeepsOriginalSize() {
+        long budget = budget(128, 2048, 256);
+        assertArrayEquals(new int[]{4000, 3000},
+                fit(4000, 3000, ExportSizing.Frame.STRIP, budget));
+        assertArrayEquals(new int[]{3000, 4000},
+                fit(3000, 4000, ExportSizing.Frame.OVERLAY, budget));
+    }
+
+    @Test
+    public void largerMemoryBudgetAllowsFortyFiveMegapixelImageWithBorder() {
+        long budget = budget(512, 4096, 256);
+        assertArrayEquals(new int[]{8256, 5504},
+                fit(8256, 5504, ExportSizing.Frame.BLUR, budget));
+    }
+
+    @Test
+    public void constrainedLargePhotoKeepsAspectAndUsesAvailablePixels() {
+        long budget = budget(256, 2048, 256);
+        int[] fit = fit(8256, 5504, ExportSizing.Frame.BLUR, budget);
+        assertTrue(fit[0] > 3200 && fit[0] < 8256);
+        assertEquals(1.5, (double) fit[0] / fit[1], .001);
+        assertTrue(ExportSizing.estimateBytes(fit[0], fit[1], ExportSizing.Frame.BLUR) <= budget);
+        int[] larger = WatermarkRules.fitInside(8256, 5504, fit[0] + 1);
+        assertTrue(ExportSizing.estimateBytes(larger[0], larger[1], ExportSizing.Frame.BLUR) > budget);
+    }
+
+    @Test
+    public void systemHeadroomCanOverrideAppMemoryClass() {
+        assertEquals(48 * MIB, budget(512, 400, 256));
+        assertEquals(ExportSizing.MIN_BUDGET, budget(512, 200, 256));
+    }
+
+    @Test
+    public void collageEdgeScalesWithBudgetAndStaysWithinCanvasLimit() {
+        int medium = collageEdge(224 * MIB);
+        assertTrue(medium > 3200 && medium < 6400);
+        assertTrue(ExportSizing.estimateBytes(medium, medium, ExportSizing.Frame.OVERLAY) <= 224 * MIB);
+        assertTrue(collageEdge(48 * MIB) < medium);
+        assertEquals(6400, collageEdge(448 * MIB));
+    }
+
+    @Test
+    public void unusuallyLongPanoramaDoesNotExceedDecoderGuard() {
+        assertArrayEquals(new int[]{12000, 240},
+                fit(20000, 400, ExportSizing.Frame.STRIP, 224 * MIB));
+    }
+
+    @Test
+    public void halvingBothDimensionsRemovesThreeQuartersOfThePixels() {
+        assertEquals(75.0, ExportSizing.pixelReductionPercent(8256L * 5504, 4128L * 2752), .001);
+    }
+
+    @Test
+    public void keepingThePixelCountReportsNoReduction() {
+        assertEquals(0.0, ExportSizing.pixelReductionPercent(5504L * 8256, 8256L * 5504), .001);
+    }
+
+    @Test
+    public void pixelReductionSupportsCountsAboveTheIntegerLimit() {
+        assertEquals(50.0, ExportSizing.pixelReductionPercent(3_000_000_000L, 1_500_000_000L), .001);
+    }
+
+    private static long budget(int app, long available, long threshold) {
+        return ExportSizing.budgetBytes(app, available * MIB, threshold * MIB, ExportOptions.Performance.AUTO);
+    }
+
+    private static int[] fit(int width, int height, ExportSizing.Frame frame, long budget) {
+        return ExportSizing.fitPhoto(width, height, frame, budget, ExportOptions.DEFAULT.photoEdge());
+    }
+
+    private static int collageEdge(long budget) {
+        return ExportOptions.DEFAULT.collageEdge(budget);
+    }
+}

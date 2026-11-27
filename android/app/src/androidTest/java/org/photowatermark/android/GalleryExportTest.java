@@ -1,0 +1,196 @@
+package org.photowatermark.android;
+
+import android.content.ContentResolver;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.net.Uri;
+
+import androidx.exifinterface.media.ExifInterface;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import org.junit.Test;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+public class GalleryExportTest {
+    @Test
+    public void jpegWithoutCameraModelStillShowsExposureOnWhiteStrip() throws IOException {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        ContentResolver resolver = context.getContentResolver();
+        Bitmap input = Bitmap.createBitmap(960, 640, Bitmap.Config.ARGB_8888);
+        input.eraseColor(Color.GRAY);
+        Uri source = null;
+        try {
+            source = PhotoLibrary.saveImage(resolver, input, "自动测试_无机型", ExportOptions.DEFAULT, Map.of(
+                    "ExposureTime", "1/250", "FNumber", "6/5", "FocalLength", "50/1",
+                    "PhotographicSensitivity", "100"));
+            try (PhotoLibrary.Photo photo = PhotoLibrary.read(resolver, source, 960)) {
+                assertEquals("", photo.metadata().camera());
+                assertEquals("50mm  f/1.2  1/250s  ISO 100", photo.metadata().parameters());
+                Bitmap result = new WatermarkRenderer(context.getAssets()).render(photo,
+                        WatermarkRenderer.Style.STRIP, "", ColorAdjustments.DEFAULT,
+                        new WatermarkRenderer.TextOptions(WatermarkText.Position.BOTTOM_RIGHT, 80, false, 100,
+                                WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.WHITE));
+                try {
+                    boolean foundInk = false;
+                    for (int y = input.getHeight(); y < result.getHeight() && !foundInk; y++) {
+                        for (int x = input.getWidth() / 2; x < result.getWidth() && !foundInk; x++) {
+                            foundInk = result.getPixel(x, y) == Color.BLACK;
+                        }
+                    }
+                    assertTrue(foundInk);
+                } finally {
+                    result.recycle();
+                }
+            }
+        } finally {
+            input.recycle();
+            remove(resolver, source);
+        }
+    }
+
+    @Test
+    public void jpegWatermarkExportPreservesExposureAndUpdatesDimensions() throws IOException {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        ContentResolver resolver = context.getContentResolver();
+        Bitmap input = Bitmap.createBitmap(240, 320, Bitmap.Config.ARGB_8888);
+        input.eraseColor(Color.BLUE);
+        Map<String, String> originalTags = sampleTags();
+        Uri source = null;
+        Uri saved = null;
+        try {
+            source = PhotoLibrary.saveImage(resolver, input, "自动测试_输入", ExportOptions.DEFAULT, originalTags);
+            try (PhotoLibrary.Photo photo = PhotoLibrary.readForExport(resolver, source,
+                    ExportSizing.Frame.STRIP, 32L * 1024 * 1024, 12000)) {
+                assertEquals(0.0, photo.pixelReductionPercent(), .001);
+                Bitmap result = new WatermarkRenderer(context.getAssets()).render(photo,
+                        WatermarkRenderer.Style.STRIP, "自动测试", ColorAdjustments.DEFAULT,
+                        new WatermarkRenderer.TextOptions(WatermarkText.Position.BOTTOM_RIGHT, 80, false, 100,
+                                WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.WHITE));
+                try {
+                    saved = PhotoLibrary.saveImage(resolver, result, "自动测试_水印",
+                            ExportOptions.DEFAULT, photo.metadata().shootingTags());
+                    ExifInterface exif = read(resolver, saved);
+                    assertEquals("image/jpeg", resolver.getType(saved));
+                    assertExposure(exif);
+                    assertEquals(240, exif.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 0));
+                    assertEquals(result.getHeight(), exif.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 0));
+                } finally {
+                    result.recycle();
+                }
+            }
+            try (PhotoLibrary.Photo smaller = PhotoLibrary.readForExport(resolver, source,
+                    ExportSizing.Frame.STRIP, 32L * 1024 * 1024, 160)) {
+                assertEquals(120, smaller.bitmap().getWidth());
+                assertEquals(160, smaller.bitmap().getHeight());
+                assertEquals(75.0, smaller.pixelReductionPercent(), .001);
+            }
+        } finally {
+            input.recycle();
+            remove(resolver, saved);
+            remove(resolver, source);
+        }
+    }
+
+    @Test
+    public void pngWritesExposureAndPrivacySwitchStripsIt() throws IOException {
+        ContentResolver resolver = InstrumentationRegistry.getInstrumentation().getTargetContext().getContentResolver();
+        Bitmap image = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888);
+        image.eraseColor(Color.GREEN);
+        Uri withExif = null;
+        Uri withoutExif = null;
+        try {
+            withExif = PhotoLibrary.saveImage(resolver, image, "自动测试_PNG", pngOptions(true), sampleTags());
+            assertEquals("image/png", resolver.getType(withExif));
+            assertExposure(read(resolver, withExif));
+            withoutExif = PhotoLibrary.saveImage(resolver, image, "自动测试_隐私", pngOptions(false), sampleTags());
+            assertNull(read(resolver, withoutExif).getAttribute(ExifInterface.TAG_EXPOSURE_TIME));
+        } finally {
+            image.recycle();
+            remove(resolver, withExif);
+            remove(resolver, withoutExif);
+        }
+    }
+
+    @Test
+    public void artAndCustomTextDrawAtTheSelectedPosition() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Bitmap input = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888);
+        input.eraseColor(Color.BLACK);
+        PhotoLibrary.Metadata metadata = new PhotoLibrary.Metadata("Nikon", "Z9", "ISO 100", Collections.emptyMap());
+        WatermarkRenderer renderer = new WatermarkRenderer(context.getAssets());
+        try (PhotoLibrary.Photo photo = new PhotoLibrary.Photo(input, metadata, 640L * 480)) {
+            for (WatermarkRenderer.Style style : new WatermarkRenderer.Style[]{
+                    WatermarkRenderer.Style.ART, WatermarkRenderer.Style.CUSTOM}) {
+                Bitmap result = renderer.render(photo, style, "Studio", ColorAdjustments.DEFAULT,
+                        new WatermarkRenderer.TextOptions(WatermarkText.Position.TOP_LEFT, 100, false, 130,
+                                WatermarkText.Content.SIGNATURE, WatermarkText.Font.DEFAULT, WatermarkText.Ink.GOLD));
+                try {
+                    assertEquals(640, result.getWidth());
+                    assertEquals(480, result.getHeight());
+                    int visibleLetters = 0;
+                    for (int y = 0; y < 100; y++) {
+                        for (int x = 0; x < 170; x++) {
+                            if ((result.getPixel(x, y) & 0xffffff) == WatermarkText.Ink.GOLD.rgb) {
+                                visibleLetters++;
+                            }
+                        }
+                    }
+                    assertTrue(visibleLetters > 5);
+                    assertEquals(Color.BLACK, result.getPixel(320, 240));
+                } finally {
+                    result.recycle();
+                }
+            }
+        }
+    }
+
+    private static Map<String, String> sampleTags() {
+        Map<String, String> tags = new HashMap<>();
+        tags.put("Model", "Synthetic Camera");
+        tags.put("ExposureTime", "1/125");
+        tags.put("FNumber", "56/10");
+        tags.put("PhotographicSensitivity", "100");
+        tags.put("FocalLength", "50/1");
+        tags.put("GPSLatitude", "30/1,1/1,0/1");
+        tags.put("Orientation", "6");
+        return tags;
+    }
+
+    private static void assertExposure(ExifInterface exif) {
+        assertEquals(1d / 125, exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0), .00001);
+        assertEquals(5.6, exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0), .0001);
+        assertEquals(100, exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0));
+        assertEquals(50, exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0), .001);
+        assertEquals(1, exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0));
+        assertNull(exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE));
+    }
+
+    private static ExportOptions pngOptions(boolean keepExif) {
+        return new ExportOptions(ExportOptions.Performance.AUTO, ExportOptions.Resolution.NATIVE,
+                ExportOptions.Format.PNG, 93, keepExif);
+    }
+
+    private static ExifInterface read(ContentResolver resolver, Uri uri) throws IOException {
+        try (InputStream stream = resolver.openInputStream(uri)) {
+            assertNotNull(stream);
+            return new ExifInterface(stream);
+        }
+    }
+
+    private static void remove(ContentResolver resolver, Uri uri) {
+        if (uri != null) {
+            resolver.delete(uri, null, null);
+        }
+    }
+}

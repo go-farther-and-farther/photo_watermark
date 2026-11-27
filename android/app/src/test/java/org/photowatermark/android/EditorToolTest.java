@@ -1,0 +1,35 @@
+package org.photowatermark.android;
+
+import org.junit.Test;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+
+public class EditorToolTest {
+    @Test
+    public void toolbarsExposeOnlyToolsThatApplyToTheMode() {
+        assertArrayEquals(new EditorTool[]{EditorTool.LAYOUT, EditorTool.BORDER, EditorTool.BACKGROUND,
+                EditorTool.ASPECT, EditorTool.TEXT, EditorTool.FILTER}, EditorTool.forMode(true));
+        assertArrayEquals(new EditorTool[]{EditorTool.STYLE, EditorTool.TEXT, EditorTool.FILTER},
+                EditorTool.forMode(false));
+        assertEquals(EditorTool.LAYOUT, EditorTool.defaultFor(true));
+        assertEquals(EditorTool.STYLE, EditorTool.defaultFor(false));
+    }
+
+    @Test
+    public void switchingModeKeepsSharedToolsAndFallsBackForModeSpecificTools() {
+        assertEquals(EditorTool.LAYOUT, EditorTool.STYLE.inMode(true));
+        assertEquals(EditorTool.STYLE, EditorTool.BACKGROUND.inMode(false));
+        assertEquals(EditorTool.TEXT, EditorTool.TEXT.inMode(true));
+        assertEquals(EditorTool.FILTER, EditorTool.FILTER.inMode(false));
+    }
+
+    @Test
+    public void toolPanelLeavesMostOfAShortScreenToTheCanvas() {
+        assertEquals(184, EditorTool.panelHeight(840, 320));
+        assertEquals(120, EditorTool.panelHeight(480, 260));
+        assertEquals(76, EditorTool.panelHeight(304, 260));
+        assertEquals(92, EditorTool.panelHeight(840, 92));
+        assertEquals(0, EditorTool.panelHeight(840, 0));
+    }
+}

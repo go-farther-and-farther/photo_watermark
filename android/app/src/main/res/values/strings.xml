@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">照片水印</string>
+    <string name="photo_position">%1$d / %2$d</string>
+    <string name="photo_label">%1$s · %2$s</string>
+    <string name="export_progress">正在导出 %1$d / %2$d</string>
+    <string name="photo_export_hint">%1$s 导出 · %2$s</string>
+    <string name="collage_export_hint">拼图 %1$s · %2$s</string>
+    <string name="photo_size">%1$d × %2$d</string>
+    <string name="saved_collage">已保存 1 张拼图 · %1$d × %2$d</string>
+    <string name="downscaled_count">其中 %1$d 张按导出设置或内存预算缩小</string>
+    <string name="photo_pixel_reduction">照片像素减少 %1$s</string>
+    <string name="photo_pixels_unchanged">保留原图像素</string>
+    <string name="decoded_pixel_reduction">相对解码图像，像素减少 %1$s</string>
+    <string name="decoded_pixels_unchanged">保留解码图像的像素</string>
+    <string name="pixel_percentage">%1$.1f%%</string>
+    <string name="pixel_percentage_range">%1$s～%2$s</string>
+    <string name="pixel_percentage_under_point_one" formatted="false">不足 0.1%</string>
+    <string name="pixel_percentage_over_ninety_nine" formatted="false">超过 99.9%</string>
+    <string name="collage_position">第 %1$d / %2$d 格</string>
+    <string name="collage_feature_position">第 %1$d / %2$d 格 · 主图</string>
+    <string name="collage_count">已选 %1$d 张 · 拼图支持 2–9 张</string>
+    <string name="tone_strength">色调强度 %1$d%%</string>
+    <string name="exposure_adjustment">曝光 %1$+.2f EV</string>
+    <string name="tone_adjustment">%1$s %2$+d</string>
+    <string name="opacity_value">不透明度 %1$d%%</string>
+    <string name="watermark_text_size">文字大小 %1$d%%</string>
+    <string name="jpeg_quality">JPEG 质量 %1$d%%</string>
+    <string name="app_version">版本 %1$s</string>
+</resources>

@@ -1,0 +1,33 @@
+package org.photowatermark.android;
+
+enum EditorTool {
+    STYLE("样式"), LAYOUT("布局"), BORDER("边框"), BACKGROUND("背景"),
+    ASPECT("比例"), TEXT("文字"), FILTER("调色"), EXPORT("导出设置");
+
+    final String label;
+
+    EditorTool(String label) {
+        this.label = label;
+    }
+
+    static EditorTool[] forMode(boolean collage) {
+        return collage ? new EditorTool[]{LAYOUT, BORDER, BACKGROUND, ASPECT, TEXT, FILTER}
+                : new EditorTool[]{STYLE, TEXT, FILTER};
+    }
+
+    static EditorTool defaultFor(boolean collage) {
+        return collage ? LAYOUT : STYLE;
+    }
+
+    EditorTool inMode(boolean collage) {
+        return switch (this) {
+            case TEXT, FILTER, EXPORT -> this;
+            case STYLE -> collage ? LAYOUT : STYLE;
+            case LAYOUT, BORDER, BACKGROUND, ASPECT -> collage ? this : STYLE;
+        };
+    }
+
+    static int panelHeight(int usableHeightDp, int availableHeightDp) {
+        return Math.min(availableHeightDp, Math.min(184, usableHeightDp / 4));
+    }
+}
