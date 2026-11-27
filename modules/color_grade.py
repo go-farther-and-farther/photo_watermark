@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""照片调色模板（简单调色）：线性光 8 参数 + 模板读写
+"""照片调色模板：线性光调色与模板读写。
 
 设计见 docs/superpowers/specs/2026-10-18-color-grade-presets-design.md
 
@@ -30,6 +30,8 @@ PARAM_DEFS = (
     ('色温', 'temp', 0.0, -1.0, 1.0),
     ('色调', 'tint', 0.0, -1.0, 1.0),
     ('黑点', 'black', 0.0, 0.0, 0.02),
+    ('中间调', 'midtones', 0.0, -1.0, 1.0),
+    ('自然饱和度', 'vibrance', 0.0, -1.0, 1.0),
 )
 IDENTITY = {name: ident for _k, name, ident, _lo, _hi in PARAM_DEFS}
 NAME_OF = {name: key for key, name, _i, _lo, _hi in PARAM_DEFS}   # 内部名 -> ini 键
@@ -115,13 +117,13 @@ def _prelinear(a01, params, t):
 
 
 def grade_array(rgb01, params, strength=1.0, black_auto_value=None):
-    """rgb01: HxWx3 float32/uint8 的 0..1 sRGB。返回同形状 float32 sRGB。
+    """输入 HxWx3 的 sRGB 浮点 0..1、uint8 或 uint16。返回 float32 sRGB。
 
     black_auto_value 给定时用它当"按图自动黑点"（整图算一次，分块时复用）。
     """
     a = np.asarray(rgb01)
-    if a.dtype == np.uint8:
-        a = a.astype(np.float32) / 255.0
+    if a.dtype in (np.uint8, np.uint16):
+        a = a.astype(np.float32) / np.iinfo(a.dtype).max
     else:
         a = a.astype(np.float32)
     t = float(np.clip(strength, 0.0, 1.0))
@@ -154,12 +156,19 @@ def grade_array(rgb01, params, strength=1.0, black_auto_value=None):
     # 6) 阴影提亮（越暗提得越多）
     if sh > 0:
         x = x + sh * (1.0 - x) ** 2
+    midtones = p['midtones'] * t
+    if midtones:
+        x = x + midtones * x * (1.0 - x)
     # 7) 门控饱和：低色度区不动（肤色/灰面不泛色）
-    if sat != 1.0:
+    vibrance = p['vibrance'] * t
+    if sat != 1.0 or vibrance:
         y = x @ LUM
         mx = x.max(axis=2)
         mn = x.min(axis=2)
         k = 1.0 + (sat - 1.0) * _smoothstep((mx - mn) / CHROMA_GATE)
+        if vibrance:
+            relative_chroma = (mx - mn) / np.maximum(mx, 1e-6)
+            k += vibrance * (1.0 - _smoothstep(relative_chroma))
         x = y[..., None] + k[..., None] * (x - y[..., None])
     return linear_to_srgb(np.clip(x, 0.0, 1.0)).astype(np.float32)
 
@@ -171,28 +180,29 @@ def apply_grade(image, params, strength=1.0, band_rows=256):
     45MP 照片开出 3~4GB 的浮点临时数组（实测峰值 3.8GB / 8 秒）。调色是
     逐像素运算，分块结果与整图一致；"自动黑点"在 1/8 缩略图上算一次再复用。
     """
-    from PIL import Image
     if strength <= 0 or not params:
         return image
+    return grade_rgb_to_image(np.asarray(image.convert('RGB'), np.uint8), params, strength, band_rows)
+
+
+def grade_rgb_to_image(arr, params, strength=1.0, band_rows=256):
+    """分块调色并量化，RAW 显影生成的 16 位 RGB 在此转换为 8 位。"""
+    from PIL import Image
+
     t = float(np.clip(strength, 0.0, 1.0))
-    if t <= 0:
-        return image
     p = _merge_params(params)
-    src = image.convert('RGB')
-    arr = np.asarray(src, np.uint8)
     h, w = arr.shape[:2]
     if h <= band_rows and w * h <= 4_000_000:
         out = grade_array(arr, p, t)
         return Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8), 'RGB')
     # 自动黑点：1/8 缩略图上算（BOX 平均，统计量与整图一致）
     black_auto = None
-    if p.get('black_auto'):
-        small = src.resize((max(1, w // 8), max(1, h // 8)), Image.BOX)
-        s = np.asarray(small, np.uint8).astype(np.float32) / 255.0
+    if p.get('black_auto') and t > 0:
+        s = arr[::8, ::8].astype(np.float32) / np.iinfo(arr.dtype).max
         black_auto = auto_black(_prelinear(s, p, t))
     out = np.empty((h, w, 3), np.uint8)
     for y0 in range(0, h, band_rows):
-        band = arr[y0:y0 + band_rows].astype(np.float32) / 255.0
+        band = arr[y0:y0 + band_rows]
         g = grade_array(band, p, t, black_auto_value=black_auto)
         out[y0:y0 + band_rows] = (np.clip(g, 0, 1) * 255 + 0.5).astype(np.uint8)
     return Image.fromarray(out, 'RGB')
@@ -206,11 +216,7 @@ def _clean_name(name):
 
 def parse_template_section(items):
     """configparser 段 items -> params dict（缺键取恒等，值 clamp，'auto' 支持）"""
-    p = {
-        'exposure': 0.0, 'contrast': 1.0, 'highlights': 0.0, 'shadows': 0.0,
-        'saturation': 1.0, 'temp': 0.0, 'tint': 0.0, 'black': 0.0,
-        'black_auto': False,
-    }
+    p = dict(IDENTITY, black_auto=False)
     for key, name, ident, lo, hi in PARAM_DEFS:
         vals = [v for k, v in items if k == key]
         if not vals:
@@ -289,6 +295,8 @@ def save_template(base_dir, name, params):
         cp.set(sec, '饱和', f"{p['saturation']:.3f}")
         cp.set(sec, '色温', f"{p['temp']:.3f}")
         cp.set(sec, '色调', f"{p['tint']:.3f}")
+        cp.set(sec, '中间调', f"{p['midtones']:.3f}")
+        cp.set(sec, '自然饱和度', f"{p['vibrance']:.3f}")
         cp.set(sec, '黑点', 'auto' if black == 'auto' else f"{float(black):.4f}")
     return _write_user_sections(base_dir, mutate)
 

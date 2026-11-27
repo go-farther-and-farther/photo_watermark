@@ -51,6 +51,7 @@ from compressor import (
 
 # 照片调色模板（线性光 8 参数，见 color_grade.py）
 import color_grade
+from raw_photo import RAW_FORMATS, develop_raw, is_raw, raw_dimensions
 import ui_common
 
 
@@ -365,7 +366,19 @@ if getattr(sys, 'frozen', False) and not SHOW_CONSOLE_WINDOW:
         pass
 
 # 支持的图片格式
-SUPPORTED_FORMATS = {'.jpg', '.jpeg', '.png', '.tiff', '.bmp'}
+IMAGE_FORMATS = {'.jpg', '.jpeg', '.png', '.tiff', '.bmp'}
+SUPPORTED_FORMATS = IMAGE_FORMATS | RAW_FORMATS
+PHOTO_FILE_FILTER = ' '.join(f'*{ext}' for ext in sorted(SUPPORTED_FORMATS))
+
+
+def developed_suffix(path):
+    return '.jpg' if is_raw(path) else Path(path).suffix
+
+
+def developed_stem(path):
+    """RAW 默认成品名保留来源扩展名，避免和同名 JPG 成品相互覆盖。"""
+    source = Path(path)
+    return source.name if is_raw(source) else source.stem
 
 
 def _strip_company_suffixes(brand_upper: str) -> str:
@@ -1719,6 +1732,13 @@ def _apply_grade(image):
         return image
 
 
+def _render_raw(path, max_edge=0, *, preview=False):
+    """显影后在量化前调色，方向由 LibRaw 处理。"""
+    pixels = develop_raw(path, max_edge, preview=preview)
+    params = GRADE_TEMPLATES.get(GRADE_TEMPLATE, {}) if GRADE_TEMPLATE != color_grade.OFF_TEMPLATE else {}
+    return color_grade.grade_rgb_to_image(pixels, params, GRADE_STRENGTH / 100.0)
+
+
 def process_single_image(
     input_path: str,
     output_path: str,
@@ -1741,11 +1761,16 @@ def process_single_image(
         自动追加 _2/_3 生成唯一文件名，见 unique_output_path）
     """
     try:
-        # 读取图片
-        image = Image.open(input_path)
+        raw_input = is_raw(input_path)
+        if raw_input:
+            if Path(input_path).resolve() == Path(output_path).resolve() or is_raw(output_path):
+                raise ValueError('请为 RAW 原片指定 JPG、PNG 或 TIFF 等图片输出路径')
+            image = _render_raw(input_path, COMPRESS_MAX_EDGE)
+        else:
+            image = Image.open(input_path)
 
         # 检查图片尺寸是否过小
-        if image.width < 200 or image.height < 200:
+        if not raw_input and (image.width < 200 or image.height < 200):
             print(f"  [警告] 图片尺寸过小，跳过: {image.width}x{image.height}")
             return 'failed'
 
@@ -1763,7 +1788,7 @@ def process_single_image(
 
         # 自动旋转图片（根据EXIF方向信息）
         orientation = exif_data.get('orientation', 1)
-        if orientation != 1:
+        if not raw_input and orientation != 1:
             image = auto_rotate_image(image, orientation)
             print(f"  图片已自动旋转 (方向: {orientation})")
 
@@ -1819,7 +1844,8 @@ def process_single_image(
         kwargs_clean = {k: v for k, v in kwargs.items() if k != 'logo_path'}
 
         # 调色模板：只作用于照片本体（边框/水印/Logo 在之后画，不受影响）
-        image = _apply_grade(image)
+        if not raw_input:
+            image = _apply_grade(image)
 
         # 为每个样式分别生成文件
         output_dir = Path(output_path).parent
@@ -1840,7 +1866,7 @@ def process_single_image(
             elif len(styles) > 1 or force_name:
                 # 多样式/智能样式切换时，文件名包含实际样式名
                 style_output_name = OUTPUT_FILENAME_FORMAT.format(
-                    name=Path(input_path).stem,
+                    name=developed_stem(input_path),
                     style=single_style,
                 )
                 style_output_path = output_dir / f"{style_output_name}{output_ext}"
@@ -1879,7 +1905,7 @@ def process_single_image(
                         exif=exif_bytes, icc=icc_profile)
                 # 压缩后不小于原文件：跳过（源图不动，避免派生文件比源还大）
                 src_size = Path(input_path).stat().st_size
-                if len(data) >= src_size:
+                if not raw_input and len(data) >= src_size:
                     print(f"    [跳过] 压缩后不小于原文件"
                           f"（{len(data)/1024:.0f}KB >= {src_size/1024:.0f}KB），不输出")
                     continue
@@ -1937,13 +1963,7 @@ def batch_process(
     output_path.mkdir(parents=True, exist_ok=True)
 
     # 查找所有支持的图片文件
-    image_files = []
-    for ext in SUPPORTED_FORMATS:
-        image_files.extend(input_path.glob(f'*{ext}'))
-        image_files.extend(input_path.glob(f'*{ext.upper()}'))
-
-    # 去重并排序
-    image_files = sorted(set(image_files))
+    image_files = folder_photos(input_path)
 
     if not image_files:
         print(f"[警告] 在 {input_dir} 中没有找到支持的图片文件")
@@ -1977,10 +1997,10 @@ def batch_process(
         # 为第一个样式生成输出路径（process_single_image会为多样式生成独立文件）
         first_style = styles[0] if styles else style
         output_name = OUTPUT_FILENAME_FORMAT.format(
-            name=img_file.stem,
+            name=developed_stem(img_file),
             style=first_style,
         )
-        output_file = output_path / f"{output_name}{img_file.suffix}"
+        output_file = output_path / f"{output_name}{developed_suffix(img_file)}"
 
         if not use_progress_bar:
             print(f"[{i}/{len(image_files)}] 处理: {img_file.name}")
@@ -2011,6 +2031,10 @@ def get_smart_style(image_path: str) -> str:
         样式名称
     """
     try:
+        if is_raw(image_path):
+            width, height = raw_dimensions(image_path)
+            ratio = width / height
+            return LANDSCAPE_STYLE if ratio > 1.2 else PORTRAIT_STYLE if ratio < 0.8 else SQUARE_STYLE
         from PIL import ImageOps
         with Image.open(image_path) as img:
             img = ImageOps.exif_transpose(img)  # 应用EXIF方向，得到真实宽高
@@ -2185,7 +2209,7 @@ def get_demo_photo() -> str:
     if not base.exists():
         return ''
     candidates = []
-    for ext in SUPPORTED_FORMATS:
+    for ext in IMAGE_FORMATS:
         candidates.extend(base.glob(f'*{ext}'))
         candidates.extend(base.glob(f'*{ext.upper()}'))
     # 跳过已加水印的输出图（无EXIF，命名带 watermark）
@@ -2194,22 +2218,21 @@ def get_demo_photo() -> str:
     return str(candidates[0]) if candidates else ''
 
 
-def pick_preview_photo(paths):
-    """从已选路径中找第一张可预览的图片（文件或文件夹内第一张）。
+def folder_photos(folder):
+    """枚举一层照片，支持大小写混用的扩展名。"""
+    return sorted(p for p in Path(folder).iterdir() if p.suffix.lower() in SUPPORTED_FORMATS and p.is_file())
 
-    只认 SUPPORTED_FORMATS 后缀；RAW 等本工具不支持的格式不参与——
-    找不到返回 None，由调用方决定回退示例图还是提示用户（预览区
-    据此显示提示，避免"选了 RAW 却静默切回示例图"让人困惑）。
-    """
+
+def pick_preview_photo(paths):
+    """从已选路径中找第一张可预览的图片（文件或文件夹内第一张）。"""
     for p in (paths or []):
         pp = Path(p)
         if pp.is_file() and pp.suffix.lower() in SUPPORTED_FORMATS:
             return str(pp)
         if pp.is_dir():
-            for ext in SUPPORTED_FORMATS:
-                hits = sorted(pp.glob(f'*{ext}')) + sorted(pp.glob(f'*{ext.upper()}'))
-                if hits:
-                    return str(hits[0])
+            hits = sorted(folder_photos(pp), key=is_raw)
+            if hits:
+                return str(hits[0])
     return None
 
 
@@ -2217,13 +2240,14 @@ def preview_note_text(picked, has_selection: bool) -> str:
     """预览区说明文字。
 
     picked 为 pick_preview_photo 的结果：None 表示已选内容里没有可预览
-    的图片（如选了 RAW 或全是 RAW 的文件夹），此时明确告知用户预览
+    的图片，此时明确告知用户预览
     暂用示例图，而不是无声无息地换图。"""
     if not has_selection:
         return '未选照片时自动使用示例照片预览'
     if picked:
-        return f'预览照片：{Path(picked).name}'
-    return ('所选内容没有可预览的图片（RAW 等格式不支持），'
+        kind = 'RAW 显影' if is_raw(picked) else '预览照片'
+        return f'{kind}：{Path(picked).name}'
+    return ('所选内容没有可预览的图片，'
             '预览暂用示例图')
 
 
@@ -2339,6 +2363,9 @@ def image_aspect(path):
     if not path:
         return None
     try:
+        if is_raw(path):
+            w, h = raw_dimensions(path)
+            return w / h if h else None
         with Image.open(path) as im:
             w, h = im.size
             try:
@@ -2385,14 +2412,18 @@ def render_preview(
                         globals()[k] = v
 
             # 2. 读取图片（统一规范为 RGB，非常规模式同样会导致部分样式渲染失败）
-            image = Image.open(photo_path)
-            if image.mode != 'RGB':
-                image = flatten_to_rgb(image)
+            raw_input = is_raw(photo_path)
+            if raw_input:
+                image = _render_raw(photo_path, max(256, max_size), preview=True)
+            else:
+                with Image.open(photo_path) as opened:
+                    image = flatten_to_rgb(opened)
+                    image.load()
 
             # 3. EXIF + 自动旋转
             exif_data = read_exif(photo_path)
             orientation = exif_data.get('orientation', 1)
-            if orientation != 1:
+            if not raw_input and orientation != 1:
                 image = auto_rotate_image(image, orientation)
 
             # 4. Logo：优先强制品牌，其次全局默认品牌，最后EXIF自动识别
@@ -2405,7 +2436,8 @@ def render_preview(
                 logo_path = get_logo_by_brand(exif_data['brand'])
 
             # 5. 调色模板（照片本体；预览与导出一致）
-            image = _apply_grade(image)
+            if not raw_input:
+                image = _apply_grade(image)
 
             # 6. 渲染指定样式（预览按所选样式原样渲染，不做智能样式替换，
             #    让用户能直观对比各样式的差异）
@@ -2474,7 +2506,7 @@ class ToolTip:
             self.tip = None
 
 
-def open_settings_window(parent=None, preview_photo='', preview_styles='', preview_brand='') -> bool:
+def open_settings_window(parent=None, preview_photo='', preview_styles='', preview_brand='', *, show_grade=False) -> bool:
     """
     打开设置窗口，所有设置保存到个人配置 用户设置.ini（不覆盖默认配置
     水印设置.ini）并立即生效
@@ -2559,6 +2591,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     v_g_temp = tk.IntVar(value=0)
     v_g_tint = tk.IntVar(value=0)
     v_g_black = tk.IntVar(value=0)
+    v_g_mid = tk.IntVar(value=0)
+    v_g_vibrance = tk.IntVar(value=0)
     v_g_auto = tk.BooleanVar(value=True)
 
     def _parse_max_edge(s: str) -> int:
@@ -2741,7 +2775,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     def browse_bg():
         path = filedialog.askopenfilename(
             title="选择边框背景图",
-            filetypes=[("图片文件", "*.jpg *.jpeg *.png *.bmp *.tiff"), ("所有文件", "*.*")],
+            filetypes=[("照片与 RAW", PHOTO_FILE_FILTER), ("所有文件", "*.*")],
             parent=win,
         )
         if path:
@@ -3108,7 +3142,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     # ---------------- 调色 ----------------
     tab_c = ttk.Frame(nb, padding=12)
     nb.add(tab_c, text="  调色  ")
-    ttk.Label(tab_c, text="照片本体的简单调色；边框/水印/Logo 不受影响。"
+    ttk.Label(tab_c, text="调整照片本体。调好后可另存为模板，应用到整批照片。"
                           "选模板即用，调完滑杆可另存为自己的模板。",
               foreground='#666666').pack(anchor='w', pady=(0, 8))
 
@@ -3124,6 +3158,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             temp=v_g_temp.get() / 100.0,
             tint=v_g_tint.get() / 100.0,
             black=v_g_black.get() / 1000.0,
+            midtones=v_g_mid.get() / 100.0,
+            vibrance=v_g_vibrance.get() / 100.0,
             black_auto=bool(v_g_auto.get()),
         )
 
@@ -3141,6 +3177,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         v_g_temp.set(int(round(p['temp'] * 100)))
         v_g_tint.set(int(round(p['tint'] * 100)))
         v_g_black.set(int(round(p['black'] * 1000)))
+        v_g_mid.set(int(round(p.get('midtones', 0) * 100)))
+        v_g_vibrance.set(int(round(p.get('vibrance', 0) * 100)))
         v_g_auto.set(bool(p.get('black_auto')))
         v_grade_name.set(name)
 
@@ -3155,7 +3193,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         refresh_preview()
 
     for _v in (v_g_expo, v_g_cont, v_g_hi, v_g_sh, v_g_sat, v_g_temp, v_g_tint,
-               v_g_black, v_g_auto):
+               v_g_black, v_g_mid, v_g_vibrance, v_g_auto):
         _v.trace_add('write', _on_grade_edit)
     v_grade.trace_add('write', _on_grade_pick)
     v_grade_strength.trace_add('write', lambda *a: refresh_preview())
@@ -3239,9 +3277,12 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     cb_gauto.grid(row=8, column=0, columnspan=3, sticky='w', pady=(4, 0))
     ToolTip(cb_gauto, "按照片自身暗部（线性 P0.5）定黑点，上限 0.012。\n"
                       "视频那条 look 的固定黑点 0.012 会把照片暗部吃掉，故改自适应。")
-    ttk.Label(tab_c, text="「视频感」= 原 _lut/N-Log_to_Rec709_Standard.cube 的 look 移植"
-                          "（.cube 是 N-Log 输入的，不能直接套照片）",
-              foreground='#666666').pack(anchor='w', pady=(8, 0))
+    add_scale(c2, 9, "中间调:", v_g_mid, -100, 100, "%.2f", 100,
+              tip="提亮或压暗中间调，保留纯白和纯黑。")
+    add_scale(c2, 10, "自然饱和度:", v_g_vibrance, -100, 100, "%.2f", 100,
+              tip="优先调整低饱和区域，减少鲜艳区域的变化。")
+    if show_grade:
+        nb.select(tab_c)
     _load_grade_ui(v_grade.get())
     GRADE_TEMPLATES[_EDIT] = _grade_edit_vars()
     v_grade_preview.set(v_grade.get())
@@ -3700,7 +3741,6 @@ def select_paths_gui(on_process=None) -> tuple:
         # 只读图片头取尺寸（含 EXIF 方向转正，模块级 image_aspect），几乎
         # 零开销；读不到回退均衡布局
         pv_state['photo_aspect'] = image_aspect(pv_state['photo'])
-        # 选了 RAW 等不支持格式时显式提示（原来静默回退示例图，让人误以为选上的照片预览不了）
         pv_note_var.set(preview_note_text(picked, bool(result['paths'])))
         _relayout_grid()
         # 重排不再顺带排队渲染（见 _relayout_grid），换图后自己刷新一次；
@@ -3856,7 +3896,7 @@ def select_paths_gui(on_process=None) -> tuple:
 
     def pick_files():
         filetypes = [
-            ("图片文件", "*.jpg *.jpeg *.png *.tiff *.bmp"),
+            ("照片与 RAW", PHOTO_FILE_FILTER),
             ("所有文件", "*.*"),
         ]
         files = filedialog.askopenfilenames(
@@ -3900,7 +3940,7 @@ def select_paths_gui(on_process=None) -> tuple:
         selection = (result['paths'].copy(), result['style'], result['brand'])
         completed = SimpleQueue()
         controls = (btn_start, btn_cancel, btn_settings, btn_blur, btn_sr, btn_burst,
-                    btn_files, btn_folder, grade_cb, grade_sc)
+                    btn_files, btn_folder, grade_cb, grade_sc, btn_advanced)
         previous_states = [(control, control.cget('state')) for control in controls]
 
         def work():
@@ -3939,18 +3979,23 @@ def select_paths_gui(on_process=None) -> tuple:
         root.drop_target_register(DND_FILES)
         root.dnd_bind('<<Drop>>', on_drop)
 
-    def open_settings():
+    def open_settings(*, show_grade=False):
         """打开设置窗口（带实时预览），保存后刷新样式勾选"""
         changed = open_settings_window(
             root,
             preview_photo=pv_state['photo'] or get_demo_photo(),
             preview_styles=','.join(_checked_styles()),
             preview_brand=_brand_code.get(brand_var.get(), ''),
+            show_grade=show_grade,
         )
         if changed:
             new_defaults = [s.strip() for s in DEFAULT_STYLE.split(',') if s.strip()] or ['strip']
             for key, _, _ in styles:
                 style_vars[key].set(key in new_defaults)
+            grade_cb.configure(values=color_grade.template_names(GRADE_TEMPLATES))
+            grade_var_local.set(GRADE_TEMPLATE or color_grade.OFF_TEMPLATE)
+            grade_sv.set(GRADE_STRENGTH)
+            grade_lb.config(text=str(GRADE_STRENGTH))
             refresh_main_preview()
 
     def open_exif_viewer(paths=None):
@@ -4196,18 +4241,18 @@ def select_paths_gui(on_process=None) -> tuple:
     grade_cb = ttk.Combobox(grade_row, textvariable=grade_var_local,
                             values=color_grade.template_names(GRADE_TEMPLATES),
                             state='readonly', width=10)
-    grade_cb.pack(side='left', padx=(4, 14))
+    grade_cb.pack(side='left', padx=(4, 8))
     ttk.Label(grade_row, text="强度:").pack(side='left')
     grade_sv = tk.IntVar(value=GRADE_STRENGTH)
-    grade_sc = ttk.Scale(grade_row, from_=0, to=100, variable=grade_sv, length=90,
+    grade_sc = ttk.Scale(grade_row, from_=0, to=100, variable=grade_sv, length=64 if compact_ui else 90,
                          command=_on_grade_strength)
     grade_sc.pack(side='left', padx=(4, 6))
     grade_lb = ttk.Label(grade_row, text=f"{GRADE_STRENGTH}", width=3)
     grade_lb.pack(side='left')
     grade_var_local.trace_add('write', _on_grade_template)
     grade_sc.bind('<ButtonRelease-1>', _persist_grade_strength)
-    ttk.Label(gf, text="只作用于照片本色，边框与水印不受影响；自定义模板在「设置 → 调色」里编辑",
-              style='Desc.TLabel', wraplength=480).pack(anchor='w', pady=(6, 0))
+    btn_advanced = ttk.Button(grade_row, text="高级调色", command=lambda: open_settings(show_grade=True))
+    btn_advanced.pack(side='left', padx=(4, 0))
 
     # 照片选择区
     pf = ttk.LabelFrame(left_col, text=" 选择要处理的照片 ", padding=10)
@@ -4463,16 +4508,22 @@ def render_cli_preview(
     """
     # 读取图片（与 process_single_image / render_preview 一致：非 RGB 一律规范，
     # 否则 LA/I;16 等模式会让部分样式抛 wrong-mode）
-    image = Image.open(input_path)
-    if image.mode != 'RGB':
-        image = flatten_to_rgb(image)
+    raw_input = is_raw(input_path)
+    if raw_input:
+        image = _render_raw(input_path, COMPRESS_MAX_EDGE)
+    else:
+        with Image.open(input_path) as opened:
+            image = flatten_to_rgb(opened)
+            image.load()
 
     # EXIF + 自动旋转
     exif_data = read_exif(str(input_path))
     orientation = exif_data.get('orientation', 1)
-    if orientation != 1:
+    if not raw_input and orientation != 1:
         image = auto_rotate_image(image, orientation)
 
+    if not raw_input:
+        image = _apply_grade(image)
     return apply_single_style(image, style, exif_data, custom_text,
                               logo_path=logo_path, **kwargs)
 
@@ -4542,8 +4593,8 @@ def process_multiple_files(
 
     for i, img_file in enumerate(files, 1):
         print(f"[{i}/{len(files)}] 处理: {img_file.name}")
-        output_name = OUTPUT_FILENAME_FORMAT.format(name=img_file.stem, style=first_style)
-        output_file = img_file.parent / f"{output_name}{img_file.suffix}"
+        output_name = OUTPUT_FILENAME_FORMAT.format(name=developed_stem(img_file), style=first_style)
+        output_file = img_file.parent / f"{output_name}{developed_suffix(img_file)}"
 
         status = process_single_image(str(img_file), str(output_file), style, custom_text, **kwargs)
         if status == 'ok':
@@ -4618,10 +4669,10 @@ def _process_photo_paths(input_path, multi_files, multi_dirs, style, custom_text
         else:
             # 使用配置的命名格式
             output_name = OUTPUT_FILENAME_FORMAT.format(
-                name=input_path.stem,
+                name=developed_stem(input_path),
                 style=style,
             )
-            output_path = str(input_path.parent / f"{output_name}{input_path.suffix}")
+            output_path = str(input_path.parent / f"{output_name}{developed_suffix(input_path)}")
 
         print(f"处理图片: {input_path.name}")
         status = process_single_image(

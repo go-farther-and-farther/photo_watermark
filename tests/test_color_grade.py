@@ -22,6 +22,19 @@ def _grad(h=32, w=32):
 
 
 class TestGradeMath:
+    def test_midtone_brightens_gray_without_moving_endpoints(self):
+        a = _grad(w=33)
+        result = cg.grade_array(a, {'midtones': .8})
+        assert np.allclose(result[:, [0, -1]], a[:, [0, -1]])
+        assert result[0, 16, 0] > a[0, 16, 0] + .04
+
+    def test_vibrance_prefers_weakly_saturated_colors(self):
+        rgb = np.array([[[.52, .44, .41], [.82, .36, .21]]], np.float32)
+        edited = cg.grade_array(rgb, {'vibrance': 1})
+        delta = np.ptp(edited, axis=2) - np.ptp(rgb, axis=2)
+        assert delta[0, 0] > .01
+        assert delta[0, 0] > delta[0, 1]
+
     def test_strength_zero_is_identity(self):
         a = np.random.default_rng(0).random((16, 16, 3)).astype(np.float32)
         out = cg.grade_array(a, cg.BUILTIN_TEMPLATES['视频感'], 0.0)
@@ -153,6 +166,42 @@ def wm(monkeypatch):
 
 
 class TestPipeline:
+    def test_raw_main_editor_in_place_source_safe(self, wm, monkeypatch):
+        import tifffile
+        from PIL import Image
+        pw, tmp_path = wm
+        source = tmp_path / '相机原片.DNG'
+        # 生成无 JPEG 预览的 Bayer DNG，验证从传感器像素解码。
+        raw = np.full((256, 320), 7600, np.uint16)
+        raw[:, :160] = 3600
+        tifffile.imwrite(source, raw, photometric=32803, metadata=None, extratags=[
+            (271, 's', 0, 'Synthetic', False),
+            (272, 's', 0, 'Bayer test', False),
+            (33421, 'H', 2, (2, 2), False),
+            (33422, 'B', 4, (0, 1, 1, 2), False),
+            (50706, 'B', 4, (1, 4, 0, 0), False),
+            (50707, 'B', 4, (1, 1, 0, 0), False),
+            (50708, 's', 0, 'Synthetic Bayer test', False),
+            (50717, 'I', 1, 16383, False),
+        ])
+        original = source.read_bytes()
+        monkeypatch.setattr(pw, 'SMART_STYLE', 'off')
+        monkeypatch.setattr(pw, 'COMPRESS_MAX_EDGE', 0)
+        monkeypatch.setattr(pw, 'OVERWRITE_EXISTING', True)
+        assert pw.process_multiple_files([source], 'transparent', explicit_style=True)[:2] == (1, 1)
+        developed = next(tmp_path.glob('相机原片*.jpg'))
+        with Image.open(developed) as result:
+            assert result.size == (320, 256)
+            assert result.getpixel((270, 80))[1] > result.getpixel((60, 80))[1] + 20
+        developed_bytes = developed.read_bytes()
+        sibling = source.with_suffix('.jpg')
+        Image.new('RGB', (320, 256), 'red').save(sibling)
+        assert pw.process_multiple_files([sibling], 'transparent', explicit_style=True)[:2] == (1, 1)
+        assert developed.read_bytes() == developed_bytes
+        assert pw.render_preview(str(source), ['transparent'], max_size=200).width == 200
+        assert pw.process_single_image(str(source), str(source), 'transparent', explicit_style=True) == 'failed'
+        assert source.read_bytes() == original
+
     def test_grade_applies_to_photo_not_border(self, wm, monkeypatch):
         pw, tmp_path = wm
         from PIL import Image
