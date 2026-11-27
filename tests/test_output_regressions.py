@@ -50,6 +50,31 @@ def test_parameter_card_keeps_pixels_and_omits_missing_badges(wm, size):
     assert wm.apply_single_style(warm, 'parameter_card', {}, '', '') is warm
 
 
+def test_card_template_roundtrips_and_applies_display_only_override(wm):
+    from card_options import CardOptions
+    options = CardOptions.from_dict({'fields': ['camera', 'lens'], 'manual_camera': 'Sony A7 V', 'theme': 'dark'})
+    assert CardOptions.from_dict(options.to_dict()) == options
+    assert options.camera({'camera': ''}) == 'Sony A7 V'
+    assert options.camera({'camera': 'Nikon Z 9'}) == 'Nikon Z 9'
+    source = Image.new('RGB', (400, 300), 'white')
+    result = wm.apply_parameter_card(source, {'lens': '50mm'}, '', options=options)
+    assert result.height > 300 and max(result.getpixel((0, 300))) < 80
+    assert source.height == 300
+
+
+def test_original_preview_bypasses_both_grade_and_parameter_card(wm, tmp_path, monkeypatch):
+    source = tmp_path / 'color.png'
+    Image.new('RGB', (400, 300), (130, 45, 80)).save(source)
+    monkeypatch.setattr(wm, 'GRADE_TEMPLATE', '黑白')
+    monkeypatch.setattr(wm, 'GRADE_STRENGTH', 100)
+    before = wm.render_preview(str(source), ['parameter_card'], custom_text='Studio', original=True)
+    after = wm.render_preview(str(source), ['parameter_card'], custom_text='Studio')
+    assert before.size == (400, 300) and before.getpixel((0, 0)) == (130, 45, 80)
+    assert after.height > before.height
+    assert len(set(after.getpixel((0, 0)))) == 1
+    assert wm.GRADE_STRENGTH == 100
+
+
 def test_leica_card_draws_local_badge_without_changing_photo(wm, tmp_path, monkeypatch):
     local = tmp_path / '.local-watermark-assets' / 'leica-card'
     local.mkdir(parents=True)

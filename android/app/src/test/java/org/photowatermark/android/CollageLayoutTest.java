@@ -8,6 +8,15 @@ import static org.junit.Assert.assertTrue;
 
 public class CollageLayoutTest {
     @Test
+    public void customCropStaysInBoundsAndZoomsAroundSelectedSide() {
+        var left = new CollageLayout.Crop(-1, 0, 2).source(1200, 800);
+        var right = new CollageLayout.Crop(1, 0, 2).source(1200, 800);
+        assertEquals(new CollageLayout.Box(0, 200, 400, 600), left);
+        assertEquals(new CollageLayout.Box(800, 200, 1200, 600), right);
+        assertEquals(CollageLayout.centerCrop(1200, 800), CollageLayout.Crop.DEFAULT.source(1200, 800));
+    }
+
+    @Test
     public void inputOrderRunsLeftToRightThenTopToBottomWithOneSignatureBand() {
         CollageLayout layout = new CollageLayout(1000, 4, CollageLayout.Template.GRID, true);
 

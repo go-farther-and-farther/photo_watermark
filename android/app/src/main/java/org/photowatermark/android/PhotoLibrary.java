@@ -9,6 +9,7 @@ import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Log;
@@ -35,7 +36,7 @@ final class PhotoLibrary {
         }
     }
 
-    static final String RAW_NOTE = "RAW 由系统解码，可能使用内嵌预览";
+    static final String RAW_NOTE = "拼图中的 RAW 由系统解码";
 
     static final class UnreadableRawException extends IOException {
         UnreadableRawException(IOException cause) {
@@ -43,9 +44,14 @@ final class PhotoLibrary {
         }
     }
 
-    record Photo(Bitmap bitmap, Metadata metadata, long sourcePixels, boolean raw) implements AutoCloseable {
+    record Photo(Bitmap bitmap, Metadata metadata, long sourcePixels, RawFormat.DecodeKind decodeKind,
+                 int decodedWidth, int decodedHeight, long decodeMs) implements AutoCloseable {
         Photo(Bitmap bitmap, Metadata metadata, long sourcePixels) {
-            this(bitmap, metadata, sourcePixels, false);
+            this(bitmap, metadata, sourcePixels, RawFormat.DecodeKind.NONE, bitmap.getWidth(), bitmap.getHeight(), 0);
+        }
+
+        boolean raw() {
+            return decodeKind != RawFormat.DecodeKind.NONE;
         }
 
         double pixelReductionPercent() {
@@ -69,14 +75,20 @@ final class PhotoLibrary {
     }
 
     private static Photo readPhoto(ContentResolver resolver, Uri uri, SizeSelector selector) throws IOException {
-        long[] sourcePixels = new long[1];
+        int[] dimensions = new int[2];
+        RawFormat.DecodeKind[] kind = {RawFormat.DecodeKind.NONE};
+        long begin = SystemClock.elapsedRealtime();
         boolean raw = isRaw(resolver, uri, displayName(resolver, uri));
-        Bitmap bitmap = decodeBitmap(resolver, uri, raw, (width, height) -> {
-            sourcePixels[0] = (long) width * height;
+        Bitmap bitmap = decodeBitmap(resolver, uri, raw, (width, height, mime) -> {
+            dimensions[0] = width;
+            dimensions[1] = height;
+            kind[0] = raw ? RawFormat.decodeKind(mime) : RawFormat.DecodeKind.NONE;
             return selector.select(width, height);
         });
+        long elapsed = SystemClock.elapsedRealtime() - begin;
         try {
-            return new Photo(bitmap, readMetadata(resolver, uri), sourcePixels[0], raw);
+            return new Photo(bitmap, readMetadata(resolver, uri), (long) dimensions[0] * dimensions[1], kind[0],
+                    dimensions[0], dimensions[1], elapsed);
         } catch (RuntimeException | Error failure) {
             bitmap.recycle();
             throw failure;
@@ -84,7 +96,7 @@ final class PhotoLibrary {
     }
 
     static Bitmap readBitmap(ContentResolver resolver, Uri uri, int maxEdge, int fillSquare) throws IOException {
-        return decodeBitmap(resolver, uri, isRaw(resolver, uri, displayName(resolver, uri)), (width, height) -> {
+        return decodeBitmap(resolver, uri, isRaw(resolver, uri, displayName(resolver, uri)), (width, height, mime) -> {
             int limit = maxEdge;
             if (fillSquare > 0) {
                 // 铺满方格时优先保证短边细节，同时给超宽或超长照片保留解码上限。
@@ -100,7 +112,11 @@ final class PhotoLibrary {
         int[] select(int width, int height);
     }
 
-    private static Bitmap decodeBitmap(ContentResolver resolver, Uri uri, boolean raw, SizeSelector selector)
+    private interface DecodeSizeSelector {
+        int[] select(int width, int height, String mime);
+    }
+
+    private static Bitmap decodeBitmap(ContentResolver resolver, Uri uri, boolean raw, DecodeSizeSelector selector)
             throws IOException {
         // ImageDecoder 已处理 EXIF 方向，预览和导出都直接使用转正后的像素。
         try {
@@ -110,7 +126,7 @@ final class PhotoLibrary {
                         if (!raw && !"image/jpeg".equals(mime) && !"image/png".equals(mime)) {
                             throw new IllegalArgumentException("可导入 JPEG、PNG 或系统支持的 RAW");
                         }
-                        int[] size = selector.select(info.getSize().getWidth(), info.getSize().getHeight());
+                        int[] size = selector.select(info.getSize().getWidth(), info.getSize().getHeight(), mime);
                         decoder.setTargetSize(size[0], size[1]);
                         decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                         decoder.setMutableRequired(true);

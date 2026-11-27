@@ -6,10 +6,21 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.photowatermark.android.WatermarkRules.fitInside;
 import static org.photowatermark.android.WatermarkRules.parameters;
 
 public class WatermarkRulesTest {
+    @Test
+    public void cardUsesManualModelOnlyWhenMissing() {
+        var options = new CardOptions(CardOptions.CAMERA, "Sony A7 V", CardOptions.Theme.DARK);
+        assertEquals("Sony A7 V", options.camera(""));
+        assertEquals("Nikon Z 9", options.camera("Nikon Z 9"));
+        assertTrue(options.has(CardOptions.CAMERA));
+        assertFalse(options.has(CardOptions.PARAMETERS));
+    }
+
     @Test
     public void parameterCardOmitsMissingBadgesAndKeepsIsoTogether() {
         assertEquals(List.of("50mm", "ISO 100"), WatermarkRules.parameterBadges(parameters(50, 0, 0, 100)));
