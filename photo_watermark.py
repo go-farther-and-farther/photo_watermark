@@ -1620,7 +1620,7 @@ def apply_wordmark_style(
     return img.convert('RGB')
 
 
-def apply_parameter_card(image, exif_data, signature):
+def apply_parameter_card(image, exif_data, signature, *, leica=False):
     """从照片下缘取色，用独立胶囊显示实际读取到的参数。"""
     camera = (exif_data.get('camera') or '').strip()
     signature = ' '.join((signature or '').split())
@@ -1633,15 +1633,18 @@ def apply_parameter_card(image, exif_data, signature):
     if iso.startswith('ISO'):
         iso = 'ISO ' + iso[3:].lstrip()
     badges = [value for value in (focal, aperture, shutter, iso) if value]
-    if not (camera or signature or badges):
+    if not (leica or camera or signature or badges):
         return image
 
     width, height = image.size
     short = min(width, height)
     footer = max(1, round(short * .145))
-    source = image.resize((1, 1), Image.Resampling.BOX, box=(0, height * .72, width, height)).getpixel((0, 0))
-    paper = tuple(round(255 * .92 + channel * .08) for channel in source)
-    tint = tuple(round(255 * .80 + channel * .20) for channel in source)
+    if leica:
+        paper, tint = (252, 250, 249), (246, 231, 230)
+    else:
+        source = image.resize((1, 1), Image.Resampling.BOX, box=(0, height * .72, width, height)).getpixel((0, 0))
+        paper = tuple(round(255 * .92 + channel * .08) for channel in source)
+        tint = tuple(round(255 * .80 + channel * .20) for channel in source)
     ink = (32, 30, 37)
     result = Image.new('RGB', (width, height + footer), paper)
     result.paste(image, (0, 0))
@@ -1649,11 +1652,22 @@ def apply_parameter_card(image, exif_data, signature):
     inset = short * .04
     inner = width - 2 * inset
 
-    def draw_label(text, x, y, max_width, size, bold, anchor):
-        font = get_font(max(1, round(size)), bold)
+    local_pack = get_base_dir() / '.local-watermark-assets' / 'leica-card'
+
+    def draw_label(text, x, y, max_width, size, bold, anchor, *, parameter=False):
+        if not text or max_width <= 0:
+            return
+        font_size = max(1, round(size))
+        font = get_font(font_size, bold)
+        if leica and parameter:
+            try:
+                font = ImageFont.truetype(str(local_pack / 'parameters.ttf'), font_size)
+            except OSError:
+                pass
         measured = font.getlength(text)
         if measured > max_width:
-            font = get_font(max(1, round(size * max(.74, max_width / measured))), bold)
+            font_size = max(1, round(size * max(.74, max_width / measured)))
+            font = font.font_variant(size=font_size) if isinstance(font, ImageFont.FreeTypeFont) else get_font(font_size, bold)
             if font.getlength(text) > max_width:
                 left, right = 0, len(text)
                 while left < right:
@@ -1665,11 +1679,25 @@ def apply_parameter_card(image, exif_data, signature):
                 text = text[:left] + '…' if left else ''
         draw.text((x, y), text, font=font, fill=ink, anchor=anchor)
 
-    has_heading = bool(camera or signature)
+    has_heading = bool(leica or camera or signature)
     if has_heading:
         y = height + footer * (.29 if badges else .5)
-        draw_label(camera, inset, y, inner * .56 if signature else inner, footer * .23, True, 'lm')
-        draw_label(signature, width - inset, y, inner * .40 if camera else inner, footer * .20, False, 'rm')
+        start = inset
+        if leica:
+            for path in (local_pack / 'badge.webp', resource_path('assets/wordmarks/leica.png')):
+                try:
+                    with Image.open(path) as opened:
+                        mark = opened.convert('RGBA')
+                    edge = max(1, round(footer * (.44 if badges else .66)))
+                    mark.thumbnail((edge * 2, edge), Image.Resampling.LANCZOS)
+                    result.paste(mark, (round(start), round(y - mark.height / 2)), mark)
+                    start += mark.width + footer * .15
+                    break
+                except OSError:
+                    continue
+        room = width - inset - start
+        draw_label(camera, start, y, room * .56 if signature else room, footer * .23, True, 'lm')
+        draw_label(signature, width - inset, y, room * .40 if camera else room, footer * .20, False, 'rm')
     if badges:
         gap = inset * .46
         cell = (inner - gap * (len(badges) - 1)) / len(badges)
@@ -1678,7 +1706,7 @@ def apply_parameter_card(image, exif_data, signature):
         for index, value in enumerate(badges):
             x = inset + index * (cell + gap)
             draw.rounded_rectangle((x, y - radius, x + cell, y + radius), radius=radius, fill=tint)
-            draw_label(value, x + cell / 2, y, cell * .88, footer * .185, False, 'mm')
+            draw_label(value, x + cell / 2, y, cell * .88, footer * .185, False, 'mm', parameter=True)
     return result
 
 
@@ -1754,8 +1782,8 @@ def apply_single_style(image, style, exif_data, custom_text, logo_path, **kwargs
             text_color=kwargs.get('text_color', None),
             text_shadow=kwargs.get('text_shadow', None),
         )
-    elif style == 'parameter_card':
-        return apply_parameter_card(image, exif_data, custom_text)
+    elif style in ('parameter_card', 'leica_card'):
+        return apply_parameter_card(image, exif_data, custom_text, leica=style == 'leica_card')
     elif style == 'none':
         # 无水印(仅压缩)：原图直通，缩放/编码策略由 process_single_image 的输出分支处理
         return image
@@ -3414,6 +3442,7 @@ STYLE_OPTIONS = [
     ('art', '艺术字体', '品牌艺术字+参数，叠加照片底部（字体可自定义）'),
     ('wordmark', '官方LOGO', '品牌官方LOGO字标+机型+参数，叠加照片底部'),
     ('parameter_card', '取色参数卡', '从照片下缘取色，分开显示已有的拍摄参数'),
+    ('leica_card', '徕卡参数卡', '加入徕卡标志，保留照片的机身与拍摄参数'),
     ('none', '无水印(仅压缩)', '不加水印，压缩/转换输出 JPG 到子文件夹（游戏截图、批量减小体积）'),
 ]
 
@@ -4260,11 +4289,11 @@ def select_paths_gui(on_process=None) -> tuple:
     # 样式选择区
     sf = ttk.LabelFrame(left_col, text=" 水印样式（可多选） ", padding=12)
     sf.grid(row=0, column=0, sticky='ew', pady=(0, 10))
+    style_columns = 3 if compact_ui else 2
     for i, (key, label, desc) in enumerate(styles):
-        row = i // 2
-        col = i % 2
+        row, col = divmod(i, style_columns)
         cell = ttk.Frame(sf)
-        cell.grid(row=row, column=col, sticky='w', padx=(0, 32), pady=5)
+        cell.grid(row=row, column=col, sticky='w', padx=(0, 12 if compact_ui else 32), pady=5)
         checkbox = ttk.Checkbutton(cell, text=label, variable=style_vars[key])
         checkbox.pack(anchor='w')
         if compact_ui:

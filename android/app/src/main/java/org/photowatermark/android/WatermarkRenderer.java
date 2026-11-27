@@ -26,6 +26,7 @@ final class WatermarkRenderer {
     enum Style {
         STRIP("白底参数条", ExportSizing.Frame.STRIP),
         PARAMETER_CARD("取色参数卡", ExportSizing.Frame.PARAMETER_CARD),
+        LEICA_CARD("徕卡参数卡", ExportSizing.Frame.PARAMETER_CARD),
         WORDMARK("品牌字标", ExportSizing.Frame.OVERLAY),
         BLUR("模糊边框", ExportSizing.Frame.BLUR),
         TEXT("半透明文字", ExportSizing.Frame.OVERLAY),
@@ -60,6 +61,9 @@ final class WatermarkRenderer {
     private final LruCache<String, Bitmap> wordmarks = new LruCache<>(6);
     private final EnumMap<WatermarkText.Font, Typeface> textFonts = new EnumMap<>(WatermarkText.Font.class);
     private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private LeicaAssets leicaAssets;
+
+    private record LeicaAssets(Bitmap badge, Typeface parameters) {}
 
     WatermarkRenderer(AssetManager assets) {
         this.assets = assets;
@@ -109,9 +113,10 @@ final class WatermarkRenderer {
             switch (style) {
                 case STRIP, BORDER -> drawFooter(canvas, photo.metadata(), signature, side, w, h + side,
                         bottom, shortSide, darkBorder);
-                case PARAMETER_CARD -> {
+                case PARAMETER_CARD, LEICA_CARD -> {
                     if (bottom > 0) {
-                        drawParameterCard(canvas, result, photo.metadata(), signature, w, h, bottom);
+                        drawParameterCard(canvas, result, photo.metadata(), signature, w, h, bottom,
+                                style == Style.LEICA_CARD ? leicaAssets() : null);
                     }
                 }
                 case WORDMARK -> drawWordmark(canvas, photo.metadata(), signature, w, h, shortSide);
@@ -132,8 +137,29 @@ final class WatermarkRenderer {
         }
     }
 
-    private static void drawParameterCard(Canvas canvas, Bitmap result, PhotoLibrary.Metadata metadata,
-                                          String signature, int width, int height, int footer) {
+    private LeicaAssets leicaAssets() {
+        if (leicaAssets == null) {
+            Bitmap badge = null;
+            try (InputStream stream = assets.open("leica-card/badge.webp")) {
+                badge = BitmapFactory.decodeStream(stream);
+            } catch (IOException ignored) {
+                // 普通安装包用已有字标。
+            }
+            if (badge == null) {
+                badge = findWordmark("LEICA", "");
+            }
+            Typeface parameters = Typeface.DEFAULT;
+            try {
+                parameters = Typeface.createFromAsset(assets, "leica-card/parameters.ttf");
+            } catch (RuntimeException ignored) {
+                // 可选字体缺失时继续使用系统字体。
+            }
+            leicaAssets = new LeicaAssets(badge, parameters);
+        }
+        return leicaAssets;
+    }
+
+    private static int parameterCardSample(Bitmap result, int width, int height) {
         // 从已调色的底部照片区域采样，颜色和成品一致。
         int red = 0;
         int green = 0;
@@ -147,9 +173,14 @@ final class WatermarkRenderer {
                 blue += Color.blue(color);
             }
         }
-        int sample = Color.rgb(red / 15, green / 15, blue / 15);
+        return Color.rgb(red / 15, green / 15, blue / 15);
+    }
+
+    private void drawParameterCard(Canvas canvas, Bitmap result, PhotoLibrary.Metadata metadata,
+                                   String signature, int width, int height, int footer, LeicaAssets leica) {
+        int sample = leica == null ? parameterCardSample(result, width, height) : 0;
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(WatermarkRules.parameterCardColor(sample, 8));
+        paint.setColor(leica == null ? WatermarkRules.parameterCardColor(sample, 8) : 0xfffcfaf9);
         canvas.drawRect(0, height, width, height + footer, paint);
 
         float inset = Math.min(width, height) * .04f;
@@ -157,18 +188,30 @@ final class WatermarkRenderer {
         int ink = 0xff201e25;
         String camera = metadata.camera();
         List<String> badges = WatermarkRules.parameterBadges(metadata.parameters());
-        boolean hasHeading = !camera.isEmpty() || !signature.isEmpty();
+        boolean hasHeading = leica != null || !camera.isEmpty() || !signature.isEmpty();
         if (hasHeading) {
             float y = height + footer * (badges.isEmpty() ? .50f : .29f);
-            drawText(canvas, camera, inset, y, signature.isEmpty() ? inner : inner * .56f,
+            float start = inset;
+            if (leica != null && leica.badge() != null) {
+                Bitmap badge = leica.badge();
+                float edge = footer * (badges.isEmpty() ? .66f : .44f);
+                float scale = Math.min(2 * edge / badge.getWidth(), edge / badge.getHeight());
+                float badgeWidth = scale * badge.getWidth();
+                float halfHeight = scale * badge.getHeight() / 2;
+                canvas.drawBitmap(badge, null, new RectF(start, y - halfHeight, start + badgeWidth, y + halfHeight),
+                        imagePaint);
+                start += badgeWidth + footer * .15f;
+            }
+            float room = width - inset - start;
+            drawText(canvas, camera, start, y, signature.isEmpty() ? room : room * .56f,
                     footer * .23f, ink, BOLD, Paint.Align.LEFT);
-            drawText(canvas, signature, width - inset, y, camera.isEmpty() ? inner : inner * .40f,
+            drawText(canvas, signature, width - inset, y, camera.isEmpty() ? room : room * .40f,
                     footer * .20f, ink, Typeface.DEFAULT, Paint.Align.RIGHT);
         }
         if (badges.isEmpty()) {
             return;
         }
-        paint.setColor(WatermarkRules.parameterCardColor(sample, 20));
+        paint.setColor(leica == null ? WatermarkRules.parameterCardColor(sample, 20) : 0xfff6e7e6);
         float y = height + footer * (hasHeading ? .71f : .50f);
         float radius = footer * .15f;
         float gap = inset * .46f;
@@ -177,7 +220,7 @@ final class WatermarkRenderer {
             float x = inset + i * (cell + gap);
             canvas.drawRoundRect(x, y - radius, x + cell, y + radius, radius, radius, paint);
             drawText(canvas, badges.get(i), x + cell / 2, y, cell * .88f, footer * .185f,
-                    ink, Typeface.DEFAULT, Paint.Align.CENTER);
+                    ink, leica == null ? Typeface.DEFAULT : leica.parameters(), Paint.Align.CENTER);
         }
     }
 

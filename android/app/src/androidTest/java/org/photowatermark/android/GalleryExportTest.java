@@ -24,6 +24,35 @@ import static org.junit.Assert.assertTrue;
 
 public class GalleryExportTest {
     @Test
+    public void leicaCardUsesTheLocalBadgeWhenPackaged() throws IOException {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        String[] packs = context.getAssets().list("leica-card");
+        org.junit.Assume.assumeTrue(packs != null && java.util.Arrays.asList(packs).contains("badge.webp"));
+        Bitmap input = Bitmap.createBitmap(500, 360, Bitmap.Config.ARGB_8888);
+        input.eraseColor(Color.DKGRAY);
+        PhotoLibrary.Metadata metadata = new PhotoLibrary.Metadata("Nikon", "Z 6", "1/250s", Map.of());
+        try (PhotoLibrary.Photo photo = new PhotoLibrary.Photo(input, metadata, 500L * 360)) {
+            Bitmap result = new WatermarkRenderer(context.getAssets()).render(photo,
+                    WatermarkRenderer.Style.LEICA_CARD, "", ColorAdjustments.DEFAULT,
+                    new WatermarkRenderer.TextOptions(WatermarkText.Position.BOTTOM_RIGHT, 80, false, 100,
+                            WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.WHITE));
+            try {
+                assertTrue(result.getHeight() > 360);
+                boolean hasBadgeRed = false;
+                for (int y = 360; y < result.getHeight(); y++) {
+                    for (int x = 0; x < 50; x++) {
+                        int color = result.getPixel(x, y);
+                        hasBadgeRed |= Color.red(color) > 170 && Color.green(color) < 85;
+                    }
+                }
+                assertTrue(hasBadgeRed);
+            } finally {
+                result.recycle();
+            }
+        }
+    }
+
+    @Test
     public void parameterCardKeepsPhotoPixelsAndDrawsOnlyAvailableBadges() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         Bitmap input = Bitmap.createBitmap(400, 600, Bitmap.Config.ARGB_8888);

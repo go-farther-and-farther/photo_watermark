@@ -18,8 +18,8 @@ android {
         applicationId 'org.photowatermark.android'
         minSdk 29
         targetSdk 34
-        versionCode 11
-        versionName '0.5.1'
+        versionCode 12
+        versionName '0.5.2'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -35,6 +35,7 @@ android {
     sourceSets {
         main.assets.srcDir(rootProject.file('../assets/wordmarks'))
         main.assets.srcDir(rootProject.file('../assets/fonts'))
+        debug.assets.srcDir(rootProject.file('../.local-watermark-assets'))
     }
 
     applicationVariants.all { variant ->

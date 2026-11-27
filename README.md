@@ -65,7 +65,7 @@
   - 支持：Nikon、Canon、Sony、Fuji、Hasselblad、Olympus、OM System、Pentax、Panasonic
   - 可自定义Logo图片
 
-- **七种水印样式 + 无水印纯压缩**
+- **八种水印样式 + 无水印纯压缩**
   - `strip` — 白底黑字条形边框（默认，尼康/佳能风格）
   - `transparent` — 半透明水印
   - `border` — 纯色边框
@@ -73,6 +73,7 @@
   - `art` — 艺术字体（品牌艺术字+拍摄参数叠加照片底部，无边框；默认内置 Montserrat Italic 粗斜体——风格接近相机品牌 LOGO 字样，可换成任意 TTF/OTF 艺术字体）
   - `wordmark` — 官方LOGO（品牌官方LOGO字标图+机型+参数叠加照片底部，无边框；内置 16 品牌透明字标，字标大小/颜色独立可调，未匹配品牌时回退艺术字）
   - `parameter_card` — 取色参数卡（从照片下缘取色，分开显示已有的焦距、光圈、快门和 ISO）
+  - `leica_card` — 徕卡参数卡（红色圆标和 LG1056 参数字体可通过本地素材加载）
   - `none` — 无水印(仅压缩)：不加水印，把图片压缩/转换成 JPG 输出到源图旁的子文件夹（默认 `JPEG`），文件名保持原名、源图不动；适合游戏截图、批量减小体积
 
 - **压缩/缩放/目标体积（`none` 样式 + 通用缩放）**
@@ -252,7 +253,7 @@ photo_watermark.exe input.jpg --style border --text "©2026 My Photo"
 |------|------|--------|
 | `input` | 输入图片或文件夹路径 | 留空则弹出窗口选择（`水印设置.ini` 可设置默认路径） |
 | `-o, --output` | 输出路径 | `config.py` 配置（留空则自动命名） |
-| `-s, --style` | 水印样式：`strip` / `transparent` / `border` / `blur` / `art` / `wordmark` / `parameter_card` / `none`（无水印仅压缩） | `config.py` 配置 |
+| `-s, --style` | 水印样式：`strip` / `transparent` / `border` / `blur` / `art` / `wordmark` / `parameter_card` / `leica_card` / `none`（无水印仅压缩） | `config.py` 配置 |
 | `-t, --text` | 自定义水印文字 | 无 |
 | `-p, --position` | 半透明水印位置：`top-left` / `top-right` / `bottom-left` / `bottom-right` | `config.py` 配置 |
 | `--border-color` | 边框颜色（`black`/`white`/`gray` 或 RGB 如 `255,255,255`） | `config.py` 配置 |
@@ -669,7 +670,7 @@ MIT License
 
 ## 致谢
 
-感谢 [benbaobaoshigemi](https://github.com/benbaobaoshigemi) 分享 [OpenMiLEICAWaterMarkCli](https://github.com/benbaobaoshigemi/OpenMiLEICAWaterMarkCli)，其中独立呈现拍摄参数的思路启发了「取色参数卡」。[完整贡献者名单](docs/AUTHORS.md)
+感谢 [benbaobaoshigemi](https://github.com/benbaobaoshigemi) 分享水印排版思路和本地徕卡参数卡素材。 [OpenMiLEICAWaterMarkCli](https://github.com/benbaobaoshigemi/OpenMiLEICAWaterMarkCli) · [完整贡献者名单](docs/AUTHORS.md)
 
 **依赖库：**
 
