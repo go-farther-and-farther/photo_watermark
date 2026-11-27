@@ -20,6 +20,7 @@ import threading
 import webbrowser
 import configparser
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Tuple
@@ -1849,11 +1850,25 @@ def _render_raw(path, max_edge=0, *, preview=False, original=False):
     return color_grade.grade_rgb_to_image(pixels, params, 0 if original else GRADE_STRENGTH / 100.0)
 
 
+@dataclass
+class OutputSummary:
+    """按本次实际写入、跳过和失败的输出统计。"""
+    generated: int = 0
+    skipped: int = 0
+    failed: int = 0
+
+    def message(self) -> str:
+        return f"处理完成：生成 {self.generated} 张，跳过 {self.skipped} 张，失败 {self.failed} 张"
+
+
 def process_single_image(
     input_path: str,
     output_path: str,
     style: str = 'strip',
     custom_text: str = '',
+    *,
+    output_summary: OutputSummary | None = None,
+    directory_stems: dict | None = None,
     **kwargs,
 ) -> str:
     """
@@ -1867,9 +1882,12 @@ def process_single_image(
         **kwargs: 其他参数
 
     Returns:
-        'ok' - 处理成功；'failed' - 处理失败（输出重名时不跳过，
-        自动追加 _2/_3 生成唯一文件名，见 unique_output_path）
+        'ok' 已生成文件，'skipped' 已跳过，'failed' 处理失败。
     """
+    if output_summary is None:
+        output_summary = OutputSummary()
+    initial_generated = output_summary.generated
+    initial_skipped = output_summary.skipped
     try:
         raw_input = is_raw(input_path)
         if raw_input:
@@ -1882,7 +1900,8 @@ def process_single_image(
         # 检查图片尺寸是否过小
         if not raw_input and (image.width < 200 or image.height < 200):
             print(f"  [警告] 图片尺寸过小，跳过: {image.width}x{image.height}")
-            return 'failed'
+            output_summary.skipped += 1
+            return 'skipped'
 
         # 原始元数据（无水印压缩输出需保留 EXIF/ICC/PNG 工作流，convert 后不保证还在）
         raw_info = dict(image.info)
@@ -1961,17 +1980,18 @@ def process_single_image(
         output_dir = Path(output_path).parent
         output_dir.mkdir(parents=True, exist_ok=True)
         output_ext = Path(output_path).suffix
+        if 'none' in styles:
+            subfolder = sanitize_subfolder(COMPRESS_SUBFOLDER)
+            none_out_dir = Path(input_path).parent / subfolder
+            none_path = compression_output_path(
+                input_path, none_out_dir, SUPPORTED_FORMATS, directory_stems=directory_stems)
 
         for i, single_style in enumerate(styles):
             # 为每个样式生成独立的文件名
             if single_style == 'none':
                 # 无水印(仅压缩)：输出到源图旁的子文件夹，重名时带来源扩展名
                 # （派生文件，重跑直接覆盖，不走 unique_output_path）
-                subfolder = sanitize_subfolder(COMPRESS_SUBFOLDER)
-                none_out_dir = Path(input_path).parent / subfolder
-                none_out_dir.mkdir(parents=True, exist_ok=True)
-                style_output_path = compression_output_path(
-                    input_path, none_out_dir, SUPPORTED_FORMATS)
+                style_output_path = none_path
                 print(f"  应用样式 [{i+1}/{len(styles)}]: 无水印(仅压缩)")
             elif len(styles) > 1 or force_name:
                 # 多样式/智能样式切换时，文件名包含实际样式名
@@ -2018,8 +2038,10 @@ def process_single_image(
                 if not raw_input and len(data) >= src_size:
                     print(f"    [跳过] 压缩后不小于原文件"
                           f"（{len(data)/1024:.0f}KB >= {src_size/1024:.0f}KB），不输出")
+                    output_summary.skipped += 1
                     continue
                 # PNG 工作流元数据（ComfyUI 等）随输出存 sidecar
+                none_out_dir.mkdir(parents=True, exist_ok=True)
                 save_metadata_sidecar(raw_info, none_out_dir, style_output_path.stem)
                 write_atomic(data, style_output_path)
                 print(f"    -> 保存到: {subfolder}/{style_output_path.name}"
@@ -2033,17 +2055,22 @@ def process_single_image(
             else:
                 result.save(str(style_output_path))
 
+            output_summary.generated += 1
             if single_style != 'none':  # none 分支已带体积信息打印过
                 print(f"    -> 保存到: {style_output_path.name}")
 
-        return 'ok'
+        if output_summary.generated > initial_generated:
+            return 'ok'
+        if output_summary.skipped > initial_skipped:
+            return 'skipped'
+        raise ValueError('没有可处理的输出样式')
 
     except Image.DecompressionBombError:
         print(f"  [失败] 图片过大，内存不足: {input_path}")
-        return 'failed'
     except Exception as e:
         print(f"  [失败] 处理失败: {e}")
-        return 'failed'
+    output_summary.failed += 1
+    return 'failed'
 
 
 def batch_process(
@@ -2096,6 +2123,7 @@ def batch_process(
 
     # 解析样式列表（移到循环外，避免重复解析）
     styles = [s.strip() for s in style.split(',') if s.strip()]
+    kwargs.setdefault('directory_stems', {})
 
     # 使用进度条或普通循环
     if use_progress_bar:
@@ -2120,7 +2148,7 @@ def batch_process(
         )
         if status == 'ok':
             success_count += 1
-        else:
+        elif status == 'failed':
             if not use_progress_bar:
                 print(f"  -> 处理失败")
 
@@ -4822,6 +4850,7 @@ def process_multiple_files(
     start_time = datetime.now()
 
     first_style = style.split(',')[0].strip() if style else 'strip'
+    kwargs.setdefault('directory_stems', {})
 
     for i, img_file in enumerate(files, 1):
         print(f"[{i}/{len(files)}] 处理: {img_file.name}")
@@ -4831,7 +4860,7 @@ def process_multiple_files(
         status = process_single_image(str(img_file), str(output_file), style, custom_text, **kwargs)
         if status == 'ok':
             success_count += 1
-        else:
+        elif status == 'failed':
             print(f"  -> 处理失败")
 
     elapsed_time = (datetime.now() - start_time).total_seconds()
@@ -4849,44 +4878,40 @@ def _process_photo_paths(input_path, multi_files, multi_dirs, style, custom_text
         if not gui_mode:
             notify("错误", message, is_error=True)
         return message, False
+    summary = OutputSummary()
+    kwargs = dict(kwargs, output_summary=summary, directory_stems={})
     if multi_files or multi_dirs:
         # 多文件/多文件夹处理（图形界面多选或拖拽传入）
-        total_success = 0
-        total_count = 0
+        total_photos = 0
         start_time = datetime.now()
 
         if multi_files:
             print(f"批量处理 {len(multi_files)} 张照片（输出到照片所在目录）")
             print("-" * 50)
-            s, t, _ = process_multiple_files(multi_files, style, custom_text, **kwargs)
-            total_success += s
-            total_count += t
+            _, count, _ = process_multiple_files(multi_files, style, custom_text, **kwargs)
+            total_photos += count
 
         for d in (multi_dirs or []):
             print(f"批量处理文件夹: {d}")
             print(f"输出目录: {d / 'watermark_output'}")
             print("-" * 50)
-            s, t, _ = batch_process(
+            _, count, _ = batch_process(
                 str(d), str(d / 'watermark_output'), style, custom_text, **kwargs
             )
-            total_success += s
-            total_count += t
+            total_photos += count
 
         elapsed_time = (datetime.now() - start_time).total_seconds()
         print("-" * 50)
-        if total_success == total_count:
-            print(f"[成功] 全部完成: {total_success}/{total_count} 张照片处理成功")
-        else:
-            print(f"[警告] 部分完成: {total_success}/{total_count} 张照片处理成功")
+        message = summary.message() if total_photos else "文件夹中没有支持的照片"
+        print(message)
         print(f"[用时]  用时: {elapsed_time:.1f} 秒")
 
         # 控制台隐藏时自动打开所在文件夹，方便查看结果
-        if CONSOLE_HIDDEN and AUTO_OPEN_OUTPUT and sys.platform == 'win32':
+        if summary.generated and CONSOLE_HIDDEN and AUTO_OPEN_OUTPUT and sys.platform == 'win32':
             first_dir = Path(multi_files[0]).parent if multi_files else multi_dirs[0]
             os.startfile(os.path.abspath(str(first_dir)))
         # 控制台隐藏时提示结果（有失败时）
-        message = f"处理完成：{total_success}/{total_count} 张成功"
-        if not gui_mode and CONSOLE_HIDDEN and total_success < total_count:
+        if not gui_mode and CONSOLE_HIDDEN and summary.failed:
             notify("完成", message)
         return message, True
 
@@ -4910,16 +4935,16 @@ def _process_photo_paths(input_path, multi_files, multi_dirs, style, custom_text
         status = process_single_image(
             str(input_path), output_path, style, custom_text, **kwargs
         )
-        if status == 'ok':
-            print(f"[成功] 完成!")
-            # 控制台隐藏时自动打开所在文件夹，方便查看结果
-            if CONSOLE_HIDDEN and AUTO_OPEN_OUTPUT and sys.platform == 'win32':
-                os.startfile(os.path.abspath(str(Path(output_path).parent)))
-            return "处理完成：1/1 张成功", True
-        message = f"处理失败：{input_path.name}"
-        if not gui_mode:
-            notify("处理失败", message, is_error=True)
-        return message, False
+        message = summary.message()
+        if status == 'failed':
+            message += f"（{input_path.name}）"
+            if not gui_mode:
+                notify("处理失败", message, is_error=True)
+        print(message)
+        # 控制台隐藏时自动打开所在文件夹，方便查看结果
+        if summary.generated and CONSOLE_HIDDEN and AUTO_OPEN_OUTPUT and sys.platform == 'win32':
+            os.startfile(os.path.abspath(str(Path(output_path).parent)))
+        return message, status != 'failed'
 
     elif input_path.is_dir():
         # 批量处理
@@ -4932,24 +4957,21 @@ def _process_photo_paths(input_path, multi_files, multi_dirs, style, custom_text
         print(f"输出目录: {output_dir}")
         print("-" * 50)
 
-        success, total, elapsed_time = batch_process(
+        _, total, elapsed_time = batch_process(
             str(input_path), output_dir, style, custom_text, **kwargs
         )
 
         print("-" * 50)
-        if success == total:
-            print(f"[成功] 全部完成: {success}/{total} 张图片处理成功")
-        else:
-            print(f"[警告]  部分完成: {success}/{total} 张图片处理成功")
+        message = summary.message() if total else "文件夹中没有支持的照片"
+        print(message)
         print(f"[用时]  用时: {elapsed_time:.1f} 秒")
         print(f"[目录] 输出目录: {output_dir}")
 
         # 自动打开输出目录（Windows）
-        if AUTO_OPEN_OUTPUT and sys.platform == 'win32':
+        if summary.generated and AUTO_OPEN_OUTPUT and sys.platform == 'win32':
             os.startfile(os.path.abspath(output_dir))
         # 控制台隐藏时提示结果（有失败时）
-        message = f"处理完成：{success}/{total} 张成功" if total else "文件夹中没有支持的照片"
-        if not gui_mode and CONSOLE_HIDDEN and success < total:
+        if not gui_mode and CONSOLE_HIDDEN and summary.failed:
             notify("完成", message)
         return message, True
 

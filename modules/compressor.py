@@ -69,16 +69,14 @@ def normalize_output_exif(data: bytes, size: Tuple[int, int]) -> bytes:
     return exif.tobytes()
 
 
-def compression_output_path(source, out_dir, supported_formats) -> Path:
-    """普通文件保持原名；重名时带来源扩展名，且命名不受处理顺序影响。"""
-    source = Path(source)
+def _compression_stems(source, supported_formats):
+    """给同目录的来源分配互不冲突的输出文件名。"""
     # 用目录中全部来源分配名称，避免只选中其中一张或反序重跑时串图。
     sources = {
         p.name.casefold(): p for p in source.parent.iterdir()
         if p.suffix.lower() in supported_formats and p.is_file()
     }
-    key = source.name.casefold()
-    sources.setdefault(key, source)
+    sources.setdefault(source.name.casefold(), source)
     stems = {k: p.stem for k, p in sources.items()}
     while True:
         groups = {}
@@ -91,6 +89,21 @@ def compression_output_path(source, out_dir, supported_formats) -> Path:
         # 来源的完整文件名各不相同，因此最多扩展全部来源即可消除冲突。
         for k in conflicts:
             stems[k] = sources[k].name
+    return stems
+
+
+def compression_output_path(source, out_dir, supported_formats, *, directory_stems=None) -> Path:
+    """普通文件保持原名；同一批次可按源目录复用重名分配。"""
+    source = Path(source)
+    key = source.name.casefold()
+    if directory_stems is None:
+        stems = _compression_stems(source, supported_formats)
+    else:
+        folder_key = source.parent.resolve()
+        stems = directory_stems.get(folder_key)
+        if stems is None or key not in stems:
+            stems = _compression_stems(source, supported_formats)
+            directory_stems[folder_key] = stems
     return Path(out_dir) / f'{stems[key]}.jpg'
 
 

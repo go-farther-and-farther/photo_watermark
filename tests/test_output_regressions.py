@@ -108,6 +108,67 @@ def _noise_image():
     return Image.frombytes('RGB', (400, 300), random.Random(27).randbytes(400 * 300 * 3))
 
 
+def test_pure_compression_summary_reports_skips_and_failures(wm, tmp_path, monkeypatch):
+    monkeypatch.setattr(wm, 'AUTO_OPEN_OUTPUT', False)
+    flat = tmp_path / 'flat.png'
+    Image.new('RGB', (400, 300), 'white').save(flat, optimize=True)
+    good = tmp_path / 'good.png'
+    _noise_image().save(good)
+    broken = tmp_path / 'broken.jpg'
+    broken.write_bytes(b'broken')
+    options = {'explicit_style': True}
+
+    single, ok = wm._process_photo_paths(flat, None, None, 'none', '', None, options, gui_mode=True)
+    assert ok
+    assert single == '处理完成：生成 0 张，跳过 1 张，失败 0 张'
+
+    message, _ = wm._process_photo_paths(
+        None, [flat, good, broken], None, 'none', '', None, options, gui_mode=True,
+    )
+    assert message == '处理完成：生成 1 张，跳过 1 张，失败 1 张'
+    assert sorted(p.name for p in (tmp_path / 'JPEG').glob('*.jpg')) == ['good.jpg']
+    folder_message, _ = wm._process_photo_paths(
+        tmp_path, None, None, 'none', '', None, options, gui_mode=True,
+    )
+    assert folder_message == message
+
+
+def test_mixed_styles_report_compression_skip_and_watermark_output(wm, tmp_path, monkeypatch):
+    monkeypatch.setattr(wm, 'AUTO_OPEN_OUTPUT', False)
+    source = tmp_path / 'flat.png'
+    Image.new('RGB', (400, 300), 'white').save(source, optimize=True)
+    report, ok = wm._process_photo_paths(
+        source, None, None, 'none,strip', '', None, {'explicit_style': True}, gui_mode=True,
+    )
+    assert ok
+    assert report == '处理完成：生成 1 张，跳过 1 张，失败 0 张'
+
+
+def test_compression_batch_scans_each_source_directory_once(wm, tmp_path, monkeypatch):
+    photos = []
+    for n in range(2):
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        for filename in ('same.png', 'same.bmp', 'unselected.tiff'):
+            path = folder / filename
+            _noise_image().save(path)
+            if filename != 'unselected.tiff':
+                photos.append(path)
+    scans = []
+    iterdir = Path.iterdir
+
+    def track_scan(path):
+        if path in {photo.parent for photo in photos}:
+            scans.append(path)
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, 'iterdir', track_scan)
+    assert wm.process_multiple_files(photos, 'none', explicit_style=True)[:2] == (4, 4)
+    assert scans == [tmp_path / '0', tmp_path / '1']
+    for folder in scans:
+        assert sorted(p.name for p in (folder / 'JPEG').glob('*.jpg')) == ['same.bmp.jpg', 'same.png.jpg']
+
+
 @pytest.mark.parametrize('reverse', [False, True])
 @pytest.mark.parametrize('names', [
     ['same.png', 'same.bmp'],
