@@ -649,18 +649,18 @@ def test_pick_preview_photo_prefers_supported_files(tmp_path):
     assert pw.pick_preview_photo([str(folder)]) == str(folder / "DSC_0002.jpg")
 
 
-def test_pick_preview_photo_raw_only_returns_none(tmp_path):
-    """选 RAW 文件或全是 RAW 的文件夹 → None（调用方回退示例图并提示）。"""
+def test_pick_preview_photo_accepts_raw(tmp_path):
+    """选 RAW 文件或仅含 RAW 的文件夹时保留原始选择。"""
     import photo_watermark as pw
     nef = tmp_path / "DSC_0950.NEF"
     nef.write_bytes(b"x")
-    assert pw.pick_preview_photo([str(nef)]) is None
+    assert pw.pick_preview_photo([str(nef)]) == str(nef)
 
     folder = tmp_path / "raw_only"
     folder.mkdir()
     for n in range(3):
         (folder / f"DSC_000{n}.RW2").write_bytes(b"x")
-    assert pw.pick_preview_photo([str(folder)]) is None
+    assert pw.pick_preview_photo([str(folder)]) == str(folder / "DSC_0000.RW2")
 
     assert pw.pick_preview_photo([]) is None
     assert pw.pick_preview_photo(None) is None
@@ -674,7 +674,7 @@ def test_preview_note_text_branches(tmp_path):
     assert pw.preview_note_text(None, False) == "未选照片时自动使用示例照片预览"
     assert pw.preview_note_text(str(jpg), True) == f"预览照片：{jpg.name}"
     note = pw.preview_note_text(None, True)
-    assert "RAW" in note and "示例图" in note
+    assert "可预览" in note and "示例图" in note
 
 
 # ---------- 全部视图网格形状（纯函数；格子排布的 GUI 行为由
