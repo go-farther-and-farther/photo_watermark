@@ -65,13 +65,14 @@
   - 支持：Nikon、Canon、Sony、Fuji、Hasselblad、Olympus、OM System、Pentax、Panasonic
   - 可自定义Logo图片
 
-- **六种水印样式 + 无水印纯压缩**
+- **七种水印样式 + 无水印纯压缩**
   - `strip` — 白底黑字条形边框（默认，尼康/佳能风格）
   - `transparent` — 半透明水印
   - `border` — 纯色边框
   - `blur` — 模糊边框（取图片边缘模糊，效果自然好看）
   - `art` — 艺术字体（品牌艺术字+拍摄参数叠加照片底部，无边框；默认内置 Montserrat Italic 粗斜体——风格接近相机品牌 LOGO 字样，可换成任意 TTF/OTF 艺术字体）
   - `wordmark` — 官方LOGO（品牌官方LOGO字标图+机型+参数叠加照片底部，无边框；内置 16 品牌透明字标，字标大小/颜色独立可调，未匹配品牌时回退艺术字）
+  - `parameter_card` — 取色参数卡（从照片下缘取色，分开显示已有的焦距、光圈、快门和 ISO）
   - `none` — 无水印(仅压缩)：不加水印，把图片压缩/转换成 JPG 输出到源图旁的子文件夹（默认 `JPEG`），文件名保持原名、源图不动；适合游戏截图、批量减小体积
 
 - **压缩/缩放/目标体积（`none` 样式 + 通用缩放）**
@@ -251,7 +252,7 @@ photo_watermark.exe input.jpg --style border --text "©2026 My Photo"
 |------|------|--------|
 | `input` | 输入图片或文件夹路径 | 留空则弹出窗口选择（`水印设置.ini` 可设置默认路径） |
 | `-o, --output` | 输出路径 | `config.py` 配置（留空则自动命名） |
-| `-s, --style` | 水印样式：`strip` / `transparent` / `border` / `blur` / `art` / `wordmark` / `none`（无水印仅压缩） | `config.py` 配置 |
+| `-s, --style` | 水印样式：`strip` / `transparent` / `border` / `blur` / `art` / `wordmark` / `parameter_card` / `none`（无水印仅压缩） | `config.py` 配置 |
 | `-t, --text` | 自定义水印文字 | 无 |
 | `-p, --position` | 半透明水印位置：`top-left` / `top-right` / `bottom-left` / `bottom-right` | `config.py` 配置 |
 | `--border-color` | 边框颜色（`black`/`white`/`gray` 或 RGB 如 `255,255,255`） | `config.py` 配置 |
@@ -668,6 +669,8 @@ MIT License
 
 ## 致谢
 
+感谢 [benbaobaoshigemi](https://github.com/benbaobaoshigemi) 分享 [OpenMiLEICAWaterMarkCli](https://github.com/benbaobaoshigemi/OpenMiLEICAWaterMarkCli)，其中独立呈现拍摄参数的思路启发了「取色参数卡」。[完整贡献者名单](docs/AUTHORS.md)
+
 **依赖库：**
 
 - [Pillow](https://python-pillow.org/) - Python图像处理库
@@ -675,6 +678,7 @@ MIT License
 
 **AI 开发协助：**
 
+- **Codex** - 参与 Windows 和 Android 开发，协助实现取色参数卡与回归测试
 - [Claude](https://www.anthropic.com/claude) - 参与本项目早期版本的开发
 - [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness) - AI 编程助手，参与 v1.5/v1.6 版本的 Logo 修复、实时预览、设置重构、界面美化等开发
 - **ZCode**（GLM 模型驱动） - AI 编程助手，参与 v2.x 版本的超分辨率与月亮堆栈、渲染调色 v4、糊片清理、自动双图对比、DNG 母版、GUI 集成与 exe 打包修复等开发

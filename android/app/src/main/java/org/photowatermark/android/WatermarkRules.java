@@ -41,6 +41,19 @@ final class WatermarkRules {
         return String.join("  ", parts);
     }
 
+    static List<String> parameterBadges(String parameters) {
+        return parameters.isEmpty() ? List.of() : List.of(parameters.split("  "));
+    }
+
+    static int parameterCardColor(int color, int amount) {
+        int paper = 0xff000000;
+        for (int shift = 0; shift < 24; shift += 8) {
+            int channel = color >>> shift & 255;
+            paper |= ((255 * (100 - amount) + channel * amount + 50) / 100) << shift;
+        }
+        return paper;
+    }
+
     static String camera(String make, String model) {
         make = normalizeMake(make);
         if (model.isEmpty()) {

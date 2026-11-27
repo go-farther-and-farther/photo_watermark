@@ -7,7 +7,7 @@ final class ExportSizing {
     private static final long MAX_BUDGET = 768 * MIB;
 
     enum Frame {
-        STRIP(0, .092f), OVERLAY(0, 0), BLUR(.06f, .12f), BORDER(.042f, .10f);
+        STRIP(0, .092f), OVERLAY(0, 0), BLUR(.06f, .12f), BORDER(.042f, .10f), PARAMETER_CARD(0, .145f);
 
         private final float sideRatio;
         private final float footerRatio;

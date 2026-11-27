@@ -24,6 +24,40 @@ import static org.junit.Assert.assertTrue;
 
 public class GalleryExportTest {
     @Test
+    public void parameterCardKeepsPhotoPixelsAndDrawsOnlyAvailableBadges() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Bitmap input = Bitmap.createBitmap(400, 600, Bitmap.Config.ARGB_8888);
+        int sourceColor = Color.rgb(220, 80, 30);
+        input.eraseColor(sourceColor);
+        PhotoLibrary.Metadata metadata = new PhotoLibrary.Metadata("", "", "50mm  ISO 100", Map.of());
+        try (PhotoLibrary.Photo photo = new PhotoLibrary.Photo(input, metadata, 400L * 600)) {
+            Bitmap result = new WatermarkRenderer(context.getAssets()).render(photo,
+                    WatermarkRenderer.Style.PARAMETER_CARD, "", ColorAdjustments.DEFAULT,
+                    new WatermarkRenderer.TextOptions(WatermarkText.Position.BOTTOM_RIGHT, 80, false, 100,
+                            WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.WHITE));
+            try {
+                assertEquals(400, result.getWidth());
+                assertEquals(658, result.getHeight());
+                assertEquals(sourceColor, result.getPixel(200, 599));
+                int background = WatermarkRules.parameterCardColor(sourceColor, 8);
+                assertEquals(background, result.getPixel(0, 629));
+                int runs = 0;
+                boolean inBadge = false;
+                for (int x = 0; x < result.getWidth(); x++) {
+                    boolean colored = result.getPixel(x, 629) != background;
+                    if (colored && !inBadge) {
+                        runs++;
+                    }
+                    inBadge = colored;
+                }
+                assertEquals(2, runs);
+            } finally {
+                result.recycle();
+            }
+        }
+    }
+
+    @Test
     public void jpegWithoutCameraModelStillShowsExposureOnWhiteStrip() throws IOException {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         ContentResolver resolver = context.getContentResolver();

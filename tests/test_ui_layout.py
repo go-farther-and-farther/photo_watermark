@@ -699,12 +699,12 @@ def test_grid_shape_all_branches():
 
 def test_preview_styles_excludes_none_and_keeps_order():
     """无水印(none)不改变照片本体、预览无信息量 → 不参与预览；
-    其余样式按 STYLE_OPTIONS 定义顺序输出，最多 6 个。"""
+    其余样式按 STYLE_OPTIONS 定义顺序输出。"""
     import photo_watermark as pw
     codes = [k for k, _, _ in pw.STYLE_OPTIONS]
-    assert 'none' in codes and len(codes) == 7
+    assert 'none' in codes and 'parameter_card' in codes
     got = pw.preview_styles(codes)
-    assert 'none' not in got and len(got) == 6
+    assert 'none' not in got and len(got) == len(codes) - 1
     assert got == [k for k in codes if k != 'none']          # 顺序不变
     assert pw.preview_styles(['none']) == []                 # 只勾无水印 → 空集
     assert pw.preview_styles([]) == []
