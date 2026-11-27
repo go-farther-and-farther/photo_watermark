@@ -29,9 +29,10 @@ IMAGE_SIZES = {'thumb': 240, 'preview': 2048}
 
 
 class BurstScan:
-    def __init__(self, folder, gap):
+    def __init__(self, folder, gap, cancel_cb=None):
         self.folder = folder
         self.gap = gap
+        self.cancel_cb = cancel_cb
         self.state = {'state': 'scanning', 'folder': folder.name, 'done': 0, 'total': 0}
         self.paths = ()
         self.image = lru_cache(maxsize=48)(self._image)
@@ -51,7 +52,10 @@ class BurstScan:
                            or p.stem.lower() not in raw_stems)
             frames = [bc.Frame(path) for path in files]
             self.state = {**self.state, 'total': len(frames)}
-            bc.score_frames(frames, verbose=False, on_progress=self._progress, workers=2)
+            bc.score_frames(frames, verbose=False, on_progress=self._progress, workers=2,
+                            cancel_cb=self.cancel_cb)
+            if self.cancel_cb is not None and self.cancel_cb():
+                return
             groups = bc.group_by_time(frames, gap=self.gap)
             bc.assign_relative(groups)
             bc.decide(groups)
@@ -128,12 +132,25 @@ class BurstScan:
             raise OSError(f'无法解码 {path.name}') from exc
 
 
+class BurstHTTPServer(ThreadingHTTPServer):
+    def __init__(self, handler, cancelled):
+        self.cancelled = cancelled
+        super().__init__(('127.0.0.1', 0), handler)
+
+    def server_close(self):
+        self.cancelled.set()
+        super().server_close()
+
+
 def make_server(folder, gap=2.0):
     """绑定本机回环地址，启动一次目录扫描并提供只读预览。"""
     folder = Path(folder).resolve(strict=True)
     if not folder.is_dir():
         raise NotADirectoryError(folder)
-    scan = BurstScan(folder, gap)
+    assets = {route: (content_type, (ROOT / 'web' / name).read_bytes())
+              for route, (name, content_type) in ASSETS.items()}
+    cancelled = threading.Event()
+    scan = BurstScan(folder, gap, cancel_cb=cancelled.is_set)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status, content_type, content):
@@ -159,9 +176,8 @@ def make_server(folder, gap=2.0):
             if (self.headers.get('Host') != f'{host}:{port}' or
                     self.headers.get('Sec-Fetch-Site') not in (None, 'none', 'same-origin')):
                 return self._error(403, '只接受此工作台的本机请求')
-            if self.path in ASSETS:
-                name, content_type = ASSETS[self.path]
-                return self._send(200, content_type, (ROOT / 'web' / name).read_bytes())
+            if self.path in assets:
+                return self._send(200, *assets[self.path])
             if self.path == '/favicon.ico':
                 self.send_response(204)
                 self.end_headers()
@@ -184,9 +200,35 @@ def make_server(folder, gap=2.0):
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = BurstHTTPServer(Handler, cancelled)
     threading.Thread(target=scan.scan, daemon=True).start()
     return server
+
+
+class BurstWebSession:
+    """让桌面窗口持有一个工作台，换目录或关闭时停止旧服务。"""
+
+    def __init__(self):
+        self.folder = None
+        self._server = None
+
+    def open(self, folder):
+        folder = Path(folder).resolve(strict=True)
+        if folder != self.folder:
+            server = make_server(folder)
+            self.close()
+            self._server = server
+            self.folder = folder
+            threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        host, port = self._server.server_address
+        return f'http://{host}:{port}/'
+
+    def close(self):
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+            self.folder = None
 
 
 def choose_folder():
