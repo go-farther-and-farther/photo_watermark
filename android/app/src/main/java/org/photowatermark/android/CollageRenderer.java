@@ -1,0 +1,108 @@
+package org.photowatermark.android;
+
+import android.content.ContentResolver;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.net.Uri;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
+
+final class CollageRenderer {
+    private CollageRenderer() {}
+
+    record Edit(CollageLayout layout, String signature, boolean fill, ColorAdjustments color,
+                CollageLayout.Paper paper) {}
+
+    record DecodedTile(Bitmap bitmap, int edge, int fillSquare) {}
+
+    static Bitmap render(ContentResolver resolver, List<Uri> photos, Edit edit,
+                         Map<Uri, DecodedTile> previewTiles, BooleanSupplier cancelled) throws IOException {
+        CollageLayout layout = edit.layout();
+        Bitmap result = Bitmap.createBitmap(layout.width(), layout.height(), Bitmap.Config.ARGB_8888);
+        boolean complete = false;
+        try {
+            Canvas canvas = new Canvas(result);
+            canvas.drawColor(edit.paper().surface);
+            Paint background = new Paint();
+            background.setColor(edit.paper().tile);
+            Paint imagePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+            WatermarkRenderer.applyColor(imagePaint, edit.color());
+            int[] curve = edit.color().toneCurve();
+            int maxEdge = Math.max(layout.width(), layout.height());
+            for (int i = 0; i < photos.size(); i++) {
+                checkCancellation(cancelled);
+                CollageLayout.Box tile = layout.tile(i);
+                int fillSquare = edit.fill() ? tile.size() : 0;
+                int limit = edit.fill() ? Math.min(maxEdge, tile.size() * 2) : tile.size();
+                Bitmap photo = readTile(resolver, photos.get(i), limit, fillSquare, previewTiles, i);
+                Bitmap toned = photo;
+                try {
+                    checkCancellation(cancelled);
+                    toned = WatermarkRenderer.applyTone(photo, curve, previewTiles == null);
+                    canvas.drawRect(tile.left(), tile.top(), tile.right(), tile.bottom(), background);
+                    if (edit.fill()) {
+                        canvas.drawBitmap(toned, rect(CollageLayout.centerCrop(photo.getWidth(), photo.getHeight())),
+                                rect(tile), imagePaint);
+                    } else {
+                        CollageLayout.Box picture = layout.photoBounds(i, photo.getWidth(), photo.getHeight());
+                        canvas.drawBitmap(toned, null, rect(picture), imagePaint);
+                    }
+                } finally {
+                    if (toned != photo) {
+                        toned.recycle();
+                    }
+                    if (previewTiles == null) {
+                        photo.recycle();
+                    }
+                }
+            }
+            WatermarkRenderer.drawCollageSignature(canvas, layout.signatureTop(), edit.signature(), edit.paper().text);
+            complete = true;
+            return result;
+        } finally {
+            if (!complete) {
+                result.recycle();
+            }
+        }
+    }
+
+    private static Bitmap readTile(ContentResolver resolver, Uri uri, int edge, int fillSquare,
+                                   Map<Uri, DecodedTile> previewTiles, int index) throws IOException {
+        DecodedTile cached = previewTiles == null ? null : previewTiles.get(uri);
+        if (cached != null) {
+            if (cached.edge() == edge && cached.fillSquare() == fillSquare) {
+                return cached.bitmap();
+            }
+            previewTiles.remove(uri);
+            cached.bitmap().recycle();
+        }
+        Bitmap bitmap;
+        try {
+            bitmap = PhotoLibrary.readBitmap(resolver, uri, edge, fillSquare);
+        } catch (PhotoLibrary.UnreadableRawException error) {
+            throw new IOException("第 " + (index + 1) + " 格 · " + error.getMessage(), error);
+        } catch (IOException | IllegalArgumentException | SecurityException error) {
+            throw new IOException("第 " + (index + 1) + " 格无法读取，请重新选图", error);
+        }
+        if (previewTiles != null) {
+            previewTiles.put(uri, new DecodedTile(bitmap, edge, fillSquare));
+        }
+        return bitmap;
+    }
+
+    private static Rect rect(CollageLayout.Box box) {
+        return new Rect(box.left(), box.top(), box.right(), box.bottom());
+    }
+
+    private static void checkCancellation(BooleanSupplier cancelled) {
+        if (cancelled.getAsBoolean()) {
+            throw new CancellationException();
+        }
+    }
+}

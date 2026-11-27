@@ -1,0 +1,365 @@
+package org.photowatermark.android;
+
+import android.content.res.AssetManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.text.TextPaint;
+import android.text.TextUtils;
+import android.util.LruCache;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.EnumMap;
+import java.util.Locale;
+
+final class WatermarkRenderer {
+    enum Style {
+        STRIP("白底参数条", ExportSizing.Frame.STRIP),
+        WORDMARK("品牌字标", ExportSizing.Frame.OVERLAY),
+        BLUR("模糊边框", ExportSizing.Frame.BLUR),
+        TEXT("半透明文字", ExportSizing.Frame.OVERLAY),
+        BORDER("纯色边框", ExportSizing.Frame.BORDER),
+        NONE("无水印", ExportSizing.Frame.OVERLAY),
+        ART("艺术字体", ExportSizing.Frame.OVERLAY),
+        CUSTOM("自定义文字", ExportSizing.Frame.OVERLAY);
+
+        final String label;
+        final ExportSizing.Frame frame;
+
+        Style(String label, ExportSizing.Frame frame) {
+            this.label = label;
+            this.frame = frame;
+        }
+
+        boolean supportsTextOptions() {
+            return this == TEXT || this == ART || this == CUSTOM;
+        }
+    }
+
+    record TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
+                       WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink) {}
+
+    private static final Typeface BOLD = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final String[] BRANDS = {
+            "nikon", "canon", "sony", "fuji", "hasselblad", "olympus", "pentax", "panasonic",
+            "ricoh", "leica", "xiaomi", "huawei", "apple", "dji", "vivo", "oppo"
+    };
+
+    private final AssetManager assets;
+    private final LruCache<String, Bitmap> wordmarks = new LruCache<>(6);
+    private final EnumMap<WatermarkText.Font, Typeface> textFonts = new EnumMap<>(WatermarkText.Font.class);
+    private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
+    WatermarkRenderer(AssetManager assets) {
+        this.assets = assets;
+    }
+
+    // 预览和导出共用绘制规则，坐标、字高和边框随照片尺寸缩放。
+    Bitmap render(PhotoLibrary.Photo photo, Style style, String signature, ColorAdjustments color,
+                  TextOptions options) {
+        return render(photo, style, signature, color, options, false);
+    }
+
+    Bitmap render(PhotoLibrary.Photo photo, Style style, String signature, ColorAdjustments color,
+                  TextOptions options, boolean canChangeSource) {
+        Bitmap source = photo.bitmap();
+        int w = source.getWidth();
+        int h = source.getHeight();
+        int shortSide = Math.min(w, h);
+        int side = style.frame.side(shortSide);
+        int bottom = style.frame.bottom(shortSide);
+        Bitmap result = Bitmap.createBitmap(w + side * 2, h + side + bottom, Bitmap.Config.ARGB_8888);
+        Bitmap toned = source;
+        try {
+            toned = applyTone(source, color.toneCurve(), canChangeSource);
+            Canvas canvas = new Canvas(result);
+            boolean darkBorder = style == Style.BORDER && options.darkFrame();
+            canvas.drawColor(darkBorder ? 0xff10151c : Color.WHITE);
+            Paint photoPaint = new Paint(imagePaint);
+            applyColor(photoPaint, color);
+
+            RectF photoBox = new RectF(side, side, side + w, side + h);
+            if (style == Style.BLUR) {
+                drawBlurredBackground(canvas, toned, photoPaint);
+                canvas.save();
+                Path clip = new Path();
+                clip.addRoundRect(photoBox, shortSide * .022f, shortSide * .022f, Path.Direction.CW);
+                canvas.clipPath(clip);
+                canvas.drawColor(Color.WHITE);
+            }
+            canvas.drawBitmap(toned, null, photoBox, photoPaint);
+            if (style == Style.BLUR) {
+                canvas.restore();
+            }
+            switch (style) {
+                case STRIP, BORDER -> drawFooter(canvas, photo.metadata(), signature, side, w, h + side,
+                        bottom, shortSide, darkBorder);
+                case WORDMARK -> drawWordmark(canvas, photo.metadata(), signature, w, h, shortSide);
+                case BLUR -> drawBlurText(canvas, photo.metadata(), signature, w + 2 * side,
+                        h + side, bottom, shortSide);
+                case TEXT, ART, CUSTOM -> drawOverlay(canvas, photo.metadata(), signature, w, h, shortSide,
+                        style, options);
+                case NONE -> {}
+            }
+            return result;
+        } catch (RuntimeException | Error failure) {
+            result.recycle();
+            throw failure;
+        } finally {
+            if (toned != source) {
+                toned.recycle();
+            }
+        }
+    }
+
+    private void drawFooter(Canvas canvas, PhotoLibrary.Metadata metadata, String signature, int left,
+                            int w, int h, int bottom, int shortSide, boolean dark) {
+        float inset = shortSide * .035f;
+        String camera = metadata.camera();
+        String parameters = metadata.parameters();
+        float row = h + bottom * (signature.isEmpty() ? .5f : .34f);
+        float cameraWidth = parameters.isEmpty() ? w - 2 * inset : w * .43f - inset;
+        float parameterWidth = camera.isEmpty() ? w - 2 * inset : w * .51f - inset;
+        int textColor = dark ? Color.WHITE : Color.BLACK;
+        drawText(canvas, camera, left + inset, row, cameraWidth, bottom * .31f, textColor, BOLD, Paint.Align.LEFT);
+        drawText(canvas, parameters, left + w - inset, row, parameterWidth, bottom * .27f, textColor,
+                Typeface.DEFAULT, Paint.Align.RIGHT);
+        drawText(canvas, signature, left + inset, h + bottom * .72f, w - 2 * inset,
+                bottom * .23f, dark ? 0xffc7d2dd : 0xff495461, Typeface.DEFAULT, Paint.Align.LEFT);
+    }
+
+    private void drawOverlay(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,
+                             int w, int h, int shortSide, Style style, TextOptions options) {
+        WatermarkText.Lines lines = WatermarkText.lines(options.content(), style != Style.CUSTOM,
+                signature, metadata.camera(), metadata.parameters());
+        if (lines.title().isEmpty() && lines.detail().isEmpty()) {
+            return;
+        }
+        WatermarkText.Position position = options.position();
+        float inset = shortSide * .04f;
+        float fontSize = shortSide * (style == Style.ART ? .048f : .036f) * options.scale() / 100f;
+        boolean twoLines = !lines.title().isEmpty() && !lines.detail().isEmpty();
+        WatermarkText.Anchor anchor = WatermarkText.anchor(w, h, inset, fontSize, position, twoLines);
+        Paint.Align align = position.x == 0f ? Paint.Align.LEFT : position.x == 1f ? Paint.Align.RIGHT : Paint.Align.CENTER;
+        int alpha = Math.round(options.opacity() * 2.55f);
+        int color = alpha << 24 | options.ink().rgb;
+        int shadow = options.ink() == WatermarkText.Ink.BLACK ? Color.WHITE : Color.BLACK;
+        WatermarkText.Font font = options.font();
+        if (font == WatermarkText.Font.DEFAULT && style == Style.ART) {
+            font = WatermarkText.Font.PLAYFAIR;
+        }
+        Typeface typeface = font.asset == null ? BOLD
+                : textFonts.computeIfAbsent(font, choice -> Typeface.createFromAsset(assets, choice.asset));
+        float y = anchor.firstLineY();
+        drawText(canvas, lines.title(), anchor.x(), y, w - 2 * inset, fontSize, color, typeface, align, shadow);
+        drawText(canvas, lines.detail(), anchor.x(), twoLines ? y + fontSize : y,
+                w - 2 * inset, fontSize * .69f, color, Typeface.DEFAULT, align, shadow);
+    }
+
+    private void drawBlurText(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,
+                              int w, int top, int bottom, int shortSide) {
+        String main = metadata.parameters().isEmpty() ? metadata.camera() : metadata.parameters();
+        float maxWidth = w - shortSide * .12f;
+        drawText(canvas, main, w * .5f, top + bottom * (signature.isEmpty() ? .50f : .34f),
+                maxWidth, bottom * .29f, Color.WHITE, BOLD, Paint.Align.CENTER);
+        drawText(canvas, signature, w * .5f, top + bottom * .72f,
+                maxWidth, bottom * .22f, Color.WHITE, Typeface.DEFAULT, Paint.Align.CENTER);
+    }
+
+    private void drawWordmark(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,
+                              int w, int h, int shortSide) {
+        Bitmap wordmark = findWordmark(metadata.make(), metadata.model());
+        String camera = wordmark == null ? metadata.camera() : metadata.model();
+        String make = WatermarkRules.normalizeMake(metadata.make());
+        if (wordmark != null && !make.isEmpty()
+                && camera.toUpperCase(Locale.ROOT).startsWith(make.toUpperCase(Locale.ROOT))) {
+            camera = camera.substring(make.length()).trim();
+        }
+        float safe = shortSide * .037f;
+        String detail = signature.isEmpty() ? metadata.parameters()
+                : metadata.parameters().isEmpty() ? signature : metadata.parameters() + "  ·  " + signature;
+        float textSize = shortSide * .037f;
+        float detailY = h - safe - textSize * .35f;
+        float brandY = detail.isEmpty() ? detailY : detailY - textSize * 1.1f;
+        TextPaint paint = textPaint(Color.WHITE, BOLD, textSize, Paint.Align.LEFT);
+        float logoH = shortSide * .037f;
+        float logoW = wordmark == null ? 0 : Math.min(w * .40f, logoH * wordmark.getWidth() / wordmark.getHeight());
+        float gap = logoW > 0 && !camera.isEmpty() ? logoH * .30f : 0;
+        String fitted = TextUtils.ellipsize(camera, paint, Math.max(0, w - 2 * safe - logoW - gap),
+                TextUtils.TruncateAt.END).toString();
+        float left = (w - logoW - gap - paint.measureText(fitted)) / 2;
+        if (wordmark != null) {
+            float actualH = logoW * wordmark.getHeight() / wordmark.getWidth();
+            RectF box = new RectF(left, brandY - actualH / 2, left + logoW, brandY + actualH / 2);
+            Paint logoPaint = new Paint(imagePaint);
+            logoPaint.setColorFilter(new PorterDuffColorFilter(0xbb000000, PorterDuff.Mode.SRC_IN));
+            canvas.drawBitmap(wordmark, null, new RectF(box.left + logoH * .045f, box.top + logoH * .06f,
+                    box.right + logoH * .045f, box.bottom + logoH * .06f), logoPaint);
+            logoPaint.setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN));
+            canvas.drawBitmap(wordmark, null, box, logoPaint);
+        }
+        drawText(canvas, fitted, left + logoW + gap, brandY, w - 2 * safe - logoW - gap,
+                textSize, Color.WHITE, BOLD, Paint.Align.LEFT);
+        drawText(canvas, detail, w * .5f, detailY, w - 2 * safe,
+                textSize * .60f, Color.WHITE, Typeface.DEFAULT, Paint.Align.CENTER);
+    }
+
+    private void drawBlurredBackground(Canvas canvas, Bitmap source, Paint photoPaint) {
+        int[] size = WatermarkRules.fitInside(canvas.getWidth(), canvas.getHeight(), 192);
+        int w = size[0];
+        int h = size[1];
+        Bitmap small = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        try {
+            Canvas thumb = new Canvas(small);
+            thumb.drawColor(Color.WHITE);
+            float scale = Math.max((float) w / source.getWidth(), (float) h / source.getHeight());
+            float dw = source.getWidth() * scale;
+            float dh = source.getHeight() * scale;
+            thumb.drawBitmap(source, null, new RectF((w - dw) / 2, (h - dh) / 2,
+                    (w + dw) / 2, (h + dh) / 2), photoPaint);
+            int[] pixels = new int[w * h];
+            int[] scratch = new int[pixels.length];
+            small.getPixels(pixels, 0, w, 0, 0, w, h);
+            int radius = Math.max(1, Math.round(Math.min(w, h) * .032f));
+            for (int pass = 0; pass < 2; pass++) {
+                blurLines(pixels, scratch, w, h, 1, w, radius);
+                blurLines(scratch, pixels, h, w, w, 1, radius);
+            }
+            small.setPixels(pixels, 0, w, 0, 0, w, h);
+            canvas.drawBitmap(small, null, new RectF(0, 0, canvas.getWidth(), canvas.getHeight()), imagePaint);
+            canvas.drawColor(0x4b000000);
+        } finally {
+            small.recycle();
+        }
+    }
+
+    // 滑动窗口在缩略图上做两次可分离模糊，缓冲区大小不随原图分辨率增加。
+    private static void blurLines(int[] src, int[] dst, int length, int lines,
+                                  int step, int pitch, int radius) {
+        int count = radius * 2 + 1;
+        for (int line = 0; line < lines; line++) {
+            int start = line * pitch;
+            int red = 0, green = 0, blue = 0;
+            for (int offset = -radius; offset <= radius; offset++) {
+                int color = src[start + clamp(offset, length) * step];
+                red += Color.red(color);
+                green += Color.green(color);
+                blue += Color.blue(color);
+            }
+            for (int x = 0; x < length; x++) {
+                dst[start + x * step] = Color.rgb(red / count, green / count, blue / count);
+                int remove = src[start + clamp(x - radius, length) * step];
+                int add = src[start + clamp(x + radius + 1, length) * step];
+                red += Color.red(add) - Color.red(remove);
+                green += Color.green(add) - Color.green(remove);
+                blue += Color.blue(add) - Color.blue(remove);
+            }
+        }
+    }
+
+    private static int clamp(int position, int length) {
+        return Math.max(0, Math.min(length - 1, position));
+    }
+
+    private Bitmap findWordmark(String make, String model) {
+        String brand = (make + " " + model).trim().toLowerCase(Locale.ROOT);
+        for (String prefix : BRANDS) {
+            if (!brand.startsWith(prefix)) {
+                continue;
+            }
+            String asset = prefix + ".png";
+            Bitmap bitmap = wordmarks.get(asset);
+            if (bitmap == null) {
+                try (InputStream stream = assets.open(asset)) {
+                    bitmap = BitmapFactory.decodeStream(stream);
+                    if (bitmap != null) {
+                        wordmarks.put(asset, bitmap);
+                    }
+                } catch (IOException ignored) {
+                    return null;
+                }
+            }
+            return bitmap;
+        }
+        return null;
+    }
+
+    static void drawCollageSignature(Canvas canvas, int top, String signature, int color) {
+        int height = canvas.getHeight() - top;
+        drawText(canvas, signature, canvas.getWidth() * .5f, top + height * .45f,
+                canvas.getWidth() * .82f, height * .30f, color, BOLD, Paint.Align.CENTER);
+    }
+
+    static void applyColor(Paint paint, ColorAdjustments color) {
+        float[] matrix = color.matrix();
+        paint.setColorFilter(matrix == null ? null : new ColorMatrixColorFilter(matrix));
+    }
+
+    static Bitmap applyTone(Bitmap source, int[] curve, boolean canChangeSource) {
+        if (curve == null) {
+            return source;
+        }
+        Bitmap output = canChangeSource && source.isMutable() ? source : source.copy(Bitmap.Config.ARGB_8888, true);
+        try {
+            int width = source.getWidth();
+            int height = source.getHeight();
+            int bandRows = Math.min(height, 32);
+            int[] pixels = new int[width * bandRows];
+            for (int top = 0; top < height; top += bandRows) {
+                int rows = Math.min(bandRows, height - top);
+                output.getPixels(pixels, 0, width, 0, top, width, rows);
+                for (int i = 0, count = rows * width; i < count; i++) {
+                    int pixel = pixels[i];
+                    pixels[i] = (pixel & 0xff000000) | curve[(pixel >>> 16) & 255] << 16
+                            | curve[(pixel >>> 8) & 255] << 8 | curve[pixel & 255];
+                }
+                output.setPixels(pixels, 0, width, 0, top, width, rows);
+            }
+            return output;
+        } catch (RuntimeException | Error failure) {
+            if (output != null && output != source) {
+                output.recycle();
+            }
+            throw failure;
+        }
+    }
+
+    private static void drawText(Canvas canvas, String text, float x, float centerY, float width,
+                                 float size, int color, Typeface font, Paint.Align align) {
+        drawText(canvas, text, x, centerY, width, size, color, font, align,
+                (color & 0xffffff) == 0xffffff ? Color.BLACK : Color.TRANSPARENT);
+    }
+
+    private static void drawText(Canvas canvas, String text, float x, float centerY, float width,
+                                 float size, int color, Typeface font, Paint.Align align, int shadow) {
+        if (text.isEmpty() || width <= 0 || size < 1) {
+            return;
+        }
+        TextPaint paint = textPaint(color, font, size, align);
+        CharSequence fitted = TextUtils.ellipsize(text, paint, width, TextUtils.TruncateAt.END);
+        if (shadow != Color.TRANSPARENT) {
+            int shadowColor = (Color.alpha(color) * 4 / 5) << 24 | shadow & 0xffffff;
+            paint.setShadowLayer(size * .16f, 0f, size * .06f, shadowColor);
+        }
+        Paint.FontMetrics metrics = paint.getFontMetrics();
+        canvas.drawText(fitted.toString(), x, centerY - (metrics.ascent + metrics.descent) / 2, paint);
+    }
+
+    private static TextPaint textPaint(int color, Typeface font, float size, Paint.Align align) {
+        TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        paint.setColor(color);
+        paint.setTypeface(font);
+        paint.setTextSize(size);
+        paint.setTextAlign(align);
+        return paint;
+    }
+}

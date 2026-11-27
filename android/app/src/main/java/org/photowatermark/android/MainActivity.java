@@ -1,0 +1,1867 @@
+package org.photowatermark.android;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.MediaStore;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.IntConsumer;
+
+public final class MainActivity extends Activity {
+    private static final int PICK_PHOTOS = 1;
+    private static final int MAX_SELECTION = 50;
+    private static final int PREVIEW_EDGE = 1440;
+    private static final int INK = 0xff23212a;
+    private static final int MUTED = 0xff655f70;
+    private static final int BORDER = 0xffe2dde7;
+    private static final int SURFACE = 0xfffaf9f6;
+    private static final int CANVAS = 0xffeeeae6;
+    private static final int ACCENT = 0xff5345ba;
+    private static final int SELECTED = 0xffebe6fb;
+    private static final int WHITE = 0xffffffff;
+
+    private final ThreadPoolExecutor worker = new ThreadPoolExecutor(
+            1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    private final ArrayList<Uri> selected = new ArrayList<>();
+    private final WatermarkRenderer.Style[] styles = WatermarkRenderer.Style.values();
+    private final Runnable startPreview = this::submitPreview;
+    private final EnumMap<EditorTool, LinearLayout> toolPanels = new EnumMap<>(EditorTool.class);
+    private final EnumMap<EditorTool, Button> toolButtons = new EnumMap<>(EditorTool.class);
+    private final EnumMap<CollageLayout.Template, TemplateCard> templateCards =
+            new EnumMap<>(CollageLayout.Template.class);
+    private final EnumMap<WatermarkRenderer.Style, Button> styleCards =
+            new EnumMap<>(WatermarkRenderer.Style.class);
+
+    private WatermarkRenderer renderer;
+    private WatermarkRenderer.Style style = WatermarkRenderer.Style.STRIP;
+    private boolean collageMode;
+    private CollageLayout.Template collageTemplate = CollageLayout.Template.GRID;
+    private CollageLayout.Aspect collageAspect = CollageLayout.Aspect.AUTO;
+    private CollageLayout.Spacing collageSpacing = CollageLayout.Spacing.NORMAL;
+    private CollageLayout.Paper collagePaper = CollageLayout.Paper.LIGHT;
+    private boolean fillTiles;
+    private WatermarkText.Position textPosition = WatermarkText.Position.BOTTOM_RIGHT;
+    private int textOpacity = 80;
+    private int textScale = 100;
+    private WatermarkText.Content textContent = WatermarkText.Content.DEFAULT;
+    private WatermarkText.Font textFont = WatermarkText.Font.DEFAULT;
+    private WatermarkText.Ink textInk = WatermarkText.Ink.WHITE;
+    private boolean darkFrame;
+    private ColorAdjustments.Preset colorPreset = ColorAdjustments.DEFAULT.preset();
+    private int colorStrength = ColorAdjustments.DEFAULT.strength();
+    private final EnumMap<ToneControl, Integer> toneValues = new EnumMap<>(ToneControl.class);
+    private ExportOptions.Performance performance = ExportOptions.DEFAULT.performance();
+    private ExportOptions.Resolution resolution = ExportOptions.DEFAULT.resolution();
+    private ExportOptions.Format format = ExportOptions.DEFAULT.format();
+    private int jpegQuality = ExportOptions.DEFAULT.jpegQuality();
+    private boolean keepExif = ExportOptions.DEFAULT.keepExif();
+    private EditorTool activeTool;
+    private EditorTool lastEditingTool;
+    private final ArrayList<Uri> lastOutputs = new ArrayList<>();
+    private ExportOptions.Format lastOutputFormat = ExportOptions.Format.JPEG;
+    private int photoIndex;
+    private volatile int previewRevision;
+    private FutureTask<Void> previewTask;
+    // 预览底图和 EXIF 由同一个后台线程持有，切换样式时直接复用。
+    private Uri cachedUri;
+    private PhotoLibrary.Photo cachedPhoto;
+    private String cachedName;
+    private final Map<Uri, CollageRenderer.DecodedTile> collagePreviewTiles = new HashMap<>();
+    private AtomicBoolean exportCancellation;
+
+    private PreviewImage preview;
+    private TextView previewMessage;
+    private LinearLayout emptyCanvas;
+    private ImageView emptyIcon;
+    private TextView emptyTitle;
+    private TextView emptyHint;
+    private TextView photoLabel;
+    private TextView photoDetails;
+    private TextView exportStatus;
+    private Button pick;
+    private Button previous;
+    private Button next;
+    private LinearLayout navigation;
+    private Button export;
+    private Button exportSettings;
+    private TextView editorTitle;
+    private ProgressBar progress;
+    private EditText signature;
+    private RadioGroup modePicker;
+    private HorizontalScrollView styleStrip;
+    private HorizontalScrollView templateStrip;
+    private LinearLayout textOptions;
+    private Spinner positionPicker;
+    private Spinner textContentPicker;
+    private Spinner textFontPicker;
+    private Spinner textInkPicker;
+    private SeekBar opacitySlider;
+    private SeekBar textSizeSlider;
+    private TextView opacityLabel;
+    private CheckBox darkFrameOption;
+    private LinearLayout orderActions;
+    private Button moveEarlier;
+    private Button moveLater;
+    private RadioGroup fitPicker;
+    private ChipStrip<CollageLayout.Aspect> aspectPicker;
+    private ChipStrip<CollageLayout.Spacing> spacingPicker;
+    private ChipStrip<CollageLayout.Paper> paperPicker;
+    private ChipStrip<ColorAdjustments.Preset> presetPicker;
+    private Button resetTone;
+    private SeekBar strengthSlider;
+    private TextView strengthLabel;
+    private final EnumMap<ToneControl, ToneSlider> toneSliders = new EnumMap<>(ToneControl.class);
+    private ToolPanelScroll toolScroll;
+    private LinearLayout toolBar;
+    private Spinner performancePicker;
+    private Spinner resolutionPicker;
+    private Spinner formatPicker;
+    private SeekBar qualitySlider;
+    private TextView qualityLabel;
+    private CheckBox keepExifOption;
+    private TextView performanceHint;
+    private Button shareOutputs;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        renderer = new WatermarkRenderer(getAssets());
+        String savedSignature = restorePreferences();
+        if (saved != null) {
+            ArrayList<Uri> restored = restoreSelection(saved);
+            if (restored != null) {
+                selected.addAll(restored);
+            }
+            photoIndex = Math.min(saved.getInt("index"), Math.max(0, selected.size() - 1));
+        }
+        buildScreen(savedSignature);
+        updateSelectionControls();
+        setExportStatus(canPreview() ? exportHint() : "");
+        schedulePreview(true);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static ArrayList<Uri> restoreSelection(Bundle saved) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return saved.getParcelableArrayList("selected", Uri.class);
+        }
+        return saved.getParcelableArrayList("selected");
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        out.putParcelableArrayList("selected", new ArrayList<>(selected));
+        out.putInt("index", photoIndex);
+        savePreferences();
+        super.onSaveInstanceState(out);
+    }
+
+    @Override
+    protected void onStop() {
+        savePreferences();
+        super.onStop();
+    }
+
+    private String restorePreferences() {
+        SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        style = readChoice(prefs, "style", styles, style);
+        collageMode = prefs.getBoolean("collage", false);
+        collageTemplate = readChoice(prefs, "template", CollageLayout.Template.values(), collageTemplate);
+        collageAspect = readChoice(prefs, "aspect", CollageLayout.Aspect.values(), collageAspect);
+        collageSpacing = readChoice(prefs, "spacing", CollageLayout.Spacing.values(), collageSpacing);
+        collagePaper = readChoice(prefs, "paper", CollageLayout.Paper.values(), collagePaper);
+        fillTiles = prefs.getBoolean("fill", false);
+        textPosition = readChoice(prefs, "position", WatermarkText.Position.values(), textPosition);
+        textOpacity = prefs.getInt("opacity", textOpacity);
+        textScale = Math.max(50, Math.min(160, prefs.getInt("text_scale", textScale)));
+        textContent = readChoice(prefs, "text_content", WatermarkText.Content.values(), textContent);
+        textFont = readChoice(prefs, "text_font", WatermarkText.Font.values(), textFont);
+        textInk = readChoice(prefs, "text_ink", WatermarkText.Ink.values(), textInk);
+        darkFrame = prefs.getBoolean("dark_frame", false);
+        colorPreset = readChoice(prefs, "preset", ColorAdjustments.Preset.values(), colorPreset);
+        colorStrength = prefs.getInt("strength", colorStrength);
+        for (ToneControl control : ToneControl.values()) {
+            toneValues.put(control, prefs.getInt(control.key, 0));
+        }
+        performance = readChoice(prefs, "performance", ExportOptions.Performance.values(), performance);
+        resolution = readChoice(prefs, "resolution", ExportOptions.Resolution.values(), resolution);
+        format = readChoice(prefs, "format", ExportOptions.Format.values(), format);
+        jpegQuality = prefs.getInt("jpeg_quality", jpegQuality);
+        keepExif = prefs.getBoolean("keep_exif", keepExif);
+        return prefs.getString("signature", "");
+    }
+
+    private static <T extends Enum<T>> T readChoice(SharedPreferences prefs, String key, T[] values, T fallback) {
+        String saved = prefs.getString(key, "");
+        for (T value : values) {
+            if (value.name().equals(saved)) {
+                return value;
+            }
+        }
+        return fallback;
+    }
+
+    private void savePreferences() {
+        if (signature == null) {
+            return;
+        }
+        SharedPreferences.Editor preferences = getPreferences(MODE_PRIVATE).edit()
+                .putString("style", style.name()).putBoolean("collage", collageMode)
+                .putString("template", collageTemplate.name()).putString("aspect", collageAspect.name())
+                .putString("spacing", collageSpacing.name()).putString("paper", collagePaper.name())
+                .putBoolean("fill", fillTiles).putString("signature", signature.getText().toString())
+                .putString("position", textPosition.name()).putInt("opacity", textOpacity)
+                .putInt("text_scale", textScale).putString("text_content", textContent.name())
+                .putString("text_font", textFont.name()).putString("text_ink", textInk.name())
+                .putBoolean("dark_frame", darkFrame)
+                .putString("preset", colorPreset.name()).putInt("strength", colorStrength)
+                .putString("performance", performance.name()).putString("resolution", resolution.name())
+                .putString("format", format.name()).putInt("jpeg_quality", jpegQuality)
+                .putBoolean("keep_exif", keepExif);
+        for (ToneControl control : ToneControl.values()) {
+            preferences.putInt(control.key, toneValue(control));
+        }
+        preferences.apply();
+    }
+
+    private void buildScreen(String savedSignature) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(SURFACE);
+        page.setFocusableInTouchMode(true);
+        setContentView(page);
+
+        LinearLayout header = row();
+        header.setPadding(dp(12), dp(4), dp(12), dp(4));
+        pick = button("选图", false, 14);
+        pick.setContentDescription("选择照片");
+        pick.setOnClickListener(v -> pickPhotos());
+        header.addView(pick, new LinearLayout.LayoutParams(dp(58), dp(48)));
+        editorTitle = text("", 19, INK);
+        editorTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        editorTitle.setGravity(Gravity.CENTER);
+        editorTitle.setSingleLine();
+        header.addView(editorTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        exportSettings = chipButton("设置", 13);
+        exportSettings.setContentDescription("导出设置");
+        exportSettings.setOnClickListener(v -> openTool(activeTool == EditorTool.EXPORT
+                ? lastEditingTool : EditorTool.EXPORT));
+        header.addView(exportSettings, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        export = button("保存", true, 14);
+        export.setOnClickListener(v -> {
+            if (exportCancellation == null) {
+                startExport();
+            } else {
+                exportCancellation.set(true);
+                export.setEnabled(false);
+                setExportStatus(collageMode ? "正在取消拼图…" : "正在取消，当前照片处理完后停止");
+            }
+        });
+        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(dp(68), dp(48));
+        saveParams.leftMargin = dp(5);
+        header.addView(export, saveParams);
+        page.addView(header, spaced(dp(56), 0));
+
+        modePicker = new RadioGroup(this);
+        modePicker.setOrientation(RadioGroup.HORIZONTAL);
+        modePicker.setContentDescription("处理模式");
+        RadioButton single = addChoice(modePicker, "逐张水印", false);
+        RadioButton collage = addChoice(modePicker, "拼图", true);
+        modePicker.check(collageMode ? collage.getId() : single.getId());
+        modePicker.setOnCheckedChangeListener((group, id) -> {
+            collageMode = id == collage.getId();
+            openTool(activeTool.inMode(collageMode));
+            updateSelectionControls();
+            setExportStatus(canPreview() ? exportHint() : "");
+            schedulePreview(true);
+        });
+        LinearLayout.LayoutParams modeParams = new LinearLayout.LayoutParams(dp(202), dp(44));
+        modeParams.gravity = Gravity.CENTER_HORIZONTAL;
+        page.addView(modePicker, modeParams);
+
+        FrameLayout previewPanel = new FrameLayout(this);
+        previewPanel.setBackground(shape(CANVAS, CANVAS, 14));
+        previewPanel.setClipToOutline(true);
+        preview = new PreviewImage();
+        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        preview.setContentDescription("照片水印预览");
+        FrameLayout.LayoutParams imageParams = new FrameLayout.LayoutParams(-1, -1);
+        imageParams.setMargins(dp(8), dp(8), dp(8), dp(8));
+        previewPanel.addView(preview, imageParams);
+        previewMessage = text("", 15, MUTED);
+        previewMessage.setGravity(Gravity.CENTER);
+        previewMessage.setPadding(dp(12), 0, dp(12), 0);
+        previewPanel.addView(previewMessage, new FrameLayout.LayoutParams(-1, -1));
+        addEmptyCanvas(previewPanel);
+        LinearLayout.LayoutParams canvasParams = new LinearLayout.LayoutParams(-1, 0, 1);
+        canvasParams.setMargins(dp(12), dp(8), dp(12), 0);
+        page.addView(previewPanel, canvasParams);
+
+        navigation = row();
+        navigation.setPadding(dp(12), 0, dp(12), 0);
+        previous = chipButton("‹", 24);
+        previous.setContentDescription("上一张照片");
+        previous.setOnClickListener(v -> showNeighbor(-1));
+        navigation.addView(previous, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        photoLabel = text("未选择照片", 13, MUTED);
+        photoLabel.setGravity(Gravity.CENTER);
+        photoLabel.setSingleLine();
+        photoLabel.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        photoLabel.setPadding(dp(8), 0, dp(8), 0);
+        navigation.addView(photoLabel, new LinearLayout.LayoutParams(0, dp(48), 1));
+        next = chipButton("›", 24);
+        next.setContentDescription("下一张照片");
+        next.setOnClickListener(v -> showNeighbor(1));
+        navigation.addView(next, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        page.addView(navigation, spaced(dp(48), 0));
+
+        photoDetails = text("", 12, MUTED);
+        photoDetails.setPadding(dp(16), 0, dp(16), dp(4));
+        photoDetails.setVisibility(View.GONE);
+        page.addView(photoDetails, spaced(-2, 0));
+
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        progress.setVisibility(View.GONE);
+        page.addView(progress, spaced(dp(3), 0));
+
+        LinearLayout result = row();
+        result.setPadding(dp(16), 0, dp(12), 0);
+        exportStatus = text("", 12, MUTED);
+        exportStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        result.addView(exportStatus, new LinearLayout.LayoutParams(0, -2, 1));
+        shareOutputs = button("分享", false, 14);
+        shareOutputs.setContentDescription("分享成品");
+        shareOutputs.setOnClickListener(v -> shareLastExport());
+        result.addView(shareOutputs, new LinearLayout.LayoutParams(dp(58), dp(48)));
+        page.addView(result, spaced(-2, 0));
+
+        buildEditorDock(page, savedSignature);
+        page.requestFocus();
+    }
+
+    private void addEmptyCanvas(FrameLayout previewPanel) {
+        emptyCanvas = new LinearLayout(this);
+        emptyCanvas.setOrientation(LinearLayout.VERTICAL);
+        emptyCanvas.setGravity(Gravity.CENTER_HORIZONTAL);
+        emptyCanvas.setPadding(dp(10), 0, dp(10), 0);
+        emptyIcon = new ImageView(this);
+        emptyIcon.setPadding(dp(13), dp(13), dp(13), dp(13));
+        emptyIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        emptyIcon.setBackground(shape(SELECTED, SELECTED, 20));
+        emptyIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        emptyCanvas.addView(emptyIcon, new LinearLayout.LayoutParams(dp(62), dp(62)));
+
+        emptyTitle = text("", 20, INK);
+        emptyTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        emptyTitle.setGravity(Gravity.CENTER);
+        emptyCanvas.addView(emptyTitle, spaced(-2, 10));
+        emptyHint = text("", 13, MUTED);
+        emptyHint.setGravity(Gravity.CENTER);
+        emptyCanvas.addView(emptyHint, spaced(-2, 3));
+
+        Button add = button("选择照片", true, 15);
+        add.setContentDescription("从画布选择照片");
+        add.setOnClickListener(v -> pickPhotos());
+        LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(dp(128), dp(48));
+        action.topMargin = dp(13);
+        emptyCanvas.addView(add, action);
+        previewPanel.addView(emptyCanvas, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        previewPanel.addOnLayoutChangeListener((view, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+            emptyIcon.setVisibility(bottom - top < dp(245) ? View.GONE : View.VISIBLE);
+            emptyHint.setVisibility(bottom - top < dp(145) ? View.GONE : View.VISIBLE);
+            emptyTitle.setVisibility(bottom - top < dp(94) ? View.GONE : View.VISIBLE);
+        });
+    }
+
+    private void addSignature(LinearLayout panel, String savedSignature) {
+
+        signature = new EditText(this);
+        signature.setSingleLine();
+        signature.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        signature.setTextSize(15);
+        signature.setTextColor(INK);
+        signature.setHintTextColor(MUTED);
+        signature.setHint("签名（可选）");
+        signature.setContentDescription("水印签名");
+        signature.setFilters(new InputFilter[]{new InputFilter.LengthFilter(48)});
+        signature.setPadding(dp(12), 0, dp(12), 0);
+        signature.setBackground(shape(SURFACE, BORDER, 10));
+        signature.setText(savedSignature);
+        signature.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                updateExportButton();
+                schedulePreview(false);
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        panel.addView(signature, spaced(dp(48), 8));
+    }
+
+    private void buildEditorDock(LinearLayout page, String savedSignature) {
+        View divider = new View(this);
+        divider.setBackgroundColor(BORDER);
+        page.addView(divider, spaced(dp(1), 5));
+
+        toolScroll = new ToolPanelScroll();
+        toolScroll.setClipToPadding(false);
+        LinearLayout panels = new LinearLayout(this);
+        panels.setOrientation(LinearLayout.VERTICAL);
+        panels.setPadding(dp(16), dp(12), dp(16), dp(8));
+        toolScroll.addView(panels, new ScrollView.LayoutParams(-1, -2));
+        page.addView(toolScroll, spaced(-2, 0));
+        page.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int height = Math.round((bottom - top) / getResources().getDisplayMetrics().density);
+            toolScroll.setViewportHeight(height);
+        });
+
+        addWatermarkOptions(panels, savedSignature);
+        addCollageOptions(panels);
+        addToneOptions(panels);
+        addExportOptions(panels);
+
+        toolBar = row();
+        toolBar.setPadding(dp(6), dp(4), dp(6), dp(4));
+        for (EditorTool tool : EditorTool.values()) {
+            if (tool == EditorTool.EXPORT) {
+                continue;
+            }
+            Button tab = chipButton(tool.label, 12);
+            tab.setContentDescription(tool.label + "工具");
+            tab.setCompoundDrawablePadding(dp(1));
+            tab.setCompoundDrawables(null, new EditorGlyph(tool, MUTED, dp(22)), null, null);
+            tab.setOnClickListener(v -> openTool(tool));
+            toolButtons.put(tool, tab);
+        }
+        page.addView(toolBar, spaced(dp(60), 0));
+        openTool(EditorTool.defaultFor(collageMode));
+    }
+
+    private LinearLayout toolPanel(LinearLayout panels, EditorTool tool) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setTag(tool);
+        TextView heading = text(tool.label, 17, INK);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setAccessibilityHeading(true);
+        panel.addView(heading);
+        panels.addView(panel, spaced(-2, 0));
+        toolPanels.put(tool, panel);
+        return panel;
+    }
+
+    private void openTool(EditorTool requested) {
+        EditorTool tool = requested.inMode(collageMode);
+        if (tool == EditorTool.TEXT && !canEditText()) {
+            tool = EditorTool.STYLE;
+        }
+        boolean changed = activeTool != tool;
+        if (changed) {
+            if (activeTool == EditorTool.TEXT && signature.hasFocus()) {
+                getSystemService(InputMethodManager.class).hideSoftInputFromWindow(signature.getWindowToken(), 0);
+                signature.clearFocus();
+            }
+            activeTool = tool;
+            if (tool != EditorTool.EXPORT) {
+                lastEditingTool = tool;
+            }
+            toolScroll.scrollTo(0, 0);
+        }
+        updateDock();
+        if (changed) {
+            revealActiveCard();
+        }
+    }
+
+    private void updateDock() {
+        boolean editing = exportCancellation == null;
+        if (!Boolean.valueOf(collageMode).equals(toolBar.getTag())) {
+            toolBar.removeAllViews();
+            for (EditorTool tool : EditorTool.forMode(collageMode)) {
+                toolBar.addView(toolButtons.get(tool), new LinearLayout.LayoutParams(0, -1, 1));
+            }
+            toolBar.setTag(collageMode);
+        }
+        for (Map.Entry<EditorTool, Button> entry : toolButtons.entrySet()) {
+            Button tab = entry.getValue();
+            boolean selectedTool = entry.getKey() == activeTool;
+            if (tab.isSelected() != selectedTool) {
+                tab.setSelected(selectedTool);
+                int ink = selectedTool ? ACCENT : MUTED;
+                tab.setCompoundDrawables(null, new EditorGlyph(entry.getKey(), ink, dp(22)), null, null);
+            }
+            tab.setEnabled(editing && (entry.getKey() != EditorTool.TEXT || canEditText()));
+        }
+        for (Map.Entry<EditorTool, LinearLayout> entry : toolPanels.entrySet()) {
+            entry.getValue().setVisibility(entry.getKey() == activeTool ? View.VISIBLE : View.GONE);
+        }
+        exportSettings.setSelected(activeTool == EditorTool.EXPORT);
+        exportSettings.setEnabled(editing);
+    }
+
+    private void revealActiveCard() {
+        boolean showingStyle = activeTool == EditorTool.STYLE;
+        if (!showingStyle && activeTool != EditorTool.LAYOUT) {
+            return;
+        }
+        HorizontalScrollView strip = showingStyle ? styleStrip : templateStrip;
+        View card = showingStyle ? styleCards.get(style) : templateCards.get(collageTemplate);
+        strip.post(() -> {
+            if (!strip.isShown() || !card.isSelected() || strip.getWidth() == 0) {
+                return;
+            }
+            int start = strip.getScrollX();
+            if (card.getLeft() < start || card.getRight() > start + strip.getWidth()) {
+                int centered = card.getLeft() + (card.getWidth() - strip.getWidth()) / 2;
+                strip.smoothScrollTo(Math.max(0, centered), 0);
+            }
+        });
+    }
+
+    private boolean canEditText() {
+        return collageMode || style != WatermarkRenderer.Style.NONE;
+    }
+
+    private void addWatermarkOptions(LinearLayout panels, String savedSignature) {
+        LinearLayout stylePanel = toolPanel(panels, EditorTool.STYLE);
+        styleStrip = horizontalStrip();
+        styleStrip.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> revealActiveCard());
+        LinearLayout cards = row();
+        for (WatermarkRenderer.Style option : styles) {
+            Button card = chipButton(option.label, 12);
+            card.setContentDescription("水印样式：" + option.label);
+            card.setBackground(chipBackground(13, true));
+            card.setCompoundDrawables(null, new WatermarkStyleGlyph(option, dp(58), dp(43)), null, null);
+            card.setCompoundDrawablePadding(dp(3));
+            card.setOnClickListener(v -> {
+                style = option;
+                updateSelectionControls();
+                revealActiveCard();
+                schedulePreview(false);
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(87), dp(81));
+            params.rightMargin = dp(7);
+            cards.addView(card, params);
+            styleCards.put(option, card);
+        }
+        styleStrip.addView(cards, new HorizontalScrollView.LayoutParams(-2, -1));
+        stylePanel.addView(styleStrip, spaced(dp(81), 8));
+
+        LinearLayout textPanel = toolPanel(panels, EditorTool.TEXT);
+        addSignature(textPanel, savedSignature);
+        textOptions = new LinearLayout(this);
+        textOptions.setOrientation(LinearLayout.VERTICAL);
+        positionPicker = addOption(textOptions, "文字位置", WatermarkText.Position.values(),
+                textPosition, option -> option.label, option -> {
+                    textPosition = option;
+                    schedulePreview(false);
+                });
+        textContentPicker = addOption(textOptions, "文字内容", WatermarkText.Content.values(),
+                textContent, option -> option.label, option -> {
+                    textContent = option;
+                    schedulePreview(false);
+                });
+        textFontPicker = addOption(textOptions, "字体", WatermarkText.Font.values(),
+                textFont, option -> option.label, option -> {
+                    textFont = option;
+                    schedulePreview(false);
+                });
+        textInkPicker = addOption(textOptions, "文字颜色", WatermarkText.Ink.values(),
+                textInk, option -> option.label, option -> {
+                    textInk = option;
+                    schedulePreview(false);
+                });
+        TextView textSizeLabel = text(getString(R.string.watermark_text_size, textScale), 13, MUTED);
+        textOptions.addView(textSizeLabel, spaced(-2, 8));
+        textSizeSlider = addSlider(textOptions, "文字大小", 110, textScale - 50, value -> {
+            textScale = value + 50;
+            textSizeLabel.setText(getString(R.string.watermark_text_size, textScale));
+            schedulePreview(false);
+        });
+        opacityLabel = text("", 13, MUTED);
+        textOptions.addView(opacityLabel);
+        opacitySlider = addSlider(textOptions, "文字不透明度", 100, textOpacity, value -> {
+            textOpacity = value;
+            opacityLabel.setText(getString(R.string.opacity_value, textOpacity));
+            schedulePreview(false);
+        });
+        textPanel.addView(textOptions);
+        darkFrameOption = new CheckBox(this);
+        darkFrameOption.setText("深色边框");
+        darkFrameOption.setChecked(darkFrame);
+        darkFrameOption.setOnCheckedChangeListener((button, checked) -> {
+            darkFrame = checked;
+            schedulePreview(false);
+        });
+        stylePanel.addView(darkFrameOption, spaced(dp(48), 4));
+    }
+
+    private void addCollageOptions(LinearLayout panels) {
+        LinearLayout layoutPanel = toolPanel(panels, EditorTool.LAYOUT);
+        templateStrip = horizontalStrip();
+        templateStrip.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> revealActiveCard());
+        LinearLayout templates = row();
+        for (CollageLayout.Template template : CollageLayout.Template.values()) {
+            TemplateCard card = new TemplateCard(template);
+            card.setOnClickListener(v -> {
+                collageTemplate = template;
+                updateSelectionControls();
+                revealActiveCard();
+                schedulePreview(false);
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(79), dp(83));
+            params.rightMargin = dp(7);
+            templates.addView(card, params);
+            templateCards.put(template, card);
+        }
+        templateStrip.addView(templates, new HorizontalScrollView.LayoutParams(-2, -1));
+        layoutPanel.addView(templateStrip, spaced(dp(83), 8));
+
+        orderActions = row();
+        moveEarlier = button("往前移一格", false, 13);
+        moveEarlier.setOnClickListener(v -> movePhoto(-1));
+        orderActions.addView(moveEarlier, new LinearLayout.LayoutParams(0, dp(48), 1));
+        moveLater = button("往后移一格", false, 13);
+        moveLater.setOnClickListener(v -> movePhoto(1));
+        LinearLayout.LayoutParams moveParams = new LinearLayout.LayoutParams(0, dp(48), 1);
+        moveParams.leftMargin = dp(5);
+        orderActions.addView(moveLater, moveParams);
+        layoutPanel.addView(orderActions, spaced(-2, 5));
+
+        LinearLayout borderPanel = toolPanel(panels, EditorTool.BORDER);
+        spacingPicker = new ChipStrip<>(CollageLayout.Spacing.values(), collageSpacing,
+                value -> value.label, value -> {
+                    collageSpacing = value;
+                    schedulePreview(false);
+                });
+        borderPanel.addView(spacingPicker, spaced(dp(48), 8));
+        fitPicker = new RadioGroup(this);
+        fitPicker.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton fit = addChoice(fitPicker, "保留全图", false);
+        RadioButton fill = addChoice(fitPicker, "铺满（居中裁切）", true);
+        fitPicker.check(fillTiles ? fill.getId() : fit.getId());
+        fitPicker.setOnCheckedChangeListener((group, id) -> {
+            fillTiles = id == fill.getId();
+            schedulePreview(false);
+        });
+        layoutPanel.addView(fitPicker, spaced(-2, 8));
+
+        LinearLayout aspectPanel = toolPanel(panels, EditorTool.ASPECT);
+        aspectPicker = new ChipStrip<>(CollageLayout.Aspect.values(), collageAspect,
+                value -> value.label, value -> {
+                    collageAspect = value;
+                    schedulePreview(false);
+                });
+        aspectPanel.addView(aspectPicker, spaced(dp(48), 8));
+        LinearLayout backgroundPanel = toolPanel(panels, EditorTool.BACKGROUND);
+        paperPicker = new ChipStrip<>(CollageLayout.Paper.values(), collagePaper,
+                value -> value.label, value -> {
+                    collagePaper = value;
+                    schedulePreview(false);
+                });
+        backgroundPanel.addView(paperPicker, spaced(dp(48), 8));
+    }
+
+    private enum ToneGroup {
+        PRESET("预设"), LIGHT("光线"), COLOR("色彩");
+
+        final String label;
+
+        ToneGroup(String label) {
+            this.label = label;
+        }
+    }
+
+    private enum ToneControl {
+        EXPOSURE("exposure", "曝光", ToneGroup.LIGHT, 200),
+        HIGHLIGHTS("highlights", "高光", ToneGroup.LIGHT, 100),
+        SHADOWS("shadows", "阴影", ToneGroup.LIGHT, 100),
+        BRIGHTNESS("brightness", "亮度", ToneGroup.LIGHT, 100),
+        CONTRAST("contrast", "对比度", ToneGroup.LIGHT, 100),
+        TEMPERATURE("temperature", "色温", ToneGroup.COLOR, 100),
+        TINT("tint", "色偏", ToneGroup.COLOR, 100),
+        SATURATION("saturation", "饱和度", ToneGroup.COLOR, 100);
+
+        final String key;
+        final String label;
+        final ToneGroup group;
+        final int range;
+
+        ToneControl(String key, String label, ToneGroup group, int range) {
+            this.key = key;
+            this.label = label;
+            this.group = group;
+            this.range = range;
+        }
+    }
+
+    private record ToneSlider(SeekBar slider, TextView label) {}
+
+    private int toneValue(ToneControl control) {
+        return toneValues.getOrDefault(control, 0);
+    }
+
+    private void addToneOptions(LinearLayout panels) {
+        LinearLayout toneOptions = toolPanel(panels, EditorTool.FILTER);
+        EnumMap<ToneGroup, LinearLayout> groups = new EnumMap<>(ToneGroup.class);
+        ChipStrip<ToneGroup> groupPicker = new ChipStrip<>(ToneGroup.values(), ToneGroup.PRESET,
+                group -> group.label, selected -> groups.forEach((group, content) ->
+                        content.setVisibility(group == selected ? View.VISIBLE : View.GONE)));
+        toneOptions.addView(groupPicker, spaced(dp(48), 4));
+        for (ToneGroup group : ToneGroup.values()) {
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setVisibility(group == ToneGroup.PRESET ? View.VISIBLE : View.GONE);
+            groups.put(group, content);
+            toneOptions.addView(content, spaced(-2, 4));
+        }
+        LinearLayout presets = groups.get(ToneGroup.PRESET);
+        presetPicker = new ChipStrip<>(ColorAdjustments.Preset.values(), colorPreset,
+                option -> option.label, option -> {
+                    colorPreset = option;
+                    toneChanged();
+                });
+        presets.addView(presetPicker, spaced(dp(48), 4));
+
+        strengthLabel = text("", 13, MUTED);
+        presets.addView(strengthLabel, spaced(-2, 4));
+        strengthSlider = addSlider(presets, "色调强度", 100, colorStrength, value -> {
+            colorStrength = value;
+            toneChanged();
+        });
+        for (ToneControl control : ToneControl.values()) {
+            LinearLayout content = groups.get(control.group);
+            TextView label = text("", 13, MUTED);
+            content.addView(label);
+            SeekBar slider = addSlider(content, control.label, control.range * 2,
+                    toneValue(control) + control.range, value -> {
+                        toneValues.put(control, value - control.range);
+                        toneChanged();
+                    });
+            toneSliders.put(control, new ToneSlider(slider, label));
+        }
+        resetTone = button("重置调色", false, 13);
+        resetTone.setOnClickListener(v -> {
+            colorPreset = ColorAdjustments.DEFAULT.preset();
+            presetPicker.select(colorPreset);
+            strengthSlider.setProgress(ColorAdjustments.DEFAULT.strength());
+            toneSliders.forEach((control, item) -> item.slider().setProgress(control.range));
+            toneChanged();
+        });
+        toneOptions.addView(resetTone, spaced(dp(48), 2));
+    }
+
+    private void addExportOptions(LinearLayout panels) {
+        LinearLayout exportOptionsPanel = toolPanel(panels, EditorTool.EXPORT);
+        performancePicker = addOption(exportOptionsPanel, "性能模式", ExportOptions.Performance.values(),
+                performance, value -> value.label, value -> {
+                    performance = value;
+                    updateExportOptions();
+                });
+        performanceHint = text("", 13, MUTED);
+        exportOptionsPanel.addView(performanceHint, spaced(-2, 5));
+        resolutionPicker = addOption(exportOptionsPanel, "分辨率", ExportOptions.Resolution.values(),
+                resolution, value -> value.label, value -> {
+                    resolution = value;
+                    updateExportOptions();
+                });
+        formatPicker = addOption(exportOptionsPanel, "文件格式", ExportOptions.Format.values(), format,
+                value -> value.label, value -> {
+                    format = value;
+                    updateExportOptions();
+                });
+        qualityLabel = text("", 13, MUTED);
+        exportOptionsPanel.addView(qualityLabel, spaced(-2, 6));
+        qualitySlider = addSlider(exportOptionsPanel, "JPEG 质量", 50, jpegQuality - 50, value -> {
+            jpegQuality = value + 50;
+            qualityLabel.setText(getString(R.string.jpeg_quality, jpegQuality));
+        });
+        keepExifOption = new CheckBox(this);
+        keepExifOption.setText("保留相机和曝光信息（不含定位）");
+        keepExifOption.setChecked(keepExif);
+        keepExifOption.setOnCheckedChangeListener((button, checked) -> keepExif = checked);
+        exportOptionsPanel.addView(keepExifOption, spaced(-2, 4));
+        exportOptionsPanel.addView(text(getString(R.string.app_version, BuildConfig.VERSION_NAME), 12, MUTED),
+                spaced(-2, 8));
+    }
+
+    private void updateExportOptions() {
+        boolean editing = exportCancellation == null;
+        performanceHint.setText(switch (performance) {
+            case SAVER -> "减少位图占用，适合内存紧张或大批量导出";
+            case AUTO -> "按设备档位和当前可用内存尽量保留原尺寸";
+            case QUALITY -> "给大图分配更多可用内存，适合高像素照片";
+        });
+        performancePicker.setEnabled(editing);
+        resolutionPicker.setEnabled(editing);
+        formatPicker.setEnabled(editing);
+        qualityLabel.setText(getString(R.string.jpeg_quality, jpegQuality));
+        boolean jpeg = format == ExportOptions.Format.JPEG;
+        qualityLabel.setVisibility(jpeg ? View.VISIBLE : View.GONE);
+        qualitySlider.setVisibility(jpeg ? View.VISIBLE : View.GONE);
+        qualitySlider.setEnabled(editing && jpeg);
+        keepExifOption.setVisibility(collageMode ? View.GONE : View.VISIBLE);
+        keepExifOption.setEnabled(editing);
+    }
+
+    private <T extends Enum<T>> Spinner addOption(LinearLayout parent, String label, T[] values, T selected,
+                                                  Function<T, String> labels, Consumer<T> onSelect) {
+        LinearLayout optionRow = row();
+        optionRow.setPadding(dp(12), 0, dp(8), 0);
+        optionRow.setBackground(shape(SURFACE, BORDER, 10));
+        optionRow.addView(text(label, 14, MUTED), new LinearLayout.LayoutParams(dp(104), -2));
+        Spinner spinner = new Spinner(this, Spinner.MODE_DROPDOWN);
+        spinner.setContentDescription(label);
+        ArrayList<String> titles = new ArrayList<>(values.length);
+        for (T value : values) {
+            titles.add(labels.apply(value));
+        }
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, titles);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        int[] current = {selected.ordinal()};
+        spinner.setSelection(current[0]);
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> view, View item, int index, long id) {
+                if (current[0] != index) {
+                    current[0] = index;
+                    onSelect.accept(values[index]);
+                }
+            }
+            @Override public void onNothingSelected(AdapterView<?> view) {}
+        });
+        optionRow.addView(spinner, new LinearLayout.LayoutParams(0, dp(48), 1));
+        parent.addView(optionRow, spaced(dp(48), 6));
+        return spinner;
+    }
+
+    private SeekBar addSlider(LinearLayout parent, String label, int max, int progressValue, IntConsumer onChange) {
+        SeekBar slider = new SeekBar(this);
+        slider.setContentDescription(label);
+        slider.setMax(max);
+        slider.setProgress(progressValue);
+        slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        slider.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                onChange.accept(value);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        parent.addView(slider, spaced(dp(48), 0));
+        return slider;
+    }
+
+    private void toneChanged() {
+        updateToneControls();
+        schedulePreview(false);
+    }
+
+    private void updateToneControls() {
+        boolean editing = exportCancellation == null;
+        presetPicker.setChoicesEnabled(editing);
+        resetTone.setEnabled(editing);
+        strengthSlider.setEnabled(editing && colorPreset != ColorAdjustments.Preset.ORIGINAL);
+        strengthLabel.setText(getString(R.string.tone_strength, colorStrength));
+        toneSliders.forEach((control, item) -> {
+            item.slider().setEnabled(editing);
+            int value = toneValue(control);
+            item.label().setText(control == ToneControl.EXPOSURE
+                    ? getString(R.string.exposure_adjustment, value / 100.0)
+                    : getString(R.string.tone_adjustment, control.label, value));
+        });
+    }
+
+    private RadioButton addChoice(RadioGroup group, String label, boolean spaced) {
+        RadioButton choice = new RadioButton(this);
+        choice.setId(View.generateViewId());
+        choice.setText(label);
+        choice.setTextColor(INK);
+        choice.setTextSize(13);
+        choice.setButtonDrawable(null);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_checked}, ripple(SELECTED, SELECTED, 16));
+        states.addState(new int[]{}, ripple(SURFACE, SURFACE, 16));
+        choice.setBackground(states);
+        choice.setTextColor(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{ACCENT, MUTED}));
+        choice.setGravity(Gravity.CENTER);
+        boolean vertical = group.getOrientation() == RadioGroup.VERTICAL;
+        RadioGroup.LayoutParams params = vertical
+                ? new RadioGroup.LayoutParams(-1, dp(44))
+                : new RadioGroup.LayoutParams(0, dp(44), 1);
+        if (spaced && vertical) {
+            params.topMargin = dp(5);
+        } else if (spaced) {
+            params.leftMargin = dp(5);
+        }
+        group.addView(choice, params);
+        return choice;
+    }
+
+    private void pickPhotos() {
+        new AlertDialog.Builder(this)
+                .setTitle("选择照片")
+                .setItems(new String[]{"相册 · JPEG / PNG", "文件 · RAW / JPEG / PNG"}, (dialog, item) -> {
+                    if (item == 0) {
+                        pickFromGallery();
+                    } else {
+                        pickFromFiles(true);
+                    }
+                })
+                .show();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pickFromGallery() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            Intent picker = new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*");
+            picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX,
+                    Math.min(collageMode ? CollageLayout.MAX_PHOTOS : MAX_SELECTION,
+                            MediaStore.getPickImagesMaxLimit()));
+            try {
+                startActivityForResult(picker, PICK_PHOTOS);
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // 没有系统照片选择器时使用系统文件选择器。
+            }
+        }
+        pickFromFiles(false);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pickFromFiles(boolean includeRaw) {
+        // 部分文件提供方会把相机 RAW 标为 application/octet-stream。
+        Intent documents = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(includeRaw ? "*/*" : "image/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        if (!includeRaw) {
+            documents.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png"});
+        }
+        try {
+            startActivityForResult(documents, PICK_PHOTOS);
+        } catch (ActivityNotFoundException error) {
+            setExportStatus("这台设备没有可用的系统文件选择器");
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_PHOTOS || result != RESULT_OK || data == null) {
+            return;
+        }
+        LinkedHashSet<Uri> photos = new LinkedHashSet<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null) {
+                    photos.add(uri);
+                }
+            }
+        } else if (data.getData() != null) {
+            photos.add(data.getData());
+        }
+        if (photos.isEmpty()) {
+            return;
+        }
+        selected.clear();
+        for (Uri photo : photos) {
+            if (selected.size() == MAX_SELECTION) {
+                break;
+            }
+            selected.add(photo);
+        }
+        photoIndex = 0;
+        updateSelectionControls();
+        setExportStatus(!collageMode && photos.size() > MAX_SELECTION ? "已选入前 50 张照片"
+                : canPreview() ? exportHint() : "");
+        schedulePreview(true);
+    }
+
+    private void showNeighbor(int direction) {
+        int target = photoIndex + direction;
+        if (target >= 0 && target < selected.size()) {
+            photoIndex = target;
+            updateSelectionControls();
+            if (!collageMode) {
+                schedulePreview(true);
+            }
+        }
+    }
+
+    private void movePhoto(int direction) {
+        int target = photoIndex + direction;
+        if (collageMode && canPreview() && target >= 0 && target < selected.size()) {
+            Collections.swap(selected, photoIndex, target);
+            photoIndex = target;
+            updateSelectionControls();
+            schedulePreview(true);
+        }
+    }
+
+    private void updateSelectionControls() {
+        boolean editing = exportCancellation == null;
+        boolean canMove = editing && canPreview();
+        editorTitle.setText(collageMode ? "拼图" : "照片水印");
+        navigation.setVisibility(canPreview() ? View.VISIBLE : View.GONE);
+        int arrowVisibility = selected.size() > 1 ? View.VISIBLE : View.INVISIBLE;
+        previous.setVisibility(arrowVisibility);
+        next.setVisibility(arrowVisibility);
+        pick.setEnabled(editing);
+        previous.setEnabled(canMove && photoIndex > 0);
+        next.setEnabled(canMove && photoIndex + 1 < selected.size());
+        previous.setContentDescription(collageMode ? "选中前一格" : "上一张照片");
+        next.setContentDescription(collageMode ? "选中后一格" : "下一张照片");
+        orderActions.setVisibility(collageMode && canPreview() ? View.VISIBLE : View.GONE);
+        moveEarlier.setEnabled(previous.isEnabled());
+        moveLater.setEnabled(next.isEnabled());
+        for (Map.Entry<WatermarkRenderer.Style, Button> entry : styleCards.entrySet()) {
+            entry.getValue().setEnabled(editing);
+            entry.getValue().setSelected(entry.getKey() == style);
+        }
+        textOptions.setVisibility(!collageMode && style.supportsTextOptions() ? View.VISIBLE : View.GONE);
+        positionPicker.setEnabled(editing);
+        textContentPicker.setEnabled(editing);
+        textFontPicker.setEnabled(editing);
+        textInkPicker.setEnabled(editing);
+        textSizeSlider.setEnabled(editing);
+        opacitySlider.setEnabled(editing);
+        opacityLabel.setText(getString(R.string.opacity_value, textOpacity));
+        darkFrameOption.setVisibility(style == WatermarkRenderer.Style.BORDER ? View.VISIBLE : View.GONE);
+        darkFrameOption.setEnabled(editing);
+        signature.setHint(collageMode ? "拼图签名（可选）"
+                : style == WatermarkRenderer.Style.CUSTOM ? "输入水印文字" : "签名（可选）");
+        signature.setVisibility(canEditText() ? View.VISIBLE : View.GONE);
+        signature.setEnabled(editing);
+        setChoicesEnabled(modePicker, editing);
+        int count = CollageLayout.supportsCount(selected.size()) ? selected.size() : 4;
+        for (Map.Entry<CollageLayout.Template, TemplateCard> entry : templateCards.entrySet()) {
+            entry.getValue().update(count, entry.getKey() == collageTemplate, editing);
+        }
+        setChoicesEnabled(fitPicker, editing);
+        aspectPicker.setChoicesEnabled(editing);
+        spacingPicker.setChoicesEnabled(editing);
+        paperPicker.setChoicesEnabled(editing);
+        updateToneControls();
+        updateExportOptions();
+        shareOutputs.setVisibility(lastOutputs.isEmpty() ? View.GONE : View.VISIBLE);
+        shareOutputs.setEnabled(editing);
+        if (collageMode) {
+            photoLabel.setText(canPreview()
+                    ? getString(collageTemplate.hasMainPhoto() && photoIndex == 0
+                            ? R.string.collage_feature_position : R.string.collage_position,
+                            photoIndex + 1, selected.size())
+                    : getString(R.string.collage_count, selected.size()));
+        }
+        preview.highlightTile(collageMode && canPreview() ? photoIndex : -1);
+        updateDock();
+        updateExportButton();
+    }
+
+    private static void setChoicesEnabled(RadioGroup group, boolean enabled) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            group.getChildAt(i).setEnabled(enabled);
+        }
+    }
+
+    private void updateExportButton() {
+        if (exportCancellation != null) {
+            export.setText("取消");
+            export.setContentDescription("取消导出");
+            export.setEnabled(!exportCancellation.get());
+        } else if (collageMode) {
+            export.setText("保存");
+            export.setContentDescription("保存拼图到相册");
+            export.setEnabled(canPreview());
+        } else {
+            export.setText("保存");
+            export.setContentDescription(selected.size() > 1
+                    ? "保存全部 " + selected.size() + " 张到相册" : "保存到相册");
+            export.setEnabled(!selected.isEmpty());
+        }
+    }
+
+    private boolean canPreview() {
+        return collageMode ? CollageLayout.supportsCount(selected.size()) : !selected.isEmpty();
+    }
+
+    private String exportHint() {
+        return getString(collageMode ? R.string.collage_export_hint : R.string.photo_export_hint,
+                format.label, resolution.label);
+    }
+
+    private void setExportStatus(String message) {
+        exportStatus.setText(message);
+        exportStatus.setVisibility(TextUtils.isEmpty(message) ? View.GONE : View.VISIBLE);
+    }
+
+    private long exportBudget(ExportOptions.Performance mode) {
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(info);
+        return ExportSizing.budgetBytes(manager.getMemoryClass(), info.availMem, info.threshold, mode);
+    }
+
+    private void invalidatePreview() {
+        previewRevision++;
+        preview.removeCallbacks(startPreview);
+        if (previewTask != null) {
+            worker.remove(previewTask);
+            previewTask = null;
+        }
+    }
+
+    private void schedulePreview(boolean photoChanged) {
+        if (exportCancellation != null) {
+            return;
+        }
+        invalidatePreview();
+        if (photoChanged || !canPreview()) {
+            setPhotoDetails("");
+        }
+        if (!canPreview()) {
+            preview.setImageDrawable(null);
+            emptyIcon.setImageDrawable(new EditorGlyph(EditorTool.defaultFor(collageMode), ACCENT, dp(36)));
+            emptyTitle.setText(collageMode ? "开始拼图" : "给照片加水印");
+            emptyHint.setText(collageMode ? (selected.isEmpty() ? "选择 2–9 张照片"
+                    : getString(R.string.collage_count, selected.size())) : "可从文件导入系统支持的 RAW");
+            emptyCanvas.setVisibility(View.VISIBLE);
+            previewMessage.setVisibility(View.GONE);
+            if (!collageMode) {
+                photoLabel.setText("未选择照片");
+            }
+            return;
+        }
+        emptyCanvas.setVisibility(View.GONE);
+        if (photoChanged) {
+            preview.setImageDrawable(null);
+            previewMessage.setText(collageMode ? "正在生成拼图预览…" : "正在读取照片…");
+            previewMessage.setVisibility(View.VISIBLE);
+            if (!collageMode) {
+                photoLabel.setText(photoPosition());
+            }
+        }
+        preview.postDelayed(startPreview, photoChanged ? 0 : 160);
+    }
+
+    private void submitPreview() {
+        int revision = previewRevision;
+        String userText = signature.getText().toString().trim();
+        ColorAdjustments color = currentColor();
+        if (collageMode) {
+            submitCollagePreview(revision, collageEdit(PREVIEW_EDGE, userText, color), new ArrayList<>(selected));
+            return;
+        }
+        Uri uri = selected.get(photoIndex);
+        String position = photoPosition();
+        WatermarkRenderer.Style currentStyle = style;
+        WatermarkRenderer.TextOptions text = currentTextOptions();
+        previewTask = new FutureTask<>(() -> {
+            retainCollageTiles(Collections.emptyList());
+            try {
+                if (!uri.equals(cachedUri)) {
+                    clearCachedPhoto();
+                    cachedPhoto = PhotoLibrary.read(getContentResolver(), uri, PREVIEW_EDGE);
+                    cachedName = PhotoLibrary.displayName(getContentResolver(), uri);
+                    cachedUri = uri;
+                }
+                if (revision != previewRevision) {
+                    return;
+                }
+                Bitmap image = renderer.render(cachedPhoto, currentStyle, userText, color, text);
+                String caption = getString(R.string.photo_label, position, cachedName);
+                String details = PhotoExif.previewNote(cachedPhoto.metadata().model(), cachedPhoto.metadata().parameters());
+                if (cachedPhoto.raw()) {
+                    caption = "RAW · " + caption;
+                    details = details.isEmpty() ? PhotoLibrary.RAW_NOTE : PhotoLibrary.RAW_NOTE + "\n" + details;
+                }
+                publishPreview(revision, image, caption, details, null);
+            } catch (OutOfMemoryError error) {
+                showPreviewError(revision, "可用内存不足，无法生成预览");
+            } catch (PhotoLibrary.UnreadableRawException | IllegalArgumentException error) {
+                showPreviewError(revision, error.getMessage());
+            } catch (Exception error) {
+                showPreviewError(revision, "无法读取照片，请尝试重新选择");
+            }
+        }, null);
+        worker.execute(previewTask);
+    }
+
+    private CollageRenderer.Edit collageEdit(int edge, String userText, ColorAdjustments color) {
+        CollageLayout layout = new CollageLayout(edge, selected.size(), collageTemplate,
+                collageAspect, collageSpacing, !userText.isEmpty());
+        return new CollageRenderer.Edit(layout, userText, fillTiles, color, collagePaper);
+    }
+
+    private ColorAdjustments currentColor() {
+        return new ColorAdjustments(colorPreset, colorStrength, toneValue(ToneControl.BRIGHTNESS),
+                toneValue(ToneControl.CONTRAST), toneValue(ToneControl.SATURATION), toneValue(ToneControl.EXPOSURE),
+                toneValue(ToneControl.HIGHLIGHTS), toneValue(ToneControl.SHADOWS),
+                toneValue(ToneControl.TEMPERATURE), toneValue(ToneControl.TINT));
+    }
+
+    private WatermarkRenderer.TextOptions currentTextOptions() {
+        return new WatermarkRenderer.TextOptions(textPosition, textOpacity, darkFrame, textScale,
+                textContent, textFont, textInk);
+    }
+
+    private void submitCollagePreview(int revision, CollageRenderer.Edit edit, List<Uri> photos) {
+        previewTask = new FutureTask<>(() -> {
+            clearCachedPhoto();
+            retainCollageTiles(photos);
+            try {
+                Bitmap image = CollageRenderer.render(getContentResolver(), photos, edit, collagePreviewTiles,
+                        () -> revision != previewRevision);
+                publishPreview(revision, image, null, "", edit.layout());
+            } catch (CancellationException ignored) {
+                // 用户已更换照片、签名、模式或顺序，等最新的预览任务。
+            } catch (IOException error) {
+                showPreviewError(revision, error.getMessage());
+            } catch (OutOfMemoryError error) {
+                showPreviewError(revision, "可用内存不足，无法生成拼图预览");
+            } catch (RuntimeException error) {
+                showPreviewError(revision, "无法生成拼图预览");
+            }
+        }, null);
+        worker.execute(previewTask);
+    }
+
+    private void publishPreview(int revision, Bitmap image, String caption, String details, CollageLayout collageLayout) {
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing() || revision != previewRevision) {
+                image.recycle();
+                return;
+            }
+            preview.show(image, collageLayout);
+            previewMessage.setVisibility(View.GONE);
+            if (caption != null) {
+                photoLabel.setText(caption);
+            }
+            setPhotoDetails(details);
+        });
+    }
+
+    private void showPreviewError(int revision, String message) {
+        runOnUiThread(() -> {
+            if (!isDestroyed() && !isFinishing() && revision == previewRevision) {
+                preview.setImageDrawable(null);
+                setPhotoDetails("");
+                previewMessage.setText(message);
+                previewMessage.setVisibility(View.VISIBLE);
+            }
+        });
+    }
+
+    private void setPhotoDetails(String details) {
+        photoDetails.setText(details);
+        photoDetails.setVisibility(details.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void startExport() {
+        String userText = signature.getText().toString().trim();
+        if (!canPreview()) {
+            return;
+        }
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(signature.getWindowToken(), 0);
+        signature.clearFocus();
+        invalidatePreview();
+        ArrayList<Uri> batch = new ArrayList<>(selected);
+        ColorAdjustments color = currentColor();
+        ExportOptions options = new ExportOptions(performance, resolution, format, jpegQuality, keepExif);
+        AtomicBoolean cancellation = new AtomicBoolean();
+        exportCancellation = cancellation;
+        updateSelectionControls();
+        progress.setIndeterminate(collageMode);
+        progress.setVisibility(View.VISIBLE);
+        if (collageMode) {
+            setExportStatus("正在生成拼图…");
+            int edge = options.collageEdge(exportBudget(options.performance()));
+            CollageRenderer.Edit edit = collageEdit(edge, userText, color);
+            worker.execute(() -> exportCollage(batch, edit, options, cancellation));
+            return;
+        }
+        PhotoEdit edit = new PhotoEdit(style, userText, color, currentTextOptions());
+        progress.setMax(batch.size());
+        progress.setProgress(0);
+        setExportStatus(getString(R.string.export_progress, 0, batch.size()));
+        worker.execute(() -> exportPhotos(batch, edit, options, cancellation));
+    }
+
+    private void exportCollage(List<Uri> photos, CollageRenderer.Edit edit, ExportOptions options,
+                               AtomicBoolean cancellation) {
+        clearPreviewCaches();
+        Bitmap image;
+        try {
+            image = CollageRenderer.render(getContentResolver(), photos, edit, null, cancellation::get);
+        } catch (CancellationException ignored) {
+            finishExport(cancellation, "已取消拼图导出");
+            return;
+        } catch (IOException error) {
+            finishExport(cancellation, error.getMessage());
+            return;
+        } catch (OutOfMemoryError error) {
+            finishExport(cancellation, "设备剩余内存不足，无法生成拼图");
+            return;
+        } catch (RuntimeException error) {
+            finishExport(cancellation, "无法生成拼图");
+            return;
+        }
+        String summary;
+        Uri saved = null;
+        try {
+            if (cancellation.get()) {
+                summary = "已取消拼图导出";
+            } else {
+                saved = PhotoLibrary.saveImage(getContentResolver(), image, "拼图", options, Collections.emptyMap());
+                summary = getString(R.string.saved_collage, image.getWidth(), image.getHeight())
+                        + (photos.stream().anyMatch(uri -> PhotoLibrary.isRaw(getContentResolver(), uri,
+                        PhotoLibrary.displayName(getContentResolver(), uri))) ? "\n" + PhotoLibrary.RAW_NOTE : "")
+                        + "\n相册 · " + PhotoLibrary.ALBUM_NAME;
+            }
+        } catch (OutOfMemoryError error) {
+            summary = "设备剩余内存不足，无法保存拼图";
+        } catch (IOException | RuntimeException error) {
+            summary = "拼图保存失败，请检查相册可用空间后重试";
+        } finally {
+            image.recycle();
+        }
+        finishExport(cancellation, summary, saved == null ? Collections.emptyList() : Collections.singletonList(saved),
+                options.format());
+    }
+
+    private void exportPhotos(List<Uri> batch, PhotoEdit edit, ExportOptions options, AtomicBoolean cancellation) {
+        clearPreviewCaches();
+        int completed = 0;
+        int failed = 0;
+        int downscaled = 0;
+        double minReduction = 100.0;
+        double maxReduction = 0.0;
+        boolean savedRaw = false;
+        List<Uri> outputs = new ArrayList<>();
+        String firstFailure = "";
+        String lastSize = "";
+        for (Uri uri : batch) {
+            if (cancellation.get()) {
+                break;
+            }
+            String name = PhotoLibrary.displayName(getContentResolver(), uri);
+            try (ExportImage output = renderForExport(uri, edit, options, exportBudget(options.performance()))) {
+                Uri result = PhotoLibrary.saveImage(getContentResolver(), output.bitmap(), name, options, output.tags());
+                outputs.add(result);
+                completed++;
+                savedRaw |= output.raw();
+                lastSize = getString(R.string.photo_size, output.bitmap().getWidth(), output.bitmap().getHeight());
+                double reduction = output.pixelReductionPercent();
+                if (reduction > 0) {
+                    downscaled++;
+                    minReduction = Math.min(minReduction, reduction);
+                    maxReduction = Math.max(maxReduction, reduction);
+                }
+            } catch (Exception | OutOfMemoryError error) {
+                failed++;
+                if (firstFailure.isEmpty()) {
+                    String reason = error.getMessage();
+                    if ("无法写入拍摄信息".equals(reason)) {
+                        firstFailure = name + "（无法写入拍摄信息）";
+                    } else if (error instanceof PhotoLibrary.UnreadableRawException) {
+                        firstFailure = name + "（" + reason + "）";
+                    } else {
+                        firstFailure = name + (error instanceof OutOfMemoryError ? "（内存不足）"
+                                : error instanceof IllegalArgumentException ? "（格式不支持）" : "（读取或保存失败）");
+                    }
+                }
+            }
+            int processed = completed + failed;
+            runOnUiThread(() -> {
+                if (!isDestroyed() && !isFinishing() && exportCancellation == cancellation) {
+                    progress.setProgress(processed);
+                    if (!cancellation.get()) {
+                        setExportStatus(getString(R.string.export_progress, processed, batch.size()));
+                    }
+                }
+            });
+        }
+        String reductionNote = "";
+        if (downscaled > 0) {
+            String min = formatPixelPercent(minReduction);
+            String max = formatPixelPercent(maxReduction);
+            String amount = min.equals(max) ? min : getString(R.string.pixel_percentage_range, min, max);
+            if (completed > 1) {
+                reductionNote = "\n" + getString(R.string.downscaled_count, downscaled);
+            }
+            reductionNote += "\n" + getString(savedRaw ? R.string.decoded_pixel_reduction
+                    : R.string.photo_pixel_reduction, amount);
+        } else if (completed == 1) {
+            reductionNote = "\n" + getString(savedRaw ? R.string.decoded_pixels_unchanged
+                    : R.string.photo_pixels_unchanged);
+        }
+        String summary = (cancellation.get() ? "已取消 · " : "")
+                + "已保存 " + completed + " 张"
+                + (completed == 1 ? " · " + lastSize : "")
+                + (failed > 0 ? "，失败 " + failed + " 张。首个失败项 " + firstFailure : "")
+                + reductionNote
+                + (savedRaw ? "\n" + PhotoLibrary.RAW_NOTE : "")
+                + (completed > 0 ? "\n相册 · " + PhotoLibrary.ALBUM_NAME : "");
+        finishExport(cancellation, summary, outputs, options.format());
+    }
+
+    private String formatPixelPercent(double percent) {
+        if (percent < 0.1) {
+            return getString(R.string.pixel_percentage_under_point_one);
+        }
+        if (percent > 99.9) {
+            return getString(R.string.pixel_percentage_over_ninety_nine);
+        }
+        return getString(R.string.pixel_percentage, percent);
+    }
+
+    private record PhotoEdit(WatermarkRenderer.Style style, String signature, ColorAdjustments color,
+                             WatermarkRenderer.TextOptions text) {}
+
+    private ExportImage renderForExport(Uri uri, PhotoEdit edit, ExportOptions options, long budget) throws IOException {
+        try {
+            return renderExportImage(uri, edit, budget, options.photoEdge());
+        } catch (OutOfMemoryError error) {
+            long retryBudget = Math.max(ExportSizing.MIN_BUDGET, budget / 2);
+            if (retryBudget >= budget) {
+                throw error;
+            }
+            // 写入相册之前才允许按更小预算重试。
+            return renderExportImage(uri, edit, retryBudget, options.photoEdge());
+        }
+    }
+
+    private ExportImage renderExportImage(Uri uri, PhotoEdit edit, long budget, int edgeLimit) throws IOException {
+        try (PhotoLibrary.Photo photo = PhotoLibrary.readForExport(getContentResolver(), uri,
+                edit.style().frame, budget, edgeLimit)) {
+            Bitmap bitmap = renderer.render(photo, edit.style(), edit.signature(), edit.color(), edit.text(), true);
+            return new ExportImage(bitmap, photo.pixelReductionPercent(), photo.metadata().shootingTags(), photo.raw());
+        }
+    }
+
+    private record ExportImage(Bitmap bitmap, double pixelReductionPercent,
+                               Map<String, String> tags, boolean raw) implements AutoCloseable {
+        @Override
+        public void close() {
+            bitmap.recycle();
+        }
+    }
+
+    private void finishExport(AtomicBoolean cancellation, String summary) {
+        finishExport(cancellation, summary, Collections.emptyList(), format);
+    }
+
+    private void finishExport(AtomicBoolean cancellation, String summary, List<Uri> outputs,
+                              ExportOptions.Format exportFormat) {
+        runOnUiThread(() -> {
+            if (!isDestroyed() && !isFinishing() && exportCancellation == cancellation) {
+                exportCancellation = null;
+                progress.setVisibility(View.GONE);
+                setExportStatus(summary);
+                if (!outputs.isEmpty()) {
+                    lastOutputs.clear();
+                    lastOutputs.addAll(outputs);
+                    lastOutputFormat = exportFormat;
+                }
+                updateSelectionControls();
+                schedulePreview(false);
+            }
+        });
+    }
+
+    private void shareLastExport() {
+        if (lastOutputs.isEmpty() || exportCancellation != null) {
+            return;
+        }
+        boolean multiple = lastOutputs.size() > 1;
+        Intent send = new Intent(multiple ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND)
+                .setType(lastOutputFormat.mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        ClipData clip = ClipData.newUri(getContentResolver(), "照片水印", lastOutputs.get(0));
+        if (multiple) {
+            for (int i = 1; i < lastOutputs.size(); i++) {
+                clip.addItem(new ClipData.Item(lastOutputs.get(i)));
+            }
+            send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, new ArrayList<>(lastOutputs));
+        } else {
+            send.putExtra(Intent.EXTRA_STREAM, lastOutputs.get(0));
+        }
+        send.setClipData(clip);
+        try {
+            startActivity(Intent.createChooser(send, "分享成品"));
+        } catch (ActivityNotFoundException error) {
+            setExportStatus("这台设备没有可用的分享应用");
+        }
+    }
+
+    private void clearPreviewCaches() {
+        clearCachedPhoto();
+        retainCollageTiles(Collections.emptyList());
+    }
+
+    private void retainCollageTiles(List<Uri> photos) {
+        var entries = collagePreviewTiles.entrySet().iterator();
+        while (entries.hasNext()) {
+            var entry = entries.next();
+            if (!photos.contains(entry.getKey())) {
+                entry.getValue().bitmap().recycle();
+                entries.remove();
+            }
+        }
+    }
+
+    private void clearCachedPhoto() {
+        if (cachedPhoto != null) {
+            cachedPhoto.close();
+            cachedPhoto = null;
+            cachedUri = null;
+            cachedName = null;
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        invalidatePreview();
+        if (exportCancellation != null) {
+            exportCancellation.set(true);
+        }
+        worker.execute(this::clearPreviewCaches);
+        worker.shutdown();
+        super.onDestroy();
+    }
+
+    private String photoPosition() {
+        return getString(R.string.photo_position, photoIndex + 1, selected.size());
+    }
+
+    private final class PreviewImage extends ImageView {
+        private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private CollageLayout layout;
+        private int tile = -1;
+
+        PreviewImage() {
+            super(MainActivity.this);
+            outline.setStyle(Paint.Style.STROKE);
+            outline.setStrokeWidth(dp(2.5f));
+            outline.setColor(ACCENT);
+        }
+
+        void highlightTile(int index) {
+            tile = index;
+            invalidate();
+        }
+
+        void show(Bitmap bitmap, CollageLayout collageLayout) {
+            layout = collageLayout;
+            setImageBitmap(bitmap);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (!collageMode || exportCancellation != null || layout == null || getDrawable() == null) {
+                return super.onTouchEvent(event);
+            }
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                float scale = layoutScale();
+                float x = (event.getX() - (getWidth() - layout.width() * scale) / 2) / scale;
+                float y = (event.getY() - (getHeight() - layout.height() * scale) / 2) / scale;
+                int selectedTile = layout.tileAt(x, y);
+                if (selectedTile >= 0 && selectedTile < selected.size()) {
+                    photoIndex = selectedTile;
+                    updateSelectionControls();
+                    performClick();
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean performClick() {
+            return super.performClick();
+        }
+
+        private float layoutScale() {
+            return Math.min((float) getWidth() / layout.width(), (float) getHeight() / layout.height());
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (tile < 0 || layout == null || getDrawable() == null) {
+                return;
+            }
+            float scale = layoutScale();
+            float x = (getWidth() - layout.width() * scale) / 2;
+            float y = (getHeight() - layout.height() * scale) / 2;
+            CollageLayout.Box box = layout.tile(tile);
+            canvas.drawRect(x + box.left() * scale, y + box.top() * scale,
+                    x + box.right() * scale, y + box.bottom() * scale, outline);
+        }
+    }
+
+    private LinearLayout row() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        return row;
+    }
+
+    private HorizontalScrollView horizontalStrip() {
+        HorizontalScrollView strip = new HorizontalScrollView(this);
+        strip.setHorizontalScrollBarEnabled(false);
+        return strip;
+    }
+
+    private final class ToolPanelScroll extends ScrollView {
+        private int viewportHeight = getResources().getConfiguration().screenHeightDp;
+
+        ToolPanelScroll() {
+            super(MainActivity.this);
+        }
+
+        void setViewportHeight(int height) {
+            if (viewportHeight != height) {
+                viewportHeight = height;
+                requestLayout();
+            }
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            float density = getResources().getDisplayMetrics().density;
+            int available = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
+                    ? Integer.MAX_VALUE : (int) (MeasureSpec.getSize(heightSpec) / density);
+            int limit = dp(EditorTool.panelHeight(viewportHeight, available));
+            super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST));
+        }
+    }
+
+    private final class ChipStrip<T extends Enum<T>> extends HorizontalScrollView {
+        private final Button[] choices;
+
+        ChipStrip(T[] values, T selected, Function<T, String> label, Consumer<T> onSelect) {
+            super(MainActivity.this);
+            setHorizontalScrollBarEnabled(false);
+            LinearLayout buttons = row();
+            choices = new Button[values.length];
+            for (T value : values) {
+                Button chip = chipButton(label.apply(value), 14);
+                chip.setPadding(dp(13), 0, dp(13), 0);
+                chip.setBackground(chipBackground(13, true));
+                chip.setOnClickListener(v -> {
+                    select(value);
+                    onSelect.accept(value);
+                });
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -1);
+                params.rightMargin = dp(5);
+                buttons.addView(chip, params);
+                choices[value.ordinal()] = chip;
+            }
+            addView(buttons, new HorizontalScrollView.LayoutParams(-2, -1));
+            select(selected);
+        }
+
+        void select(T value) {
+            for (int index = 0; index < choices.length; index++) {
+                choices[index].setSelected(index == value.ordinal());
+            }
+        }
+
+        void setChoicesEnabled(boolean enabled) {
+            for (Button choice : choices) {
+                choice.setEnabled(enabled);
+            }
+        }
+    }
+
+    private final class TemplateCard extends LinearLayout {
+        private final CollageLayout.Template template;
+        private final View diagram;
+        private final TextView label;
+        private CollageLayout layout;
+        private int count;
+
+        TemplateCard(CollageLayout.Template template) {
+            super(MainActivity.this);
+            this.template = template;
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER);
+            setFocusable(true);
+            setContentDescription("拼图模板：" + template.label);
+            setBackground(chipBackground(13, true));
+            diagram = new View(MainActivity.this) {
+                private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                @Override protected void onDraw(Canvas canvas) {
+                    if (layout == null) {
+                        return;
+                    }
+                    float scale = Math.min((float) getWidth() / layout.width(),
+                            (float) getHeight() / layout.height());
+                    float x = (getWidth() - scale * layout.width()) / 2;
+                    float y = (getHeight() - scale * layout.height()) / 2;
+                    float inset = dp(1.6f);
+                    paint.setColor(TemplateCard.this.isSelected() ? ACCENT : 0xff8d8699);
+                    for (int i = 0; i < count; i++) {
+                        CollageLayout.Box tile = layout.tile(i);
+                        canvas.drawRoundRect(x + tile.left() * scale + inset, y + tile.top() * scale + inset,
+                                x + tile.right() * scale - inset, y + tile.bottom() * scale - inset,
+                                dp(2), dp(2), paint);
+                    }
+                }
+            };
+            diagram.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(diagram, new LinearLayout.LayoutParams(dp(55), dp(46)));
+            label = text(template.label, 12, MUTED);
+            label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(label, new LinearLayout.LayoutParams(-2, -2));
+        }
+
+        void update(int count, boolean selected, boolean enabled) {
+            if (this.count != count) {
+                this.count = count;
+                layout = new CollageLayout(160, count, template, CollageLayout.Aspect.AUTO,
+                        CollageLayout.Spacing.TIGHT, false);
+            }
+            setEnabled(enabled);
+            setSelected(selected);
+            label.setTextColor(selected ? ACCENT : MUTED);
+            diagram.invalidate();
+        }
+
+        @Override public CharSequence getAccessibilityClassName() {
+            return Button.class.getName();
+        }
+    }
+
+    private TextView text(String value, int size, int color) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    private Button button(String value, boolean primary, int size) {
+        Button button = new Button(this);
+        button.setText(value);
+        button.setAllCaps(false);
+        button.setTextSize(size);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},
+                new int[]{}}, new int[]{0xff827b8a, primary ? WHITE : ACCENT}));
+        button.setStateListAnimator(null);
+        button.setPadding(dp(4), 0, dp(4), 0);
+        button.setMinWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumWidth(0);
+        button.setMinimumHeight(0);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{-android.R.attr.state_enabled}, shape(SURFACE, BORDER, 12));
+        states.addState(new int[]{}, ripple(primary ? ACCENT : SURFACE, primary ? ACCENT : BORDER,
+                primary ? 22 : 12));
+        button.setBackground(states);
+        return button;
+    }
+
+    private Button chipButton(String title, int size) {
+        Button chip = button(title, false, size);
+        chip.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},
+                new int[]{android.R.attr.state_selected}, new int[]{}}, new int[]{0xff827b8a, ACCENT, INK}));
+        chip.setSingleLine();
+        chip.setBackground(chipBackground(13, false));
+        return chip;
+    }
+
+    private StateListDrawable chipBackground(int radius, boolean outlined) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_selected},
+                ripple(SELECTED, outlined ? ACCENT : SELECTED, radius));
+        states.addState(new int[]{}, ripple(outlined ? CANVAS : SURFACE, outlined ? BORDER : SURFACE, radius));
+        return states;
+    }
+
+    private RippleDrawable ripple(int fill, int border, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x235345ba), shape(fill, border, radius), null);
+    }
+
+    private GradientDrawable shape(int fill, int border, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(fill);
+        drawable.setCornerRadius(dp(radius));
+        drawable.setStroke(dp(1), border);
+        return drawable;
+    }
+
+    private LinearLayout.LayoutParams spaced(int height, int top) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, height);
+        params.topMargin = dp(top);
+        return params;
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
