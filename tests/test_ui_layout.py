@@ -447,6 +447,72 @@ def test_main_small_screen_keeps_preview_and_start_accessible(monkeypatch):
     assert observed['start_bottom'] <= observed['window_bottom']
 
 
+def test_main_launches_burst_workbench_and_closes_it_with_the_window(monkeypatch, tmp_path):
+    from urllib.error import URLError
+    from urllib.request import urlopen
+    import tkinter as tk
+    from tkinter import filedialog
+
+    from PIL import Image
+    import photo_watermark as pw
+    import ui_common
+
+    first = tmp_path / '第一组'
+    second = tmp_path / '第二组'
+    for folder in (first, second):
+        folder.mkdir()
+        Image.new('RGB', (64, 64)).save(folder / '样张.jpg')
+
+    selections = iter(('', str(first), str(first), str(second)))
+    opened = []
+    monkeypatch.setattr(filedialog, 'askdirectory', lambda **kw: next(selections))
+    monkeypatch.setattr(pw.webbrowser, 'open', lambda url: opened.append(url) or True)
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    monkeypatch.setattr(tk, '_default_root', None)
+    monkeypatch.setattr(ui_common, 'get_work_area', lambda *args: (0, 0, 1024, 720))
+
+    def inspect(win):
+        def buttons(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, tk.Button):
+                    yield str(child.cget('text')), child
+                yield from buttons(child)
+
+        try:
+            win.update()
+            win.update_idletasks()
+            controls = dict(buttons(win))
+            for tool in ('超分', '清糊片'):
+                assert any(tool in label and button.winfo_viewable()
+                           for label, button in controls.items())
+            workbench = controls['连拍工作台']
+            assert workbench.winfo_viewable(), {
+                '窗口宽度': win.winfo_width(),
+                '按钮': [(label, button.winfo_width(), button.winfo_reqwidth())
+                         for label, button in controls.items()],
+            }
+            workbench.invoke()
+            assert not opened
+            workbench.invoke()
+            with urlopen(f'{opened[0]}api/scan', timeout=2) as response:
+                assert '第一组' in response.read().decode()
+            workbench.invoke()
+            assert opened[0] == opened[1]
+            workbench.invoke()
+            assert opened[2] != opened[0]
+            with urlopen(f'{opened[2]}api/scan', timeout=2) as response:
+                assert '第二组' in response.read().decode()
+            with pytest.raises(URLError):
+                urlopen(opened[0], timeout=2)
+        finally:
+            win.destroy()
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
+    pw.select_paths_gui()
+    with pytest.raises(URLError):
+        urlopen(opened[-1], timeout=2)
+
+
 def test_main_stays_visible_and_responsive_during_processing(monkeypatch, tmp_path):
     import threading
     import tkinter as tk

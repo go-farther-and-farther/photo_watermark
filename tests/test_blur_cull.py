@@ -329,6 +329,27 @@ def test_quota_never_marks_unscored():
 
 # ---------- 并行打分 ----------
 
+def test_score_frames_cancels_pending_decodes(monkeypatch):
+    frames = [bc.Frame(Path(f'照片_{index}.jpg')) for index in range(5)]
+    decoded = []
+    cancelled = False
+
+    def decode(path):
+        decoded.append(path)
+        return _texture()
+
+    def stop_after_first(*_args):
+        nonlocal cancelled
+        cancelled = True
+
+    monkeypatch.setattr(bc, 'read_meta', lambda *_args: {})
+    monkeypatch.setattr(bc, 'decode_gray', decode)
+    bc.score_frames(frames, verbose=False, workers=2, on_progress=stop_after_first,
+                    cancel_cb=lambda: cancelled)
+    assert decoded == [frames[0].path]
+    assert [frame.scored for frame in frames] == [True, False, False, False, False]
+
+
 def test_score_frames_parallel_matches_serial(monkeypatch):
     """并行与串行的最终结果逐帧一致：分数、scored、EXIF 字段、进度顺序。
 

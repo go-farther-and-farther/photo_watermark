@@ -275,13 +275,14 @@ def _score_workers(workers: int, n: int, frame_nbytes: int) -> int:
 
 
 def score_frames(frames: Iterable[Frame], exifread_mod=None, verbose: bool = True,
-                 on_progress=None, workers: int = 0) -> None:
+                 on_progress=None, workers: int = 0, *, cancel_cb=None) -> None:
     """逐帧解码打分，结果写回 frame.score。
 
     解码（rawpy/cv2）释放 GIL，默认按剩余内存自动并行（模式同 sr_process 读帧
     并行）；帧对象只在主线程按输入顺序回填，结果与串行一致。
     on_progress(i, total, frame) 用于 GUI 把进度回填到界面（可选），按输入
     顺序逐帧回调，与串行版的进度语义一致。
+    cancel_cb 返回真时跳过尚未开始的帧，已经进入解码的帧自然结束。
     """
     frames = list(frames)
     total = len(frames)
@@ -292,6 +293,8 @@ def score_frames(frames: Iterable[Frame], exifread_mod=None, verbose: bool = Tru
         """工作线程内只做无副作用的读取与计算；帧回填由主线程完成。
         末位的解码字节数只用于内存闸定预算，成败不取决于它（灰度取不到
         时按 0，预算走估算值）。"""
+        if cancel_cb is not None and cancel_cb():
+            return None
         meta = read_meta(path, exifread_mod)
         gray = err = None
         score, scored = 0.0, False
@@ -316,15 +319,24 @@ def score_frames(frames: Iterable[Frame], exifread_mod=None, verbose: bool = Tru
 
     # 首帧串行：既是进度第 1 帧，也用它的解码尺寸给并行闸定预算（同 sr_process）
     first = _score_one(frames[0].path)
+    if first is None:
+        return
     _assign(frames[0], first, 1)
+    if cancel_cb is not None and cancel_cb():
+        return
     nw = _score_workers(workers, total, first[4])
     if nw > 1:
         with ThreadPoolExecutor(max_workers=nw) as ex:
             for i, r in enumerate(ex.map(_score_one, (f.path for f in frames[1:])), 2):
+                if r is None:
+                    break
                 _assign(frames[i - 1], r, i)
     else:
         for i, f in enumerate(frames[1:], 2):
-            _assign(f, _score_one(f.path), i)
+            result = _score_one(f.path)
+            if result is None:
+                break
+            _assign(f, result, i)
 
 
 def assign_relative(groups: Sequence[Sequence[Frame]]) -> None:

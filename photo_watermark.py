@@ -3473,6 +3473,7 @@ def select_paths_gui(on_process=None) -> tuple:
 
     result = {'paths': None, 'style': '', 'brand': ''}
     processing = False
+    burst_session = None
     status_var = tk.StringVar(
         value="可把照片/文件夹直接拖到本窗口" if drop_supported else "点击下方按钮选择照片/文件夹")
 
@@ -3898,7 +3899,7 @@ def select_paths_gui(on_process=None) -> tuple:
 
         selection = (result['paths'].copy(), result['style'], result['brand'])
         completed = SimpleQueue()
-        controls = (btn_start, btn_cancel, btn_settings, btn_blur, btn_sr,
+        controls = (btn_start, btn_cancel, btn_settings, btn_blur, btn_sr, btn_burst,
                     btn_files, btn_folder, grade_cb, grade_sc)
         previous_states = [(control, control.cget('state')) for control in controls]
 
@@ -3989,6 +3990,31 @@ def select_paths_gui(on_process=None) -> tuple:
             open_blur_window(root)
         except Exception as e:  # noqa: BLE001
             notify("打开清糊片工具失败", str(e), is_error=True)
+
+    def open_burst_tool():
+        """从当前目录或主窗口选中项开始选目录，再打开本机浏览器。"""
+        nonlocal burst_session
+        initial_dir = burst_session.folder if burst_session is not None else None
+        if initial_dir is None and result['paths']:
+            selected = Path(result['paths'][0])
+            initial_dir = selected if selected.is_dir() else selected.parent
+        folder = filedialog.askdirectory(parent=root, title='选择连拍照片目录',
+                                         mustexist=True,
+                                         initialdir=str(initial_dir) if initial_dir else None)
+        if not folder:
+            return
+        try:
+            from burst_web import BurstWebSession
+
+            if burst_session is None:
+                burst_session = BurstWebSession()
+            url = burst_session.open(folder)
+            if webbrowser.open(url):
+                status_var.set(f'已在浏览器打开连拍工作台 · {burst_session.folder.name}')
+            else:
+                status_var.set(f'请在浏览器打开 {url}')
+        except (ImportError, OSError, RuntimeError, webbrowser.Error) as exc:
+            notify('打开连拍工作台失败', str(exc), is_error=True)
 
     # ========== 界面布局 ==========
     from tkinter import ttk
@@ -4083,6 +4109,12 @@ def select_paths_gui(on_process=None) -> tuple:
                        cursor='hand2', padx=16, pady=5,
                        command=open_sr_tool)
     btn_sr.pack(side='right')
+    btn_burst = tk.Button(title_row, text="连拍工作台", font=base_font,
+                          bg='#3d6ea8', fg='#ffffff', activebackground='#4a80bf',
+                          activeforeground='#ffffff', relief='flat', bd=0,
+                          cursor='hand2', padx=16, pady=5,
+                          command=open_burst_tool)
+    btn_burst.pack(side='right')
     # 全屏切换（⛶ 按钮或 F11 快捷键），toggle_fullscreen 在网格构建后定义
     btn_full = tk.Button(title_row, text="⛶ 全屏", font=base_font,
                          bg='#3d6ea8', fg='#ffffff', activebackground='#4a80bf',
@@ -4407,7 +4439,11 @@ def select_paths_gui(on_process=None) -> tuple:
     # 位置仍按较小尺寸居中 → 底部控件出屏且无法缩回
     ui_common.place_window(root, size=(w, h), min_size=(1000, 600))
 
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        if burst_session is not None:
+            burst_session.close()
     return result['paths'] or [], result['style'], result['brand']
 
 
