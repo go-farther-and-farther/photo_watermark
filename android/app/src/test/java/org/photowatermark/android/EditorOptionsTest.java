@@ -41,7 +41,7 @@ public class EditorOptionsTest {
                 }
                 for (int index = 0; index < 9; index++) {
                     CollageLayout.Box tile = layout.tile(index);
-                    assertTrue(tile.size() > 0);
+                    assertTrue(tile.width() > 0 && tile.height() > 0);
                     assertTrue(tile.left() >= 0 && tile.right() <= layout.width());
                     assertTrue(tile.top() >= 0 && tile.bottom() <= layout.signatureTop());
                     assertEquals(index, layout.tileAt(tile.left() + .5f, tile.top() + .5f));

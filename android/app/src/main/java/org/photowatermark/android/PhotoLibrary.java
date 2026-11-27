@@ -95,13 +95,14 @@ final class PhotoLibrary {
         }
     }
 
-    static Bitmap readBitmap(ContentResolver resolver, Uri uri, int maxEdge, int fillSquare) throws IOException {
+    static Bitmap readBitmap(ContentResolver resolver, Uri uri, int maxEdge, int fillWidth, int fillHeight)
+            throws IOException {
         return decodeBitmap(resolver, uri, isRaw(resolver, uri, displayName(resolver, uri)), (width, height, mime) -> {
             int limit = maxEdge;
-            if (fillSquare > 0) {
-                // 铺满方格时优先保证短边细节，同时给超宽或超长照片保留解码上限。
-                int needed = (int) Math.ceil((double) Math.max(width, height)
-                        * fillSquare / Math.min(width, height));
+            if (fillWidth > 0 && fillHeight > 0) {
+                // 按格子的宽高估算裁切所需的解码尺寸。
+                double scale = Math.max((double) fillWidth / width, (double) fillHeight / height);
+                int needed = (int) Math.ceil(Math.max(width, height) * scale);
                 limit = Math.min(maxEdge, needed);
             }
             return WatermarkRules.fitInside(width, height, limit);

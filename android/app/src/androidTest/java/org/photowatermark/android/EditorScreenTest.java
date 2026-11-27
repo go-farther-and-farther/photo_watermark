@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.RadioButton;
+import android.widget.Button;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -40,6 +41,15 @@ public class EditorScreenTest {
                 View template = control(root, "拼图模板：主图在右");
                 assertTrue(template.performClick());
                 assertTrue(template.isSelected());
+
+                assertTrue(control(root, "比例工具").performClick());
+                assertOnlyPanel(root, EditorTool.ASPECT);
+                View square = option(control(root, "成品画布比例"), "1:1");
+                View landscape = option(control(root, "照片组合比例"), "3:2");
+                assertTrue(square.performClick());
+                assertTrue(landscape.performClick());
+                assertTrue(square.isSelected());
+                assertTrue(landscape.isSelected());
 
                 assertTrue(control(root, "背景工具").performClick());
                 assertOnlyPanel(root, EditorTool.BACKGROUND);
@@ -84,6 +94,12 @@ public class EditorScreenTest {
 
     private static View mode(View root, String label) {
         View choice = find(root, view -> view instanceof RadioButton button && label.contentEquals(button.getText()));
+        assertNotNull(label, choice);
+        return choice;
+    }
+
+    private static View option(View root, String label) {
+        View choice = find(root, view -> view instanceof Button button && label.contentEquals(button.getText()));
         assertNotNull(label, choice);
         return choice;
     }

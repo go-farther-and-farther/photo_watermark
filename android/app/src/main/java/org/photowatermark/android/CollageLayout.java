@@ -72,8 +72,12 @@ final class CollageLayout {
     }
 
     record Box(int left, int top, int right, int bottom) {
-        int size() {
+        int width() {
             return right - left;
+        }
+
+        int height() {
+            return bottom - top;
         }
     }
 
@@ -87,6 +91,11 @@ final class CollageLayout {
     }
 
     CollageLayout(int edge, int count, Template template, Aspect aspect, Spacing spacing, boolean hasSignature) {
+        this(edge, count, template, aspect, Aspect.AUTO, spacing, hasSignature);
+    }
+
+    CollageLayout(int edge, int count, Template template, Aspect aspect, Aspect groupAspect,
+                  Spacing spacing, boolean hasSignature) {
         if (edge < 16 || !supportsCount(count)) {
             throw new IllegalArgumentException("拼图需要 2–9 张照片和有效的画布尺寸");
         }
@@ -114,6 +123,24 @@ final class CollageLayout {
         // 左右主图沿另一轴排版，签名预留在最终画布底部。
         int layoutLimitW = sideways ? limitH - footer : limitW;
         int layoutLimitH = sideways ? limitW : limitH - footer;
+        if (groupAspect != Aspect.AUTO) {
+            int ratioW = sideways ? groupAspect.height : groupAspect.width;
+            int ratioH = sideways ? groupAspect.width : groupAspect.height;
+            double scale = Math.min((layoutLimitW - 2.0 * padding) / ratioW,
+                    (layoutLimitH - 2.0 * padding) / ratioH);
+            int groupW = (int) Math.round(scale * ratioW);
+            int groupH = (int) Math.round(scale * ratioH);
+            int layoutW = aspect == Aspect.AUTO ? groupW + 2 * padding : layoutLimitW;
+            int layoutH = aspect == Aspect.AUTO ? groupH + 2 * padding : layoutLimitH;
+            width = sideways ? layoutH : layoutW;
+            signatureTop = sideways ? layoutW : layoutH;
+            height = signatureTop + footer;
+            tiles = rectangularGroup(count, columns, featuredRows, rows, gap,
+                    new Box((layoutW - groupW) / 2, (layoutH - groupH) / 2,
+                            (layoutW - groupW) / 2 + groupW, (layoutH - groupH) / 2 + groupH));
+            orientTiles(template);
+            return;
+        }
         int fixedWidth = 2 * padding + (columns - 1) * gap;
         int fixedHeight = 2 * padding + (rows + featuredRows - 1) * gap;
         int size = Math.min((layoutLimitW - fixedWidth) / columns,
@@ -146,8 +173,44 @@ final class CollageLayout {
             int top = y + (offset / columns) * step;
             tiles[index] = new Box(x, top, x + size, top + size);
         }
-        if (sideways) {
-            for (int index = 0; index < count; index++) {
+        orientTiles(template);
+    }
+
+    private static Box[] rectangularGroup(int count, int columns, int featuredRows, int rows, int gap, Box group) {
+        int units = featuredRows + rows;
+        int usableW = group.width() - (columns - 1) * gap;
+        int usableH = group.height() - (units - 1) * gap;
+        if (usableW < columns || usableH < units) {
+            throw new IllegalArgumentException("拼图画布太小");
+        }
+        Box[] tiles = new Box[count];
+        int firstSmall = featuredRows == 0 ? 0 : 1;
+        if (firstSmall == 1) {
+            int bottom = group.top() + gridLine(featuredRows, units, usableH, gap) - gap;
+            tiles[0] = new Box(group.left(), group.top(), group.right(), bottom);
+        }
+        for (int i = firstSmall; i < count; i++) {
+            int offset = i - firstSmall;
+            int column = offset % columns;
+            int rowSize = Math.min(columns, count - firstSmall - offset + column);
+            int rowWidth = gridLine(rowSize, columns, usableW, gap) - gap;
+            int left = group.left() + (group.width() - rowWidth) / 2;
+            int unit = featuredRows + offset / columns;
+            tiles[i] = new Box(left + gridLine(column, columns, usableW, gap),
+                    group.top() + gridLine(unit, units, usableH, gap),
+                    left + gridLine(column + 1, columns, usableW, gap) - gap,
+                    group.top() + gridLine(unit + 1, units, usableH, gap) - gap);
+        }
+        return tiles;
+    }
+
+    private static int gridLine(int index, int units, int usable, int gap) {
+        return index * usable / units + index * gap;
+    }
+
+    private void orientTiles(Template template) {
+        if (template.isSideways()) {
+            for (int index = 0; index < tiles.length; index++) {
                 Box tile = tiles[index];
                 tiles[index] = template == Template.FEATURE_LEFT
                         ? new Box(tile.top(), tile.left(), tile.bottom(), tile.right())
@@ -188,11 +251,11 @@ final class CollageLayout {
 
     Box photoBounds(int index, int width, int height) {
         Box tile = tile(index);
-        double scale = (double) tile.size() / Math.max(width, height);
+        double scale = Math.min((double) tile.width() / width, (double) tile.height() / height);
         int fittedWidth = Math.max(1, (int) Math.round(width * scale));
         int fittedHeight = Math.max(1, (int) Math.round(height * scale));
-        int x = tile.left() + (tile.size() - fittedWidth) / 2;
-        int y = tile.top() + (tile.size() - fittedHeight) / 2;
+        int x = tile.left() + (tile.width() - fittedWidth) / 2;
+        int y = tile.top() + (tile.height() - fittedHeight) / 2;
         return new Box(x, y, x + fittedWidth, y + fittedHeight);
     }
 
@@ -205,11 +268,13 @@ final class CollageLayout {
             zoom = bounded(zoom, 1, 4, 1);
         }
 
-        Box source(int width, int height) {
-            int edge = Math.max(1, Math.round(Math.min(width, height) / zoom));
-            int left = (int) ((width - edge) * (x + 1) / 2);
-            int top = (int) ((height - edge) * (y + 1) / 2);
-            return new Box(left, top, left + edge, top + edge);
+        Box source(int width, int height, Box tile) {
+            double scale = Math.max((double) tile.width() / width, (double) tile.height() / height) * zoom;
+            int cropWidth = Math.max(1, (int) Math.round(tile.width() / scale));
+            int cropHeight = Math.max(1, (int) Math.round(tile.height() / scale));
+            int left = (int) ((width - cropWidth) * (x + 1) / 2);
+            int top = (int) ((height - cropHeight) * (y + 1) / 2);
+            return new Box(left, top, left + cropWidth, top + cropHeight);
         }
 
         private static float bounded(float value, float min, float max, float fallback) {
@@ -217,10 +282,4 @@ final class CollageLayout {
         }
     }
 
-    static Box centerCrop(int width, int height) {
-        int size = Math.min(width, height);
-        int left = (width - size) / 2;
-        int top = (height - size) / 2;
-        return new Box(left, top, left + size, top + size);
-    }
 }

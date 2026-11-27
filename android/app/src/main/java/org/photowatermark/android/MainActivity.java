@@ -102,6 +102,7 @@ public final class MainActivity extends Activity {
     private boolean collageMode;
     private CollageLayout.Template collageTemplate = CollageLayout.Template.GRID;
     private CollageLayout.Aspect collageAspect = CollageLayout.Aspect.AUTO;
+    private CollageLayout.Aspect groupAspect = CollageLayout.Aspect.AUTO;
     private CollageLayout.Spacing collageSpacing = CollageLayout.Spacing.NORMAL;
     private CollageLayout.Paper collagePaper = CollageLayout.Paper.LIGHT;
     private boolean fillTiles;
@@ -174,6 +175,7 @@ public final class MainActivity extends Activity {
     private Button originalButton;
     private RadioGroup fitPicker;
     private ChipStrip<CollageLayout.Aspect> aspectPicker;
+    private ChipStrip<CollageLayout.Aspect> groupAspectPicker;
     private ChipStrip<CollageLayout.Spacing> spacingPicker;
     private ChipStrip<CollageLayout.Paper> paperPicker;
     private ChipStrip<ColorAdjustments.Preset> presetPicker;
@@ -265,6 +267,7 @@ public final class MainActivity extends Activity {
         collageMode = prefs.getBoolean("collage", false);
         collageTemplate = readChoice(prefs, "template", CollageLayout.Template.values(), collageTemplate);
         collageAspect = readChoice(prefs, "aspect", CollageLayout.Aspect.values(), collageAspect);
+        groupAspect = readChoice(prefs, "group_aspect", CollageLayout.Aspect.values(), groupAspect);
         collageSpacing = readChoice(prefs, "spacing", CollageLayout.Spacing.values(), collageSpacing);
         collagePaper = readChoice(prefs, "paper", CollageLayout.Paper.values(), collagePaper);
         fillTiles = prefs.getBoolean("fill", false);
@@ -308,6 +311,7 @@ public final class MainActivity extends Activity {
         SharedPreferences.Editor preferences = getPreferences(MODE_PRIVATE).edit()
                 .putString("style", style.name()).putBoolean("collage", collageMode)
                 .putString("template", collageTemplate.name()).putString("aspect", collageAspect.name())
+                .putString("group_aspect", groupAspect.name())
                 .putString("spacing", collageSpacing.name()).putString("paper", collagePaper.name())
                 .putBoolean("fill", fillTiles).putString("signature", signature.getText().toString())
                 .putString("position", textPosition.name()).putInt("opacity", textOpacity)
@@ -794,12 +798,23 @@ public final class MainActivity extends Activity {
         layoutPanel.addView(fitPicker, spaced(-2, 8));
 
         LinearLayout aspectPanel = toolPanel(panels, EditorTool.ASPECT);
+        aspectPanel.addView(text("照片组合", 13, MUTED));
+        groupAspectPicker = new ChipStrip<>(CollageLayout.Aspect.values(), groupAspect,
+                value -> value == CollageLayout.Aspect.AUTO ? "随布局" : value.label, value -> {
+                    groupAspect = value;
+                    updateSelectionControls();
+                    schedulePreview(false);
+                });
+        groupAspectPicker.setContentDescription("照片组合比例");
+        aspectPanel.addView(groupAspectPicker, spaced(dp(44), 4));
+        aspectPanel.addView(text("成品画布", 13, MUTED), spaced(-2, 4));
         aspectPicker = new ChipStrip<>(CollageLayout.Aspect.values(), collageAspect,
-                value -> value.label, value -> {
+                value -> value == CollageLayout.Aspect.AUTO ? "随组合" : value.label, value -> {
                     collageAspect = value;
                     schedulePreview(false);
                 });
-        aspectPanel.addView(aspectPicker, spaced(dp(48), 8));
+        aspectPicker.setContentDescription("成品画布比例");
+        aspectPanel.addView(aspectPicker, spaced(dp(44), 4));
         LinearLayout backgroundPanel = toolPanel(panels, EditorTool.BACKGROUND);
         paperPicker = new ChipStrip<>(CollageLayout.Paper.values(), collagePaper,
                 value -> value.label, value -> {
@@ -1242,6 +1257,7 @@ public final class MainActivity extends Activity {
         }
         setChoicesEnabled(fitPicker, editing);
         aspectPicker.setChoicesEnabled(editing);
+        groupAspectPicker.setChoicesEnabled(editing);
         spacingPicker.setChoicesEnabled(editing);
         paperPicker.setChoicesEnabled(editing);
         updateToneControls();
@@ -1405,7 +1421,7 @@ public final class MainActivity extends Activity {
 
     private CollageRenderer.Edit collageEdit(int edge, String userText, ColorAdjustments color) {
         CollageLayout layout = new CollageLayout(edge, selected.size(), collageTemplate,
-                collageAspect, collageSpacing, !userText.isEmpty());
+                collageAspect, groupAspect, collageSpacing, !userText.isEmpty());
         return new CollageRenderer.Edit(layout, userText, fillTiles, color, collagePaper, Map.copyOf(tileCrops));
     }
 
@@ -1836,9 +1852,10 @@ public final class MainActivity extends Activity {
                 if (dragged || Math.abs(dx) + Math.abs(dy) >= touchSlop) {
                     dragged = true;
                     CollageLayout.Crop old = tileCrops.getOrDefault(gesturePhoto, CollageLayout.Crop.DEFAULT);
-                    float size = Math.max(1, layout.tile(photoIndex).size() * layoutScale());
-                    saveCrop(new CollageLayout.Crop(old.x() - 2 * dx / size,
-                            old.y() - 2 * dy / size, old.zoom()));
+                    CollageLayout.Box box = layout.tile(photoIndex);
+                    float scale = layoutScale();
+                    saveCrop(new CollageLayout.Crop(old.x() - 2 * dx / Math.max(1, box.width() * scale),
+                            old.y() - 2 * dy / Math.max(1, box.height() * scale), old.zoom()));
                     lastX = event.getX();
                     lastY = event.getY();
                 }
@@ -1973,6 +1990,7 @@ public final class MainActivity extends Activity {
         private final TextView label;
         private CollageLayout layout;
         private int count;
+        private CollageLayout.Aspect shownGroupAspect;
 
         TemplateCard(CollageLayout.Template template) {
             super(MainActivity.this);
@@ -2011,10 +2029,11 @@ public final class MainActivity extends Activity {
         }
 
         void update(int count, boolean selected, boolean enabled) {
-            if (this.count != count) {
+            if (this.count != count || shownGroupAspect != groupAspect) {
                 this.count = count;
+                shownGroupAspect = groupAspect;
                 layout = new CollageLayout(160, count, template, CollageLayout.Aspect.AUTO,
-                        CollageLayout.Spacing.TIGHT, false);
+                        shownGroupAspect, CollageLayout.Spacing.TIGHT, false);
             }
             setEnabled(enabled);
             setSelected(selected);
