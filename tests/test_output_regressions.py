@@ -50,6 +50,20 @@ def test_parameter_card_keeps_pixels_and_omits_missing_badges(wm, size):
     assert wm.apply_single_style(warm, 'parameter_card', {}, '', '') is warm
 
 
+def test_leica_card_draws_local_badge_without_changing_photo(wm, tmp_path, monkeypatch):
+    local = tmp_path / '.local-watermark-assets' / 'leica-card'
+    local.mkdir(parents=True)
+    Image.new('RGBA', (20, 20), (220, 0, 40, 255)).save(local / 'badge.webp', lossless=True)
+    monkeypatch.setattr(wm, 'get_base_dir', lambda: tmp_path)
+    source = Image.new('RGB', (500, 360), (45, 60, 80))
+    out = wm.apply_single_style(source, 'leica_card', {'camera': 'Nikon Z 6', 'shutter': '1/250'}, '', '')
+    assert out.height > source.height
+    assert out.crop((0, 0, *source.size)).tobytes() == source.tobytes()
+    footer_colors = out.crop((0, source.height, 50, out.height)).getcolors(5000)
+    assert any(color == (220, 0, 40) for _, color in footer_colors)
+    assert wm.apply_single_style(source, 'leica_card', {}, '', '').height > source.height
+
+
 def test_blur_border_adds_soft_shadow_without_resampling_photo(wm, monkeypatch):
     monkeypatch.setattr(wm, 'TEMPLATE_BLUR', '')
     monkeypatch.setattr(wm, 'TEMPLATE_BLUR_LINE2', '')

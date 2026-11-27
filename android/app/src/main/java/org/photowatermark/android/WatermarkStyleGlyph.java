@@ -35,12 +35,17 @@ final class WatermarkStyleGlyph extends Drawable {
                 mark(canvas, 6, 37, 16, DARK_INK);
                 mark(canvas, 36, 37, 14, DARK_INK);
             }
-            case PARAMETER_CARD -> {
-                block(canvas, 1, 1, 57, 42, 4, 0xffeee9f5);
+            case PARAMETER_CARD, LEICA_CARD -> {
+                boolean leica = style == WatermarkRenderer.Style.LEICA_CARD;
+                block(canvas, 1, 1, 57, 42, 4, leica ? 0xfffcfaf9 : 0xffeee9f5);
                 photo(canvas, 1, 1, 57, 29);
-                mark(canvas, 6, 31, 15, DARK_INK);
+                if (leica) {
+                    paint.setColor(0xffe72a34);
+                    canvas.drawCircle(8, 32, 2.4f, paint);
+                }
+                mark(canvas, leica ? 13 : 6, 31, 15, DARK_INK);
                 for (int x = 6; x < 48; x += 12) {
-                    block(canvas, x, 35, x + 10, 39, 2, 0xffb6a6cf);
+                    block(canvas, x, 35, x + 10, 39, 2, leica ? 0xffedd1cf : 0xffb6a6cf);
                 }
             }
             case BORDER, BLUR -> {
