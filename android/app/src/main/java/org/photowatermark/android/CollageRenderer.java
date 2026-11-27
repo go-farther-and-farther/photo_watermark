@@ -19,7 +19,9 @@ final class CollageRenderer {
     record Edit(CollageLayout layout, String signature, boolean fill, ColorAdjustments color,
                 CollageLayout.Paper paper, Map<Uri, CollageLayout.Crop> crops) {}
 
-    record DecodedTile(Bitmap bitmap, int edge, int fillSquare) {}
+    private record DecodeSize(int edge, int fillWidth, int fillHeight) {}
+
+    record DecodedTile(Bitmap bitmap, DecodeSize size) {}
 
     static Bitmap render(ContentResolver resolver, List<Uri> photos, Edit edit,
                          Map<Uri, DecodedTile> previewTiles, BooleanSupplier cancelled) throws IOException {
@@ -41,20 +43,19 @@ final class CollageRenderer {
                 Uri uri = photos.get(i);
                 CollageLayout.Crop crop = edit.crops().getOrDefault(uri, CollageLayout.Crop.DEFAULT);
                 boolean fill = edit.fill() || edit.crops().containsKey(uri);
-                int fillSquare = fill ? tile.size() : 0;
-                int limit = fill ? Math.min(maxEdge, tile.size() * 2) : tile.size();
-                if (fill && previewTiles == null) {
-                    fillSquare = Math.min(maxEdge, Math.round(fillSquare * crop.zoom()));
-                    limit = Math.min(maxEdge, Math.max(limit, fillSquare * 2));
-                }
-                Bitmap photo = readTile(resolver, uri, limit, fillSquare, previewTiles, i);
+                float zoom = previewTiles == null ? crop.zoom() : 1;
+                int fillWidth = fill ? Math.min(maxEdge, Math.round(tile.width() * zoom)) : 0;
+                int fillHeight = fill ? Math.min(maxEdge, Math.round(tile.height() * zoom)) : 0;
+                int limit = fill ? Math.min(maxEdge, Math.max(fillWidth, fillHeight) * 2)
+                        : Math.max(tile.width(), tile.height());
+                Bitmap photo = readTile(resolver, uri, new DecodeSize(limit, fillWidth, fillHeight), previewTiles, i);
                 Bitmap toned = photo;
                 try {
                     checkCancellation(cancelled);
                     toned = WatermarkRenderer.applyTone(photo, curve, edit.color().hsl(), previewTiles == null);
                     canvas.drawRect(tile.left(), tile.top(), tile.right(), tile.bottom(), background);
                     if (fill) {
-                        canvas.drawBitmap(toned, rect(crop.source(photo.getWidth(), photo.getHeight())),
+                        canvas.drawBitmap(toned, rect(crop.source(photo.getWidth(), photo.getHeight(), tile)),
                                 rect(tile), imagePaint);
                     } else {
                         CollageLayout.Box picture = layout.photoBounds(i, photo.getWidth(), photo.getHeight());
@@ -79,11 +80,11 @@ final class CollageRenderer {
         }
     }
 
-    private static Bitmap readTile(ContentResolver resolver, Uri uri, int edge, int fillSquare,
+    private static Bitmap readTile(ContentResolver resolver, Uri uri, DecodeSize size,
                                    Map<Uri, DecodedTile> previewTiles, int index) throws IOException {
         DecodedTile cached = previewTiles == null ? null : previewTiles.get(uri);
         if (cached != null) {
-            if (cached.edge() == edge && cached.fillSquare() == fillSquare) {
+            if (cached.size().equals(size)) {
                 return cached.bitmap();
             }
             previewTiles.remove(uri);
@@ -91,14 +92,14 @@ final class CollageRenderer {
         }
         Bitmap bitmap;
         try {
-            bitmap = PhotoLibrary.readBitmap(resolver, uri, edge, fillSquare);
+            bitmap = PhotoLibrary.readBitmap(resolver, uri, size.edge(), size.fillWidth(), size.fillHeight());
         } catch (PhotoLibrary.UnreadableRawException error) {
             throw new IOException("第 " + (index + 1) + " 格 · " + error.getMessage(), error);
         } catch (IOException | IllegalArgumentException | SecurityException error) {
             throw new IOException("第 " + (index + 1) + " 格无法读取，请重新选图", error);
         }
         if (previewTiles != null) {
-            previewTiles.put(uri, new DecodedTile(bitmap, edge, fillSquare));
+            previewTiles.put(uri, new DecodedTile(bitmap, size));
         }
         return bitmap;
     }
