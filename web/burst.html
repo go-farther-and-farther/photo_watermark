@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>连拍工作台 · 照片水印</title>
+  <link rel="stylesheet" href="/burst.css">
+  <script src="/burst.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true"></span>
+      <h1>连拍工作台</h1>
+    </div>
+    <p id="folder" class="folder"></p>
+  </header>
+
+  <section id="loading" class="loading" aria-labelledby="loading-text">
+    <p id="loading-text" role="status">正在整理照片…</p>
+    <progress id="scan-progress" aria-label="扫描进度"></progress>
+  </section>
+
+  <div class="workspace" id="workspace" hidden>
+    <aside class="sidebar" aria-labelledby="groups-title">
+      <div class="group-heading">
+        <h2 id="groups-title">拍摄分组</h2>
+        <p id="group-count"></p>
+      </div>
+      <nav id="groups" aria-label="拍摄分组"></nav>
+    </aside>
+
+    <main>
+      <section class="comparison" aria-labelledby="compare-title">
+        <div class="section-heading">
+          <div>
+            <h2 id="compare-title">双图对比</h2>
+            <p>先选 A 或 B，再点缩略图。滚轮同步缩放，放大后可拖动。</p>
+          </div>
+          <div class="zoom" role="group" aria-label="同步缩放">
+            <button type="button" id="zoom-out" aria-label="缩小">−</button>
+            <output id="zoom-value" title="以适应窗口为 100%，预览长边最多 2048 像素">100%</output>
+            <button type="button" id="zoom-in" aria-label="放大">+</button>
+            <button type="button" id="reset-zoom">复位</button>
+          </div>
+        </div>
+        <div class="viewers">
+          <figure class="viewer" id="viewer-a">
+            <figcaption>
+              <button type="button" id="target-a" class="target" aria-label="选择对比位 A" aria-pressed="true">A</button>
+              <span class="viewer-name" id="name-a"></span>
+              <span class="viewer-score" id="score-a"></span>
+            </figcaption>
+            <div class="image-area" id="area-a">
+              <img id="image-a" alt="" draggable="false" hidden>
+              <span class="image-status" id="status-a">选择一张照片</span>
+            </div>
+          </figure>
+          <figure class="viewer" id="viewer-b">
+            <figcaption>
+              <button type="button" id="target-b" class="target" aria-label="选择对比位 B" aria-pressed="false">B</button>
+              <span class="viewer-name" id="name-b"></span>
+              <span class="viewer-score" id="score-b"></span>
+            </figcaption>
+            <div class="image-area" id="area-b">
+              <img id="image-b" alt="" draggable="false" hidden>
+              <span class="image-status" id="status-b">选择一张照片</span>
+            </div>
+          </figure>
+        </div>
+      </section>
+
+      <section class="frames" aria-labelledby="frames-title">
+        <div class="section-heading">
+          <div>
+            <h2 id="frames-title">组内照片</h2>
+            <p id="group-meta"></p>
+          </div>
+          <div class="candidate-actions">
+            <span id="candidate-count" aria-live="polite"></span>
+            <button type="button" id="copy" disabled>复制候选路径</button>
+          </div>
+        </div>
+        <p id="exposure-note" class="exposure-note" hidden></p>
+        <p id="copy-status" class="copy-status" role="status" hidden></p>
+        <textarea id="copy-fallback" aria-label="候选文件路径" readonly hidden></textarea>
+        <div id="shots" class="shots"></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
