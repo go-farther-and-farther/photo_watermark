@@ -71,6 +71,7 @@ import java.util.function.IntConsumer;
 public final class MainActivity extends Activity {
     private static final int PICK_PHOTOS = 1;
     private static final int REPLACE_PHOTO = 2;
+    static final int APPEND_PHOTOS = 3;
     private static final int MAX_SELECTION = 50;
     private static final int PREVIEW_EDGE = 1440;
     private static final int INK = 0xff23212a;
@@ -124,7 +125,10 @@ public final class MainActivity extends Activity {
     private boolean keepExif = ExportOptions.DEFAULT.keepExif();
     private EditorTool activeTool;
     private EditorTool lastEditingTool;
-    private final ArrayList<Uri> lastOutputs = new ArrayList<>();
+    private ExportBatch<Uri> lastBatch = new ExportBatch<>();
+    private Button retryFailures;
+    private Button appendPhotos;
+    private Button removePhoto;
     private ExportOptions.Format lastOutputFormat = ExportOptions.Format.JPEG;
     private int photoIndex;
     private volatile int previewRevision;
@@ -217,10 +221,39 @@ public final class MainActivity extends Activity {
                 }
             }
         }
+        String importStatus = null;
+        if (saved == null && (Intent.ACTION_SEND.equals(getIntent().getAction())
+                || Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction()))) {
+            boolean limited = PhotoSelection.append(selected, sharedPhotos(getIntent()), MAX_SELECTION);
+            collageMode = false;
+            if (selected.isEmpty()) importStatus = "没有收到可读取的照片";
+            if (limited) importStatus = "已选入前 50 张照片";
+        }
         buildScreen(savedSignature);
         updateSelectionControls();
-        setExportStatus(canPreview() ? exportHint() : "");
+        setExportStatus(importStatus != null ? importStatus : canPreview() ? exportHint() : "");
         schedulePreview(true);
+    }
+
+    @SuppressWarnings("deprecation")
+    static LinkedHashSet<Uri> sharedPhotos(Intent intent) {
+        LinkedHashSet<Uri> photos = new LinkedHashSet<>();
+        if (intent.getType() == null || !intent.getType().startsWith("image/")) return photos;
+        Object streams = intent.getExtras() == null ? null : intent.getExtras().get(Intent.EXTRA_STREAM);
+        if (streams instanceof List<?> list) {
+            for (Object item : list) addSharedPhoto(photos, item);
+        } else {
+            addSharedPhoto(photos, streams);
+        }
+        ClipData clip = intent.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) addSharedPhoto(photos, clip.getItemAt(i).getUri());
+        }
+        return photos;
+    }
+
+    private static void addSharedPhoto(LinkedHashSet<Uri> photos, Object item) {
+        if (item instanceof Uri uri && "content".equals(uri.getScheme())) photos.add(uri);
     }
 
     @SuppressWarnings("deprecation")
@@ -375,6 +408,7 @@ public final class MainActivity extends Activity {
         RadioButton collage = addChoice(modePicker, "拼图", true);
         modePicker.check(collageMode ? collage.getId() : single.getId());
         modePicker.setOnCheckedChangeListener((group, id) -> {
+            lastBatch = new ExportBatch<>();
             collageMode = id == collage.getId();
             openTool(activeTool.inMode(collageMode));
             updateSelectionControls();
@@ -454,7 +488,14 @@ public final class MainActivity extends Activity {
         shareOutputs = button("分享", false, 14);
         shareOutputs.setContentDescription("分享成品");
         shareOutputs.setOnClickListener(v -> shareLastExport());
-        result.addView(shareOutputs, new LinearLayout.LayoutParams(dp(58), dp(48)));
+        result.addView(shareOutputs, new LinearLayout.LayoutParams(-2, dp(48)));
+        retryFailures = button("失败明细", false, 13);
+        retryFailures.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("导出失败的照片").setMessage(lastBatch.failureDetails())
+                .setNegativeButton("关闭", null)
+                .setPositiveButton("仅重试失败项", (dialog, which) -> startExport(lastBatch.retryInputs()))
+                .show());
+        result.addView(retryFailures, new LinearLayout.LayoutParams(-2, dp(48)));
         page.addView(result, spaced(-2, 0));
 
         buildEditorDock(page, savedSignature);
@@ -758,6 +799,18 @@ public final class MainActivity extends Activity {
         moveParams.leftMargin = dp(5);
         orderActions.addView(moveLater, moveParams);
         layoutPanel.addView(orderActions, spaced(-2, 5));
+        LinearLayout selectionActions = row();
+        appendPhotos = button("追加照片", false, 13);
+        appendPhotos.setOnClickListener(v -> pickPhotos(APPEND_PHOTOS));
+        removePhoto = button("移除选中格", false, 13);
+        removePhoto.setOnClickListener(v -> {
+            tileCrops.remove(selected.remove(photoIndex));
+            photoIndex = Math.min(photoIndex, Math.max(0, selected.size() - 1));
+            selectionChanged("");
+        });
+        selectionActions.addView(appendPhotos, new LinearLayout.LayoutParams(0, dp(48), 1));
+        selectionActions.addView(removePhoto, new LinearLayout.LayoutParams(0, dp(48), 1));
+        layoutPanel.addView(selectionActions, spaced(-2, 4));
         replacePhoto = button("替换选中格", false, 13);
         replacePhoto.setOnClickListener(v -> {
             if (collageMode && canPreview()) {
@@ -1079,38 +1132,39 @@ public final class MainActivity extends Activity {
     }
 
     private void pickPhotos() {
+        pickPhotos(PICK_PHOTOS);
+    }
+
+    private void pickPhotos(int request) {
         new AlertDialog.Builder(this)
                 .setTitle("选择照片")
                 .setItems(new String[]{"相册 · JPEG / PNG", "文件 · RAW / JPEG / PNG"}, (dialog, item) -> {
                     if (item == 0) {
-                        pickFromGallery();
+                        pickFromGallery(request);
                     } else {
-                        pickFromFiles(true);
+                        pickFromFiles(true, request);
                     }
                 })
                 .show();
     }
 
     @SuppressWarnings("deprecation")
-    private void pickFromGallery() {
+    private void pickFromGallery(int request) {
         if (Build.VERSION.SDK_INT >= 33) {
             Intent picker = new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*");
-            picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX,
-                    Math.min(collageMode ? CollageLayout.MAX_PHOTOS : MAX_SELECTION,
-                            MediaStore.getPickImagesMaxLimit()));
+            int limit = collageMode ? CollageLayout.MAX_PHOTOS : MAX_SELECTION;
+            if (request == APPEND_PHOTOS) limit -= selected.size();
+            if (limit > 1) {
+                picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(limit, MediaStore.getPickImagesMaxLimit()));
+            }
             try {
-                startActivityForResult(picker, PICK_PHOTOS);
+                startActivityForResult(picker, request);
                 return;
             } catch (ActivityNotFoundException ignored) {
                 // 没有系统照片选择器时使用系统文件选择器。
             }
         }
-        pickFromFiles(false);
-    }
-
-    @SuppressWarnings("deprecation")
-    private void pickFromFiles(boolean includeRaw) {
-        pickFromFiles(includeRaw, PICK_PHOTOS);
+        pickFromFiles(false, request);
     }
 
     @SuppressWarnings("deprecation")
@@ -1119,7 +1173,7 @@ public final class MainActivity extends Activity {
         Intent documents = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(includeRaw ? "*/*" : "image/*")
-                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, request == PICK_PHOTOS);
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, request != REPLACE_PHOTO);
         if (!includeRaw) {
             documents.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png"});
         }
@@ -1150,14 +1204,12 @@ public final class MainActivity extends Activity {
                     selected.set(index, after);
                     tileCrops.remove(before);
                     photoIndex = index;
-                    updateSelectionControls();
-                    setExportStatus(exportHint());
-                    schedulePreview(true);
+                    selectionChanged("");
                 }
             }
             return;
         }
-        if (request != PICK_PHOTOS || result != RESULT_OK || data == null) {
+        if ((request != PICK_PHOTOS && request != APPEND_PHOTOS) || result != RESULT_OK || data == null) {
             return;
         }
         LinkedHashSet<Uri> photos = new LinkedHashSet<>();
@@ -1175,18 +1227,25 @@ public final class MainActivity extends Activity {
         if (photos.isEmpty()) {
             return;
         }
-        selected.clear();
-        tileCrops.clear();
-        for (Uri photo : photos) {
-            if (selected.size() == MAX_SELECTION) {
-                break;
-            }
-            selected.add(photo);
+        if (request == PICK_PHOTOS) {
+            selected.clear();
+            tileCrops.clear();
+            photoIndex = 0;
         }
-        photoIndex = 0;
+        int limit = collageMode ? CollageLayout.MAX_PHOTOS : MAX_SELECTION;
+        int before = selected.size();
+        boolean limited = PhotoSelection.append(selected, photos, limit);
+        if (request == APPEND_PHOTOS && before == selected.size()) {
+            setExportStatus(limited ? "拼图最多 9 张" : "所选照片已在拼图中");
+            return;
+        }
+        selectionChanged(limited ? "已选入前 " + limit + " 张照片" : "");
+    }
+
+    private void selectionChanged(String note) {
+        lastBatch = new ExportBatch<>();
         updateSelectionControls();
-        setExportStatus(!collageMode && photos.size() > MAX_SELECTION ? "已选入前 50 张照片"
-                : canPreview() ? exportHint() : "");
+        setExportStatus(!note.isEmpty() ? note : canPreview() ? exportHint() : "");
         schedulePreview(true);
     }
 
@@ -1225,6 +1284,8 @@ public final class MainActivity extends Activity {
         previous.setContentDescription(collageMode ? "选中前一格" : "上一张照片");
         next.setContentDescription(collageMode ? "选中后一格" : "下一张照片");
         orderActions.setVisibility(collageMode && canPreview() ? View.VISIBLE : View.GONE);
+        appendPhotos.setEnabled(editing && selected.size() < CollageLayout.MAX_PHOTOS);
+        removePhoto.setEnabled(editing && !selected.isEmpty());
         replacePhoto.setEnabled(collageMode && canMove);
         resetCrop.setEnabled(collageMode && canMove && tileCrops.containsKey(selected.get(photoIndex)));
         moveEarlier.setEnabled(previous.isEnabled());
@@ -1262,7 +1323,10 @@ public final class MainActivity extends Activity {
         paperPicker.setChoicesEnabled(editing);
         updateToneControls();
         updateExportOptions();
-        shareOutputs.setVisibility(lastOutputs.isEmpty() ? View.GONE : View.VISIBLE);
+        retryFailures.setVisibility(editing && lastBatch.hasFailures() ? View.VISIBLE : View.GONE);
+        shareOutputs.setVisibility(editing && !lastBatch.outputs.isEmpty() ? View.VISIBLE : View.GONE);
+        shareOutputs.setText(getString(R.string.share_batch_count, lastBatch.outputs.size()));
+        shareOutputs.setContentDescription("分享本次成功的 " + lastBatch.outputs.size() + " 张成品");
         shareOutputs.setEnabled(editing);
         if (collageMode) {
             photoLabel.setText(canPreview()
@@ -1495,6 +1559,10 @@ public final class MainActivity extends Activity {
     }
 
     private void startExport() {
+        startExport(selected);
+    }
+
+    private void startExport(List<Uri> inputs) {
         String userText = signature.getText().toString().trim();
         if (!canPreview()) {
             return;
@@ -1503,7 +1571,8 @@ public final class MainActivity extends Activity {
         signature.clearFocus();
         setOriginalPreview(false);
         invalidatePreview();
-        ArrayList<Uri> batch = new ArrayList<>(selected);
+        ArrayList<Uri> batch = new ArrayList<>(inputs);
+        lastBatch = new ExportBatch<>();
         ColorAdjustments color = currentColor();
         ExportOptions options = new ExportOptions(performance, resolution, format, jpegQuality, keepExif);
         AtomicBoolean cancellation = new AtomicBoolean();
@@ -1563,8 +1632,9 @@ public final class MainActivity extends Activity {
         } finally {
             image.recycle();
         }
-        finishExport(cancellation, summary, saved == null ? Collections.emptyList() : Collections.singletonList(saved),
-                options.format());
+        ExportBatch<Uri> resultBatch = new ExportBatch<>();
+        if (saved != null) resultBatch.outputs.add(saved);
+        finishExport(cancellation, summary, resultBatch, options.format());
     }
 
     private void exportPhotos(List<Uri> batch, PhotoEdit edit, ExportOptions options, AtomicBoolean cancellation) {
@@ -1576,8 +1646,7 @@ public final class MainActivity extends Activity {
         double maxReduction = 0.0;
         EnumSet<RawFormat.DecodeKind> rawKinds = EnumSet.noneOf(RawFormat.DecodeKind.class);
         long begin = SystemClock.elapsedRealtime();
-        List<Uri> outputs = new ArrayList<>();
-        String firstFailure = "";
+        ExportBatch<Uri> resultBatch = new ExportBatch<>();
         String lastSize = "";
         for (Uri uri : batch) {
             if (cancellation.get()) {
@@ -1586,7 +1655,7 @@ public final class MainActivity extends Activity {
             String name = PhotoLibrary.displayName(getContentResolver(), uri);
             try (ExportImage output = renderForExport(uri, edit, options, exportBudget(options.performance()))) {
                 Uri result = PhotoLibrary.saveImage(getContentResolver(), output.bitmap(), name, options, output.tags());
-                outputs.add(result);
+                resultBatch.outputs.add(result);
                 completed++;
                 if (output.decodeKind() != RawFormat.DecodeKind.NONE) {
                     rawKinds.add(output.decodeKind());
@@ -1600,17 +1669,12 @@ public final class MainActivity extends Activity {
                 }
             } catch (Exception | OutOfMemoryError error) {
                 failed++;
-                if (firstFailure.isEmpty()) {
-                    String reason = error.getMessage();
-                    if ("无法写入拍摄信息".equals(reason)) {
-                        firstFailure = name + "（无法写入拍摄信息）";
-                    } else if (error instanceof PhotoLibrary.UnreadableRawException) {
-                        firstFailure = name + "（" + reason + "）";
-                    } else {
-                        firstFailure = name + (error instanceof OutOfMemoryError ? "（内存不足）"
-                                : error instanceof IllegalArgumentException ? "（格式不支持）" : "（读取或保存失败）");
-                    }
+                String reason = error.getMessage();
+                if (!"无法写入拍摄信息".equals(reason) && !(error instanceof PhotoLibrary.UnreadableRawException)) {
+                    reason = error instanceof OutOfMemoryError ? "内存不足"
+                            : error instanceof IllegalArgumentException ? "格式不支持" : "读取或保存失败";
                 }
+                resultBatch.fail(uri, name, reason);
             }
             int processed = completed + failed;
             runOnUiThread(() -> {
@@ -1647,11 +1711,11 @@ public final class MainActivity extends Activity {
         String summary = (cancellation.get() ? "已取消 · " : "")
                 + "已保存 " + completed + " 张"
                 + (completed == 1 ? " · " + lastSize : "")
-                + (failed > 0 ? "，失败 " + failed + " 张。首个失败项 " + firstFailure : "")
+                + (failed > 0 ? "，失败 " + failed + " 张" : "")
                 + reductionNote
                 + rawInfo
                 + (completed > 0 ? "\n相册 · " + PhotoLibrary.ALBUM_NAME : "");
-        finishExport(cancellation, summary, outputs, options.format());
+        finishExport(cancellation, summary, resultBatch, options.format());
     }
 
     private String formatPixelPercent(double percent) {
@@ -1697,21 +1761,18 @@ public final class MainActivity extends Activity {
     }
 
     private void finishExport(AtomicBoolean cancellation, String summary) {
-        finishExport(cancellation, summary, Collections.emptyList(), format);
+        finishExport(cancellation, summary, new ExportBatch<>(), format);
     }
 
-    private void finishExport(AtomicBoolean cancellation, String summary, List<Uri> outputs,
+    private void finishExport(AtomicBoolean cancellation, String summary, ExportBatch<Uri> batch,
                               ExportOptions.Format exportFormat) {
         runOnUiThread(() -> {
             if (!isDestroyed() && !isFinishing() && exportCancellation == cancellation) {
                 exportCancellation = null;
                 progress.setVisibility(View.GONE);
                 setExportStatus(summary);
-                if (!outputs.isEmpty()) {
-                    lastOutputs.clear();
-                    lastOutputs.addAll(outputs);
-                    lastOutputFormat = exportFormat;
-                }
+                lastBatch = batch;
+                lastOutputFormat = exportFormat;
                 updateSelectionControls();
                 schedulePreview(false);
             }
@@ -1719,6 +1780,7 @@ public final class MainActivity extends Activity {
     }
 
     private void shareLastExport() {
+        List<Uri> lastOutputs = lastBatch.outputs;
         if (lastOutputs.isEmpty() || exportCancellation != null) {
             return;
         }
