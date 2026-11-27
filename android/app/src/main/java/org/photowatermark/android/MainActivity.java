@@ -87,6 +87,7 @@ public final class MainActivity extends Activity {
             1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private final ArrayList<Uri> selected = new ArrayList<>();
     private final Map<Uri, CollageLayout.Crop> tileCrops = new HashMap<>();
+    private final CollageUndo<Uri> collageUndo = new CollageUndo<>();
     private String replaceTile;
     private boolean originalPreview;
     private final WatermarkRenderer.Style[] styles = WatermarkRenderer.Style.values();
@@ -129,6 +130,7 @@ public final class MainActivity extends Activity {
     private Button retryFailures;
     private Button appendPhotos;
     private Button removePhoto;
+    private Button undoCollage;
     private ExportOptions.Format lastOutputFormat = ExportOptions.Format.JPEG;
     private int photoIndex;
     private volatile int previewRevision;
@@ -415,9 +417,16 @@ public final class MainActivity extends Activity {
             setExportStatus(canPreview() ? exportHint() : "");
             schedulePreview(true);
         });
-        LinearLayout.LayoutParams modeParams = new LinearLayout.LayoutParams(dp(202), dp(44));
-        modeParams.gravity = Gravity.CENTER_HORIZONTAL;
-        page.addView(modePicker, modeParams);
+        LinearLayout modeRow = row();
+        modeRow.setGravity(Gravity.CENTER);
+        modeRow.addView(modePicker, new LinearLayout.LayoutParams(dp(202), dp(44)));
+        undoCollage = button("撤销", false, 13);
+        undoCollage.setContentDescription("撤销上一步拼图编辑");
+        undoCollage.setOnClickListener(v -> undoCollageEdit());
+        LinearLayout.LayoutParams undoParams = new LinearLayout.LayoutParams(dp(60), dp(44));
+        undoParams.leftMargin = dp(6);
+        modeRow.addView(undoCollage, undoParams);
+        page.addView(modeRow, spaced(dp(44), 0));
 
         FrameLayout previewPanel = new FrameLayout(this);
         previewPanel.setBackground(shape(CANVAS, CANVAS, 14));
@@ -804,8 +813,10 @@ public final class MainActivity extends Activity {
         appendPhotos.setOnClickListener(v -> pickPhotos(APPEND_PHOTOS));
         removePhoto = button("移除选中格", false, 13);
         removePhoto.setOnClickListener(v -> {
+            CollageUndo.State<Uri> before = collageState();
             tileCrops.remove(selected.remove(photoIndex));
             photoIndex = Math.min(photoIndex, Math.max(0, selected.size() - 1));
+            collageUndo.record(before, collageState());
             selectionChanged("");
         });
         selectionActions.addView(appendPhotos, new LinearLayout.LayoutParams(0, dp(48), 1));
@@ -821,7 +832,9 @@ public final class MainActivity extends Activity {
         resetCrop = button("重置构图", false, 13);
         resetCrop.setOnClickListener(v -> {
             if (collageMode && canPreview()) {
+                CollageUndo.State<Uri> before = collageState();
                 tileCrops.remove(selected.get(photoIndex));
+                collageUndo.record(before, collageState());
                 updateSelectionControls();
                 schedulePreview(false, 0);
             }
@@ -1201,9 +1214,11 @@ public final class MainActivity extends Activity {
                         setExportStatus("这张照片已在拼图中");
                         return;
                     }
+                    CollageUndo.State<Uri> snapshot = collageState();
                     selected.set(index, after);
                     tileCrops.remove(before);
                     photoIndex = index;
+                    collageUndo.record(snapshot, collageState());
                     selectionChanged("");
                 }
             }
@@ -1227,7 +1242,9 @@ public final class MainActivity extends Activity {
         if (photos.isEmpty()) {
             return;
         }
+        CollageUndo.State<Uri> snapshot = request == APPEND_PHOTOS ? collageState() : null;
         if (request == PICK_PHOTOS) {
+            collageUndo.clear();
             selected.clear();
             tileCrops.clear();
             photoIndex = 0;
@@ -1239,7 +1256,27 @@ public final class MainActivity extends Activity {
             setExportStatus(limited ? "拼图最多 9 张" : "所选照片已在拼图中");
             return;
         }
+        if (snapshot != null) {
+            collageUndo.record(snapshot, collageState());
+        }
         selectionChanged(limited ? "已选入前 " + limit + " 张照片" : "");
+    }
+
+    private CollageUndo.State<Uri> collageState() {
+        return new CollageUndo.State<>(selected, tileCrops, photoIndex);
+    }
+
+    private void undoCollageEdit() {
+        CollageUndo.State<Uri> state = collageUndo.pop();
+        if (state == null) {
+            return;
+        }
+        selected.clear();
+        selected.addAll(state.photos());
+        tileCrops.clear();
+        tileCrops.putAll(state.crops());
+        photoIndex = state.index();
+        selectionChanged("");
     }
 
     private void selectionChanged(String note) {
@@ -1263,8 +1300,10 @@ public final class MainActivity extends Activity {
     private void movePhoto(int direction) {
         int target = photoIndex + direction;
         if (collageMode && canPreview() && target >= 0 && target < selected.size()) {
+            CollageUndo.State<Uri> before = collageState();
             Collections.swap(selected, photoIndex, target);
             photoIndex = target;
+            collageUndo.record(before, collageState());
             updateSelectionControls();
             schedulePreview(true);
         }
@@ -1273,6 +1312,8 @@ public final class MainActivity extends Activity {
     private void updateSelectionControls() {
         boolean editing = exportCancellation == null;
         boolean canMove = editing && canPreview();
+        undoCollage.setVisibility(collageMode ? View.VISIBLE : View.GONE);
+        undoCollage.setEnabled(editing && collageUndo.canUndo());
         editorTitle.setText(collageMode ? "拼图" : "照片水印");
         navigation.setVisibility(canPreview() ? View.VISIBLE : View.GONE);
         int arrowVisibility = selected.size() > 1 ? View.VISIBLE : View.INVISIBLE;
@@ -1852,6 +1893,7 @@ public final class MainActivity extends Activity {
         private CollageLayout layout;
         private int tile = -1;
         private Uri gesturePhoto;
+        private CollageUndo.State<Uri> beforeGesture;
         private float lastX;
         private float lastY;
         private boolean dragged;
@@ -1898,9 +1940,11 @@ public final class MainActivity extends Activity {
                 float y = (event.getY() - (getHeight() - layout.height() * scale) / 2) / scale;
                 int index = layout.tileAt(x, y);
                 gesturePhoto = null;
+                beforeGesture = null;
                 if (index >= 0 && index < selected.size()) {
                     gesturePhoto = selected.get(index);
                     photoIndex = index;
+                    beforeGesture = collageState();
                     updateSelectionControls();
                 }
                 lastX = event.getX();
@@ -1931,9 +1975,12 @@ public final class MainActivity extends Activity {
                     performClick();
                 }
                 if (gesturePhoto != null && tileCrops.containsKey(gesturePhoto)) {
+                    collageUndo.record(beforeGesture, collageState());
+                    undoCollage.setEnabled(collageUndo.canUndo());
                     schedulePreview(false, 0);
                 }
                 gesturePhoto = null;
+                beforeGesture = null;
             }
             return true;
         }

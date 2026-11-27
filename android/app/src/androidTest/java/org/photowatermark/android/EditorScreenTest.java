@@ -104,12 +104,20 @@ public class EditorScreenTest {
                 View root = editor.findViewById(android.R.id.content);
                 assertTrue(control(root, "保存全部 2 张到相册").isEnabled());
                 mode(root, "拼图").performClick();
+                View undo = option(root, "撤销");
+                assertFalse(undo.isEnabled());
                 option(root, "移除选中格").performClick();
                 assertFalse(control(root, "保存拼图到相册").isEnabled());
                 assertTrue(option(root, "追加照片").isEnabled());
+                assertTrue(undo.performClick());
+                assertTrue(control(root, "保存拼图到相册").isEnabled());
+                assertFalse(undo.isEnabled());
+                option(root, "移除选中格").performClick();
                 editor.onActivityResult(MainActivity.APPEND_PHOTOS, android.app.Activity.RESULT_OK,
                         new Intent().setData(first));
                 assertTrue(control(root, "保存拼图到相册").isEnabled());
+                assertTrue(undo.performClick());
+                assertFalse(control(root, "保存拼图到相册").isEnabled());
             });
         } finally {
             instrumentation.runOnMainSync(editor::finish);
