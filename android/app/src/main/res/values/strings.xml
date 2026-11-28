@@ -5,8 +5,6 @@
     <string name="photo_position">%1$d / %2$d</string>
     <string name="photo_label">%1$s · %2$s</string>
     <string name="export_progress">正在导出 %1$d / %2$d</string>
-    <string name="photo_export_hint">%1$s 导出 · %2$s</string>
-    <string name="collage_export_hint">拼图 %1$s · %2$s</string>
     <string name="photo_size">%1$d × %2$d</string>
     <string name="saved_collage">已保存 1 张拼图 · %1$d × %2$d</string>
     <string name="downscaled_count">其中 %1$d 张按导出设置或内存预算缩小</string>

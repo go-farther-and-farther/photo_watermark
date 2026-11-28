@@ -11,8 +11,8 @@ enum EditorTool {
     }
 
     static EditorTool[] forMode(boolean collage) {
-        return collage ? new EditorTool[]{LAYOUT, BORDER, BACKGROUND, ASPECT, TEXT, FILTER}
-                : new EditorTool[]{STYLE, TEXT, FILTER};
+        return collage ? new EditorTool[]{LAYOUT, BORDER, BACKGROUND, ASPECT, TEXT, FILTER, EXPORT}
+                : new EditorTool[]{STYLE, TEXT, FILTER, EXPORT};
     }
 
     static EditorTool defaultFor(boolean collage) {
@@ -28,6 +28,6 @@ enum EditorTool {
     }
 
     static int panelHeight(int usableHeightDp, int availableHeightDp) {
-        return Math.min(availableHeightDp, Math.min(184, usableHeightDp / 4));
+        return Math.min(availableHeightDp, Math.min(144, usableHeightDp / 4));
     }
 }

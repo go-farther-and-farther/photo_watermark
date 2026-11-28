@@ -57,13 +57,21 @@ final class EditorGlyph extends Drawable {
                 canvas.drawLine(12, 5, 12, 20, paint);
                 canvas.drawLine(8, 20, 16, 20, paint);
             }
-            case FILTER, EXPORT -> {
+            case FILTER -> {
                 canvas.drawLine(4, 6, 20, 6, paint);
                 canvas.drawLine(4, 12, 20, 12, paint);
                 canvas.drawLine(4, 18, 20, 18, paint);
                 canvas.drawLine(8, 4, 8, 8, paint);
                 canvas.drawLine(15, 10, 15, 14, paint);
                 canvas.drawLine(10, 16, 10, 20, paint);
+            }
+            case EXPORT -> {
+                canvas.drawCircle(12, 12, 6.5f, paint);
+                canvas.drawCircle(12, 12, 2.5f, paint);
+                for (int tick = 0; tick < 8; tick++) {
+                    canvas.drawLine(12, 2.5f, 12, 5.5f, paint);
+                    canvas.rotate(45, 12, 12);
+                }
             }
         }
         canvas.restoreToCount(save);

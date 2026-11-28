@@ -9,8 +9,8 @@ public class EditorToolTest {
     @Test
     public void toolbarsExposeOnlyToolsThatApplyToTheMode() {
         assertArrayEquals(new EditorTool[]{EditorTool.LAYOUT, EditorTool.BORDER, EditorTool.BACKGROUND,
-                EditorTool.ASPECT, EditorTool.TEXT, EditorTool.FILTER}, EditorTool.forMode(true));
-        assertArrayEquals(new EditorTool[]{EditorTool.STYLE, EditorTool.TEXT, EditorTool.FILTER},
+                EditorTool.ASPECT, EditorTool.TEXT, EditorTool.FILTER, EditorTool.EXPORT}, EditorTool.forMode(true));
+        assertArrayEquals(new EditorTool[]{EditorTool.STYLE, EditorTool.TEXT, EditorTool.FILTER, EditorTool.EXPORT},
                 EditorTool.forMode(false));
         assertEquals(EditorTool.LAYOUT, EditorTool.defaultFor(true));
         assertEquals(EditorTool.STYLE, EditorTool.defaultFor(false));
@@ -26,7 +26,7 @@ public class EditorToolTest {
 
     @Test
     public void toolPanelLeavesMostOfAShortScreenToTheCanvas() {
-        assertEquals(184, EditorTool.panelHeight(840, 320));
+        assertEquals(144, EditorTool.panelHeight(840, 320));
         assertEquals(120, EditorTool.panelHeight(480, 260));
         assertEquals(76, EditorTool.panelHeight(304, 260));
         assertEquals(92, EditorTool.panelHeight(840, 92));
