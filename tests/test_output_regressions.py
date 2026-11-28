@@ -62,6 +62,23 @@ def test_card_template_roundtrips_and_applies_display_only_override(wm):
     assert source.height == 300
 
 
+def test_parameter_card_omits_brand_only_when_matching_logo_is_drawn(wm, tmp_path):
+    source = Image.new('RGB', (600, 400), 'white')
+    logo = tmp_path / 'nikon_logo.png'
+    Image.new('RGBA', (60, 18), 'black').save(logo)
+    missing = logo.with_name('nikon.png')
+    metadata = {'camera': 'NIKON Z 6', 'brand': 'NIKON CORPORATION'}
+    model = dict(metadata, camera='Z 6')
+    with_logo = wm.apply_parameter_card(source, metadata, '', logo_path=logo)
+    assert with_logo.tobytes() == wm.apply_parameter_card(source, model, '', logo_path=logo).tobytes()
+    assert wm.apply_parameter_card(source, metadata, '', logo_path=missing).tobytes() != (
+        wm.apply_parameter_card(source, model, '', logo_path=missing).tobytes())
+    other = logo.with_name('canon_logo.png')
+    Image.new('RGBA', (60, 18), 'black').save(other)
+    assert wm.apply_parameter_card(source, metadata, '', logo_path=other).tobytes() != (
+        wm.apply_parameter_card(source, model, '', logo_path=other).tobytes())
+
+
 def test_original_preview_bypasses_both_grade_and_parameter_card(wm, tmp_path, monkeypatch):
     source = tmp_path / 'color.png'
     Image.new('RGB', (400, 300), (130, 45, 80)).save(source)
