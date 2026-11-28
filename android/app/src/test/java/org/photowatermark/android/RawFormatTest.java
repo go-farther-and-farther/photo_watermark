@@ -9,6 +9,20 @@ import static org.junit.Assert.assertTrue;
 
 public class RawFormatTest {
     @Test
+    public void halfDevelopmentDoesNotUpscaleAnExport() {
+        assertTrue(RawFormat.useHalfSize(3904, 5200, 1081, 1440));
+        assertFalse(RawFormat.useHalfSize(3904, 5200, 2900, 3863));
+        assertFalse(RawFormat.useHalfSize(3904, 5200, 3904, 5200));
+        assertTrue(RawFormat.useHalfSize(7, 5, 4, 3));
+    }
+
+    @Test
+    public void nativeDevelopmentIsDistinctFromAnEmbeddedPreview() {
+        assertEquals(RawFormat.DecodeKind.DEVELOPED, RawFormat.decodeKind(RawFormat.DEVELOPED_MIME));
+        assertEquals(RawFormat.DecodeKind.JPEG_PREVIEW, RawFormat.decodeKind("image/jpeg"));
+    }
+
+    @Test
     public void rawJpegPreviewNeedsQuarterTurnWhenItStillMatchesTheRawAxes() {
         assertTrue(RawFormat.needsPreviewAxisSwap("image/jpeg", ExifInterface.ORIENTATION_ROTATE_90,
                 6048, 4024, 6048, 4024));

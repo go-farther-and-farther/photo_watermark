@@ -37,11 +37,11 @@ final class PhotoLibrary {
         }
     }
 
-    static final String RAW_NOTE = "拼图中的 RAW 由系统解码";
+    static final String RAW_NOTE = "拼图包含 RAW · 可在逐张模式查看像素来源";
 
     static final class UnreadableRawException extends IOException {
         UnreadableRawException(IOException cause) {
-            super("系统无法读取这张 RAW，可先在电脑端显影再导入", cause);
+            super("无法显影或读取这张 RAW，可先在电脑端转成 JPEG 再导入", cause);
         }
     }
 
@@ -124,6 +124,15 @@ final class PhotoLibrary {
 
     private static Bitmap decodeBitmap(ContentResolver resolver, Uri uri, boolean raw, ExifInterface rawExif,
                                        DecodeSizeSelector selector) throws IOException {
+        if (raw) {
+            try {
+                Bitmap developed = NativeRaw.read(resolver, uri,
+                        (width, height) -> selector.select(width, height, RawFormat.DEVELOPED_MIME));
+                if (developed != null) return developed;
+            } catch (IOException failure) {
+                Log.i(TAG, "RAW 显影失败，尝试系统兼容解码", failure);
+            }
+        }
         int orientation = attributeInt(rawExif, ExifInterface.TAG_ORIENTATION);
         int rawWidth = attributeInt(rawExif, ExifInterface.TAG_IMAGE_WIDTH);
         int rawHeight = attributeInt(rawExif, ExifInterface.TAG_IMAGE_LENGTH);
@@ -234,6 +243,14 @@ final class PhotoLibrary {
             Log.d(TAG, "无法读取照片名称", error);
         }
         return "照片";
+    }
+
+    static long fileSize(ContentResolver resolver, Uri uri) {
+        try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            return cursor != null && cursor.moveToFirst() && !cursor.isNull(0) ? cursor.getLong(0) : 0;
+        } catch (RuntimeException failure) {
+            return 0;
+        }
     }
 
     static Uri saveImage(ContentResolver resolver, Bitmap bitmap, String sourceName, ExportOptions options,

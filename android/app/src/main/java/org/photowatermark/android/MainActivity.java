@@ -12,18 +12,23 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.format.Formatter;
+import android.util.LruCache;
+import android.util.Size;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -59,6 +64,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -79,6 +86,8 @@ public final class MainActivity extends Activity {
     private static final int BORDER = 0xffe2dde7;
     private static final int SURFACE = 0xfffaf9f6;
     private static final int CANVAS = 0xffeeeae6;
+    private static final int VIEWFINDER = 0xff25242b;
+    private static final int ON_VIEWFINDER = 0xffe9e5ee;
     private static final int ACCENT = 0xff5345ba;
     private static final int SELECTED = 0xffebe6fb;
     private static final int WHITE = 0xffffffff;
@@ -150,10 +159,10 @@ public final class MainActivity extends Activity {
     private TextView emptyHint;
     private TextView photoLabel;
     private TextView photoDetails;
+    private ThumbnailStrip thumbnailStrip;
+    private Uri stylePreviewUri;
     private TextView exportStatus;
     private Button pick;
-    private Button previous;
-    private Button next;
     private LinearLayout navigation;
     private Button export;
     private Button exportSettings;
@@ -429,7 +438,7 @@ public final class MainActivity extends Activity {
         page.addView(modeRow, spaced(dp(44), 0));
 
         FrameLayout previewPanel = new FrameLayout(this);
-        previewPanel.setBackground(shape(CANVAS, CANVAS, 14));
+        previewPanel.setBackground(shape(VIEWFINDER, VIEWFINDER, 18));
         previewPanel.setClipToOutline(true);
         preview = new PreviewImage();
         preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -437,7 +446,7 @@ public final class MainActivity extends Activity {
         FrameLayout.LayoutParams imageParams = new FrameLayout.LayoutParams(-1, -1);
         imageParams.setMargins(dp(8), dp(8), dp(8), dp(8));
         previewPanel.addView(preview, imageParams);
-        previewMessage = text("", 15, MUTED);
+        previewMessage = text("", 15, ON_VIEWFINDER);
         previewMessage.setGravity(Gravity.CENTER);
         previewMessage.setPadding(dp(12), 0, dp(12), 0);
         previewPanel.addView(previewMessage, new FrameLayout.LayoutParams(-1, -1));
@@ -446,22 +455,27 @@ public final class MainActivity extends Activity {
         canvasParams.setMargins(dp(12), dp(8), dp(12), 0);
         page.addView(previewPanel, canvasParams);
 
+        thumbnailStrip = new ThumbnailStrip();
+        page.addView(thumbnailStrip, spaced(dp(56), 4));
+
         navigation = row();
         navigation.setPadding(dp(12), 0, dp(12), 0);
-        previous = chipButton("‹", 24);
-        previous.setContentDescription("上一张照片");
-        previous.setOnClickListener(v -> showNeighbor(-1));
-        navigation.addView(previous, new LinearLayout.LayoutParams(dp(48), dp(48)));
         photoLabel = text("未选择照片", 13, MUTED);
-        photoLabel.setGravity(Gravity.CENTER);
+        photoLabel.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         photoLabel.setSingleLine();
         photoLabel.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         photoLabel.setPadding(dp(8), 0, dp(8), 0);
-        navigation.addView(photoLabel, new LinearLayout.LayoutParams(0, dp(48), 1));
-        next = chipButton("›", 24);
-        next.setContentDescription("下一张照片");
-        next.setOnClickListener(v -> showNeighbor(1));
-        navigation.addView(next, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setGravity(Gravity.CENTER_VERTICAL);
+        info.addView(photoLabel, spaced(-2, 0));
+        photoDetails = text("", 11, MUTED);
+        photoDetails.setSingleLine();
+        photoDetails.setEllipsize(TextUtils.TruncateAt.END);
+        photoDetails.setPadding(dp(8), 0, dp(8), 0);
+        info.addView(photoDetails, spaced(-2, 1));
+        info.setOnClickListener(v -> showDetails("照片信息", photoLabel.getText() + "\n" + photoDetails.getText()));
+        navigation.addView(info, new LinearLayout.LayoutParams(0, dp(42), 1));
         originalButton = chipButton("原图", 12);
         originalButton.setContentDescription("按住查看原图");
         originalButton.setOnTouchListener((view, event) -> {
@@ -476,13 +490,8 @@ public final class MainActivity extends Activity {
             }
             return true;
         });
-        navigation.addView(originalButton, new LinearLayout.LayoutParams(dp(52), dp(48)));
-        page.addView(navigation, spaced(dp(48), 0));
-
-        photoDetails = text("", 12, MUTED);
-        photoDetails.setPadding(dp(16), 0, dp(16), dp(4));
-        photoDetails.setVisibility(View.GONE);
-        page.addView(photoDetails, spaced(-2, 0));
+        navigation.addView(originalButton, new LinearLayout.LayoutParams(dp(52), dp(42)));
+        page.addView(navigation, spaced(dp(42), 0));
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setProgressTintList(ColorStateList.valueOf(ACCENT));
@@ -492,6 +501,9 @@ public final class MainActivity extends Activity {
         LinearLayout result = row();
         result.setPadding(dp(16), 0, dp(12), 0);
         exportStatus = text("", 12, MUTED);
+        exportStatus.setSingleLine();
+        exportStatus.setEllipsize(TextUtils.TruncateAt.END);
+        exportStatus.setOnClickListener(v -> showDetails("导出详情", exportStatus.getText()));
         exportStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         result.addView(exportStatus, new LinearLayout.LayoutParams(0, -2, 1));
         shareOutputs = button("分享", false, 14);
@@ -511,6 +523,11 @@ public final class MainActivity extends Activity {
         page.requestFocus();
     }
 
+    private void showDetails(String title, CharSequence details) {
+        new AlertDialog.Builder(this).setTitle(title).setMessage(details)
+                .setPositiveButton("关闭", null).show();
+    }
+
     private void addEmptyCanvas(FrameLayout previewPanel) {
         emptyCanvas = new LinearLayout(this);
         emptyCanvas.setOrientation(LinearLayout.VERTICAL);
@@ -523,11 +540,11 @@ public final class MainActivity extends Activity {
         emptyIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         emptyCanvas.addView(emptyIcon, new LinearLayout.LayoutParams(dp(62), dp(62)));
 
-        emptyTitle = text("", 20, INK);
+        emptyTitle = text("", 20, ON_VIEWFINDER);
         emptyTitle.setTypeface(Typeface.DEFAULT_BOLD);
         emptyTitle.setGravity(Gravity.CENTER);
         emptyCanvas.addView(emptyTitle, spaced(-2, 10));
-        emptyHint = text("", 13, MUTED);
+        emptyHint = text("", 13, ON_VIEWFINDER);
         emptyHint.setGravity(Gravity.CENTER);
         emptyCanvas.addView(emptyHint, spaced(-2, 3));
 
@@ -1286,8 +1303,7 @@ public final class MainActivity extends Activity {
         schedulePreview(true);
     }
 
-    private void showNeighbor(int direction) {
-        int target = photoIndex + direction;
+    private void selectPhoto(int target) {
         if (target >= 0 && target < selected.size()) {
             photoIndex = target;
             updateSelectionControls();
@@ -1312,25 +1328,21 @@ public final class MainActivity extends Activity {
     private void updateSelectionControls() {
         boolean editing = exportCancellation == null;
         boolean canMove = editing && canPreview();
+        int selectionLimit = collageMode ? CollageLayout.MAX_PHOTOS : MAX_SELECTION;
+        thumbnailStrip.update(selected, photoIndex, editing, selectionLimit);
+        toolScroll.requestLayout();
         undoCollage.setVisibility(collageMode ? View.VISIBLE : View.GONE);
         undoCollage.setEnabled(editing && collageUndo.canUndo());
         editorTitle.setText(collageMode ? "拼图" : "照片水印");
         navigation.setVisibility(canPreview() ? View.VISIBLE : View.GONE);
-        int arrowVisibility = selected.size() > 1 ? View.VISIBLE : View.INVISIBLE;
-        previous.setVisibility(arrowVisibility);
-        next.setVisibility(arrowVisibility);
         pick.setEnabled(editing);
-        previous.setEnabled(canMove && photoIndex > 0);
-        next.setEnabled(canMove && photoIndex + 1 < selected.size());
-        previous.setContentDescription(collageMode ? "选中前一格" : "上一张照片");
-        next.setContentDescription(collageMode ? "选中后一格" : "下一张照片");
         orderActions.setVisibility(collageMode && canPreview() ? View.VISIBLE : View.GONE);
         appendPhotos.setEnabled(editing && selected.size() < CollageLayout.MAX_PHOTOS);
         removePhoto.setEnabled(editing && !selected.isEmpty());
         replacePhoto.setEnabled(collageMode && canMove);
         resetCrop.setEnabled(collageMode && canMove && tileCrops.containsKey(selected.get(photoIndex)));
-        moveEarlier.setEnabled(previous.isEnabled());
-        moveLater.setEnabled(next.isEnabled());
+        moveEarlier.setEnabled(canMove && photoIndex > 0);
+        moveLater.setEnabled(canMove && photoIndex + 1 < selected.size());
         originalButton.setEnabled(canMove);
         for (Map.Entry<WatermarkRenderer.Style, Button> entry : styleCards.entrySet()) {
             entry.getValue().setEnabled(editing);
@@ -1459,7 +1471,7 @@ public final class MainActivity extends Activity {
             emptyIcon.setImageDrawable(new EditorGlyph(EditorTool.defaultFor(collageMode), ACCENT, dp(36)));
             emptyTitle.setText(collageMode ? "开始拼图" : "给照片加水印");
             emptyHint.setText(collageMode ? (selected.isEmpty() ? "选择 2–9 张照片"
-                    : getString(R.string.collage_count, selected.size())) : "可从文件导入系统支持的 RAW");
+                    : getString(R.string.collage_count, selected.size())) : "可从相册或文件导入照片");
             emptyCanvas.setVisibility(View.VISIBLE);
             previewMessage.setVisibility(View.GONE);
             if (!collageMode) {
@@ -1488,6 +1500,7 @@ public final class MainActivity extends Activity {
             return;
         }
         Uri uri = selected.get(photoIndex);
+        boolean refreshStyleCards = !uri.equals(stylePreviewUri);
         String position = photoPosition();
         WatermarkRenderer.Style currentStyle = originalPreview ? WatermarkRenderer.Style.NONE : style;
         WatermarkRenderer.TextOptions text = currentTextOptions();
@@ -1509,10 +1522,13 @@ public final class MainActivity extends Activity {
                 if (cachedPhoto.raw()) {
                     caption = "RAW · " + caption;
                     String rawInfo = cachedPhoto.decodeKind().label + " · " + cachedPhoto.decodedWidth() + " × "
-                            + cachedPhoto.decodedHeight() + " · " + cachedPhoto.decodeMs() + " ms";
+                            + cachedPhoto.decodedHeight() + "\n解码耗时 " + cachedPhoto.decodeMs() + " ms";
                     details = details.isEmpty() ? rawInfo : rawInfo + "\n" + details;
                 }
                 publishPreview(revision, image, caption, details, null);
+                if (refreshStyleCards && revision == previewRevision) {
+                    publishStyleCards(uri, revision, text);
+                }
             } catch (OutOfMemoryError error) {
                 showPreviewError(revision, "可用内存不足，无法生成预览");
             } catch (PhotoLibrary.UnreadableRawException | IllegalArgumentException error) {
@@ -1522,6 +1538,41 @@ public final class MainActivity extends Activity {
             }
         }, null);
         worker.execute(previewTask);
+    }
+
+    private void publishStyleCards(Uri uri, int revision, WatermarkRenderer.TextOptions options) {
+        EnumMap<WatermarkRenderer.Style, Bitmap> cards = new EnumMap<>(WatermarkRenderer.Style.class);
+        try {
+            Bitmap source = cachedPhoto.bitmap();
+            int[] size = WatermarkRules.fitInside(source.getWidth(), source.getHeight(), dp(112));
+            Bitmap small = Bitmap.createScaledBitmap(source, size[0], size[1], true);
+            try {
+                PhotoLibrary.Photo photo = new PhotoLibrary.Photo(small, cachedPhoto.metadata(),
+                        (long) size[0] * size[1]);
+                for (WatermarkRenderer.Style style : styles) {
+                    if (revision != previewRevision) break;
+                    cards.put(style, renderer.render(photo, style, "", ColorAdjustments.DEFAULT, options));
+                }
+            } finally {
+                if (small != source) small.recycle();
+            }
+        } catch (RuntimeException | OutOfMemoryError ignored) {
+            // 主预览已经可用，样式小图失败时继续显示现有示意图。
+        }
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || revision != previewRevision) {
+                cards.values().forEach(Bitmap::recycle);
+                return;
+            }
+            stylePreviewUri = uri;
+            for (Map.Entry<WatermarkRenderer.Style, Bitmap> entry : cards.entrySet()) {
+                Bitmap bitmap = entry.getValue();
+                float scale = Math.min((float) dp(60) / bitmap.getWidth(), (float) dp(43) / bitmap.getHeight());
+                BitmapDrawable drawable = new BitmapDrawable(getResources(), bitmap);
+                drawable.setBounds(0, 0, Math.round(bitmap.getWidth() * scale), Math.round(bitmap.getHeight() * scale));
+                styleCards.get(entry.getKey()).setCompoundDrawables(null, drawable, null, null);
+            }
+        });
     }
 
     private CollageRenderer.Edit collageEdit(int edge, String userText, ColorAdjustments color) {
@@ -1661,7 +1712,7 @@ public final class MainActivity extends Activity {
                 summary = "已取消拼图导出";
             } else {
                 saved = PhotoLibrary.saveImage(getContentResolver(), image, "拼图", options, Collections.emptyMap());
-                summary = getString(R.string.saved_collage, image.getWidth(), image.getHeight())
+                summary = getString(R.string.saved_collage, image.getWidth(), image.getHeight()) + fileSizeLabel(saved)
                         + (photos.stream().anyMatch(uri -> PhotoLibrary.isRaw(getContentResolver(), uri,
                         PhotoLibrary.displayName(getContentResolver(), uri))) ? "\n" + PhotoLibrary.RAW_NOTE : "")
                         + "\n相册 · " + PhotoLibrary.ALBUM_NAME;
@@ -1751,12 +1802,18 @@ public final class MainActivity extends Activity {
         }
         String summary = (cancellation.get() ? "已取消 · " : "")
                 + "已保存 " + completed + " 张"
-                + (completed == 1 ? " · " + lastSize : "")
+                + (rawKinds.contains(RawFormat.DecodeKind.JPEG_PREVIEW) ? " · 含内嵌 JPEG" : "")
+                + (completed == 1 ? " · " + lastSize + fileSizeLabel(resultBatch.outputs.get(0)) : "")
                 + (failed > 0 ? "，失败 " + failed + " 张" : "")
                 + reductionNote
                 + rawInfo
                 + (completed > 0 ? "\n相册 · " + PhotoLibrary.ALBUM_NAME : "");
         finishExport(cancellation, summary, resultBatch, options.format());
+    }
+
+    private String fileSizeLabel(Uri uri) {
+        long size = PhotoLibrary.fileSize(getContentResolver(), uri);
+        return size > 0 ? " · " + Formatter.formatShortFileSize(this, size) : "";
     }
 
     private String formatPixelPercent(double percent) {
@@ -1874,6 +1931,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         invalidatePreview();
+        thumbnailStrip.close();
         if (exportCancellation != null) {
             exportCancellation.set(true);
         }
@@ -2032,6 +2090,112 @@ public final class MainActivity extends Activity {
         return strip;
     }
 
+    private final class ThumbnailStrip extends HorizontalScrollView {
+        private final LinearLayout strip = row();
+        private final Button add = chipButton("＋", 24);
+        private final ArrayList<FrameLayout> tiles = new ArrayList<>();
+        private final ExecutorService loader = Executors.newSingleThreadExecutor();
+        private final LruCache<Uri, Bitmap> cache = new LruCache<>(60);
+        private List<Uri> photos = List.of();
+        private CancellationSignal loadSignal;
+        private int activeIndex = -1;
+
+        ThumbnailStrip() {
+            super(MainActivity.this);
+            setHorizontalScrollBarEnabled(false);
+            setContentDescription("已选照片");
+            setClipToPadding(false);
+            setPadding(dp(12), 0, dp(12), 0);
+            strip.setGravity(Gravity.CENTER_VERTICAL);
+            add.setContentDescription("添加照片到当前选片");
+            add.setOnClickListener(v -> pickPhotos(APPEND_PHOTOS));
+            addView(strip, new HorizontalScrollView.LayoutParams(-2, -1));
+        }
+
+        void update(List<Uri> selectedPhotos, int selectedIndex, boolean editing, int limit) {
+            setVisibility(selectedPhotos.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!photos.equals(selectedPhotos)) {
+                rebuild(selectedPhotos);
+                activeIndex = -1;
+            }
+            for (int index = 0; index < tiles.size(); index++) {
+                FrameLayout tile = tiles.get(index);
+                boolean active = index == selectedIndex;
+                tile.setSelected(active);
+                tile.setEnabled(editing);
+                tile.setBackground(shape(active ? ACCENT : CANVAS, active ? ACCENT : BORDER, 9));
+            }
+            add.setEnabled(editing && selectedPhotos.size() < limit);
+            if (selectedIndex != activeIndex && selectedIndex < tiles.size()) {
+                activeIndex = selectedIndex;
+                FrameLayout tile = tiles.get(selectedIndex);
+                post(() -> {
+                    if (tile.getParent() == strip) {
+                        int start = getScrollX();
+                        if (tile.getLeft() < start || tile.getRight() + dp(24) > start + getWidth()) {
+                            smoothScrollTo(Math.max(0, tile.getLeft() - dp(6)), 0);
+                        }
+                    }
+                });
+            }
+        }
+
+        private void rebuild(List<Uri> selectedPhotos) {
+            if (loadSignal != null) loadSignal.cancel();
+            CancellationSignal signal = new CancellationSignal();
+            loadSignal = signal;
+            photos = List.copyOf(selectedPhotos);
+            strip.removeAllViews();
+            tiles.clear();
+            for (int index = 0; index < photos.size(); index++) {
+                int position = index;
+                FrameLayout tile = new FrameLayout(MainActivity.this);
+                tile.setPadding(dp(3), dp(3), dp(3), dp(3));
+                tile.setFocusable(true);
+                tile.setContentDescription("查看第 " + (index + 1) + " 张照片");
+                tile.setOnClickListener(v -> selectPhoto(position));
+                TextView fallback = text(Integer.toString(index + 1), 12, MUTED);
+                fallback.setGravity(Gravity.CENTER);
+                tile.addView(fallback, new FrameLayout.LayoutParams(-1, -1));
+                ImageView image = new ImageView(MainActivity.this);
+                image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                tile.addView(image, new FrameLayout.LayoutParams(-1, -1));
+                Uri uri = photos.get(index);
+                Bitmap cached = cache.get(uri);
+                if (cached != null) {
+                    image.setImageBitmap(cached);
+                } else {
+                    loader.execute(() -> loadThumbnail(uri, image, signal));
+                }
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(52), dp(48));
+                params.rightMargin = dp(6);
+                strip.addView(tile, params);
+                tiles.add(tile);
+            }
+            strip.addView(add, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
+
+        private void loadThumbnail(Uri uri, ImageView image, CancellationSignal signal) {
+            if (signal.isCanceled()) return;
+            try {
+                Bitmap thumbnail = getContentResolver().loadThumbnail(uri, new Size(112, 112), signal);
+                cache.put(uri, thumbnail);
+                image.post(() -> {
+                    if (!signal.isCanceled()) image.setImageBitmap(thumbnail);
+                });
+            } catch (IOException | RuntimeException ignored) {
+                // 提供方没有缩略图时，继续用编号定位。
+            }
+        }
+
+        void close() {
+            if (loadSignal != null) loadSignal.cancel();
+            loader.shutdownNow();
+            cache.evictAll();
+        }
+    }
+
     private final class ToolPanelScroll extends ScrollView {
         private int viewportHeight = getResources().getConfiguration().screenHeightDp;
 
@@ -2051,7 +2215,8 @@ public final class MainActivity extends Activity {
             int available = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
                     ? Integer.MAX_VALUE : (int) (MeasureSpec.getSize(heightSpec) / density);
             int limit = dp(EditorTool.panelHeight(viewportHeight, available));
-            super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST));
+            int mode = canPreview() ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST;
+            super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(limit, mode));
         }
     }
 

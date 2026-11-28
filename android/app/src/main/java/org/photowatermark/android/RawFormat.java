@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Set;
 
 final class RawFormat {
+    static final String DEVELOPED_MIME = "image/x-photo-watermark-developed";
     private static final Set<String> EXTENSIONS = Set.of(
             "dng", "nef", "nrw", "arw", "cr2", "cr3", "raf", "orf", "rw2", "pef", "srw");
     private static final Set<String> MIME_TYPES = Set.of(
@@ -17,7 +18,8 @@ final class RawFormat {
     private RawFormat() {}
 
     enum DecodeKind {
-        NONE(""), DNG("RAW · DNG 显影（系统）"), JPEG_PREVIEW("RAW · 系统返回 JPEG 预览"),
+        NONE(""), DEVELOPED("RAW · 传感器显影"), DNG("RAW · DNG 显影（系统）"),
+        JPEG_PREVIEW("RAW · 内嵌 JPEG 预览"),
         SYSTEM("RAW · 系统解码，像素来源未确认");
 
         final String label;
@@ -28,10 +30,17 @@ final class RawFormat {
     }
 
     static DecodeKind decodeKind(String decodedMime) {
+        if (DEVELOPED_MIME.equals(decodedMime)) {
+            return DecodeKind.DEVELOPED;
+        }
         if ("image/x-adobe-dng".equals(decodedMime)) {
             return DecodeKind.DNG;
         }
         return "image/jpeg".equals(decodedMime) ? DecodeKind.JPEG_PREVIEW : DecodeKind.SYSTEM;
+    }
+
+    static boolean useHalfSize(int width, int height, int targetWidth, int targetHeight) {
+        return targetWidth <= (width + 1) / 2 && targetHeight <= (height + 1) / 2;
     }
 
     static boolean needsPreviewAxisSwap(String mime, int orientation, int rawWidth, int rawHeight,
