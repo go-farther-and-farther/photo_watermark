@@ -534,11 +534,13 @@ def test_main_stays_visible_and_responsive_during_processing(monkeypatch, tmp_pa
     release = threading.Event()
     started = threading.Event()
     calls = []
+    export_settings = []
 
     original = pw.process_single_image
 
     def process(input_path, *args, **kwargs):
         calls.append(input_path)
+        export_settings.append((args[2], kwargs.get('quality', pw.JPEG_QUALITY)))
         started.set()
         release.wait(3)
         return original(input_path, *args, **kwargs)
@@ -557,6 +559,8 @@ def test_main_stays_visible_and_responsive_during_processing(monkeypatch, tmp_pa
         try:
             win.update()
             controls['选择照片（可多选）'].invoke()
+            monkeypatch.setattr(pw, 'DEFAULT_TEXT', '新签名')
+            monkeypatch.setattr(pw, 'JPEG_QUALITY', 91)
             start.invoke()
             assert started.wait(2)
             win.update()
@@ -564,6 +568,7 @@ def test_main_stays_visible_and_responsive_during_processing(monkeypatch, tmp_pa
             assert start.instate(['disabled'])
             start.invoke()
             assert calls == [str(photo)]
+            assert export_settings == [('新签名', 91)]
             release.set()
             deadline = time.monotonic() + 2
             while start.instate(['disabled']) and time.monotonic() < deadline:
@@ -577,6 +582,93 @@ def test_main_stays_visible_and_responsive_during_processing(monkeypatch, tmp_pa
 
     monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
     pw.main()
+
+
+def test_clicking_thumbnail_changes_preview_and_shortcuts_without_changing_batch(monkeypatch, tmp_path):
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+    from PIL import Image
+    import photo_watermark as pw
+    from preview_strip import PreviewStrip
+
+    paths = [tmp_path / '横图.jpg', tmp_path / '竖图.jpg']
+    for path, size in zip(paths, ((400, 280), (280, 400))):
+        Image.new('RGB', size, 'white').save(path)
+    paths = [str(path) for path in paths]
+    calls = []
+    monkeypatch.setattr(filedialog, 'askopenfilenames', lambda **_: paths)
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    monkeypatch.setattr(pw, 'DEFAULT_STYLE', 'blur')
+    monkeypatch.setattr(pw, 'COMPRESS_MAX_EDGE', 3840)
+    monkeypatch.setattr(pw, 'JPEG_QUALITY', 95)
+    monkeypatch.setattr(pw, 'open_settings_window', lambda *a, **kw: calls.append(kw) or False)
+    monkeypatch.setattr(tk, '_default_root', None)
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+
+    def inspect(win):
+        try:
+            controls = {str(w.cget('text')): w for w in walk(win) if isinstance(w, ttk.Button)}
+            controls['选择照片（可多选）'].invoke()
+            win.update()
+            strip = next(w for w in walk(win) if isinstance(w, PreviewStrip))
+            assert strip.winfo_viewable()
+            strip.canvas.event_generate('<Button-1>', x=strip.CELL_WIDTH + 8, y=20)
+            assert win.getvar('pv_note_var').endswith('竖图.jpg')
+            controls['调整样式'].invoke()
+            controls['4K · JPEG 95'].invoke()
+            assert [(call['focus'], call['preview_photo']) for call in calls] == [
+                ('blur', paths[1]), ('output', paths[1])]
+            controls['开始处理'].invoke()
+        finally:
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except tk.TclError:
+                pass  # 「开始处理」在没有处理回调时会销毁主窗口。
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
+    assert pw.select_paths_gui()[:2] == (paths, 'blur')
+
+
+def test_focused_output_saves_only_output_controls(root, monkeypatch):
+    from tkinter import ttk
+    import photo_watermark as pw
+
+    saved_items = []
+    monkeypatch.setattr(pw, 'update_ini_value', lambda *item: saved_items.append(item) or True)
+    monkeypatch.setattr(pw, 'refresh_globals_from_ini', lambda: None)
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    root.deiconify()
+    root.update_idletasks()
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+
+    visible = []
+
+    def inspect():
+        win = next(w for w in root.winfo_children() if w.title() == 'Photo Watermark - 设置')
+        try:
+            win.update_idletasks()
+            visible.extend(w.cget('text') for w in walk(win)
+                           if isinstance(w, ttk.LabelFrame) and w.winfo_viewable())
+            next(w for w in walk(win) if isinstance(w, ttk.Button) and w.cget('text') == '保存').invoke()
+        finally:
+            if win.winfo_exists():
+                win.destroy()
+
+    root.after(100, inspect)
+    assert pw.open_settings_window(root, focus='output')
+    assert visible == ['输出设置']
+    keys = {(section, key) for section, key, _ in saved_items}
+    assert ('基础设置', 'JPEG质量') in keys and ('压缩设置', '最大边长') in keys
+    assert ('基础设置', '默认样式') not in keys
 
 
 def test_settings_small_screen_keeps_save_visible_without_changing_main_font(
@@ -664,6 +756,17 @@ def test_pick_preview_photo_accepts_raw(tmp_path):
 
     assert pw.pick_preview_photo([]) is None
     assert pw.pick_preview_photo(None) is None
+
+
+def test_preview_strip_includes_explicit_files_and_folder_photos_once(tmp_path):
+    import photo_watermark as pw
+    jpg = tmp_path / 'B.JPG'
+    raw = tmp_path / 'A.RW2'
+    jpg.touch()
+    raw.touch()
+    (tmp_path / 'notes.txt').touch()
+    assert list(pw.iter_preview_photos([tmp_path, raw, jpg])) == [str(jpg), str(raw)]
+    assert list(pw.iter_preview_photos([raw, tmp_path])) == [str(raw), str(jpg)]
 
 
 def test_preview_note_text_branches(tmp_path):

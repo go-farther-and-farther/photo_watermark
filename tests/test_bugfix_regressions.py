@@ -161,7 +161,8 @@ def _build_startup_project(tmp_path, user_ini_lines):
             shutil.copy(src, proj / fname)
     mod = proj / "modules"
     mod.mkdir(exist_ok=True)
-    for fname in ("compressor.py", "color_grade.py", "card_options.py", "raw_photo.py", "ui_common.py"):
+    for fname in ("compressor.py", "color_grade.py", "card_options.py", "parameter_card.py",
+                  "raw_photo.py", "ui_common.py"):
         src = PROJECT_ROOT / "modules" / fname
         if src.exists():
             shutil.copy(src, mod / fname)
