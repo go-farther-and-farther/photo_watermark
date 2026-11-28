@@ -13,18 +13,41 @@ apply plugin: 'com.android.application'
 android {
     namespace 'org.photowatermark.android'
     compileSdk 34
+    ndkVersion '28.2.13676358'
+    if (project.hasProperty('rawNdkPath')) {
+        ndkPath project.property('rawNdkPath')
+    }
 
     defaultConfig {
         applicationId 'org.photowatermark.android'
         minSdk 29
         targetSdk 34
-        versionCode 14
-        versionName '0.6.1'
+        versionCode 15
+        versionName '0.7.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        externalNativeBuild {
+            cmake {
+                arguments "-DLIBRAW_ARCHIVE=${rootProject.file('build/raw-deps/LibRaw-0.22.3.tar.gz').absolutePath}"
+            }
+        }
     }
 
     buildFeatures {
         buildConfig true
+    }
+
+    packagingOptions {
+        jniLibs {
+            // AGP 8.2 打包压缩的原生库，交给系统解压，兼容 16 KB 页大小。
+            useLegacyPackaging true
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
     }
 
     compileOptions {

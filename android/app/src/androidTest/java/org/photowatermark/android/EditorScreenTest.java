@@ -103,6 +103,12 @@ public class EditorScreenTest {
             instrumentation.runOnMainSync(() -> {
                 View root = editor.findViewById(android.R.id.content);
                 assertTrue(control(root, "保存全部 2 张到相册").isEnabled());
+                View secondThumbnail = control(root, "查看第 2 张照片");
+                assertTrue(secondThumbnail.isShown());
+                assertTrue(secondThumbnail.performClick());
+                assertTrue(secondThumbnail.isSelected());
+                assertTrue(control(root, "添加照片到当前选片").isShown());
+                assertTrue(control(root, "查看第 1 张照片").performClick());
                 mode(root, "拼图").performClick();
                 View undo = option(root, "撤销");
                 assertFalse(undo.isEnabled());
@@ -142,7 +148,8 @@ public class EditorScreenTest {
                 assertTrue(save.isShown());
                 assertOnlyPanel(root, EditorTool.LAYOUT);
                 assertTrue(control(root, "从画布选择照片").isShown());
-                assertFalse(control(root, "选中前一格").isShown());
+                assertTrue(find(root, view -> "查看第 1 张照片".contentEquals(
+                        view.getContentDescription() == null ? "" : view.getContentDescription())) == null);
 
                 View template = control(root, "拼图模板：主图在右");
                 assertTrue(template.performClick());

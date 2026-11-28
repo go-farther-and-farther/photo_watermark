@@ -1,0 +1,4 @@
+LibRaw 0.22.3
+对应上游源码：https://www.libraw.org/data/LibRaw-0.22.3.tar.gz
+所用源码归档的 SHA-256：789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4
+版权所有者见 COPYRIGHT，分发所选择的许可为 LICENSE.CDDL。

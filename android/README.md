@@ -1,4 +1,4 @@
-# 照片水印安卓版 0.6.1
+# 照片水印安卓版 0.7.0
 
 开发预览，支持 Android 10 及以上。一次可选最多 50 张照片，逐张预览并批量导出。选图时可选择相册，或从文件导入 JPEG、PNG 和系统可读取的相机 RAW。成品保存到系统相册的「照片水印」，保存后可以打开系统分享面板。签名和编辑、导出设置保存在设备本机。
 
@@ -12,7 +12,8 @@
 - 拼图支持 2–9 张，可用网格、横排、竖排或主图在上、在左、在右。「照片组合」改变照片格子的宽高，可选随布局、1:1、4:5、9:16、16:9、3:2、2:3。「成品画布」可以随组合，也可以锁定导出的整体宽高比例。选中格子后可调整顺序，主图布局的第一张是大图。
 - 拼图可以直接拖动一格的构图、双指缩放，或在「布局」中替换该格的图片和重置构图。
 - 逐张和拼图共用调色。光线和色彩滑杆可以单项复位，橙红、绿叶、蓝天可以分开调色相、饱和度和明度。按住「原图」可对照未调色的画面。
-- RAW 由 Android 系统解码。逐张预览根据解码器返回的格式，区分 DNG 显影、JPEG 预览和来源未确认的系统解码，并显示解码尺寸和耗时。成品尺寸和导出耗时在保存后显示。
+- 编辑页使用深色画布和横向缩略图。点缩略图切换照片，末尾的「＋」追加。点照片或导出状态文字打开详情，可查像素来源、尺寸、耗时和缩小比例。
+- RAW 优先用内置 LibRaw 读取传感器数据，按相机白平衡显影为 sRGB。性能和分辨率设置决定实际导出尺寸。兼容回退会标明内嵌 JPEG 预览或系统解码。
 
 ## 导出
 
@@ -24,13 +25,15 @@
 
 ## 构建与测试
 
-用 Android Studio 打开该目录，或使用 JDK 17、Android SDK 34 和 Gradle Wrapper。
+用 Android Studio 打开该目录，或使用 JDK 17、Android SDK 34、NDK 28.2.13676358、CMake 3.22.1 和 Gradle Wrapper。
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_0.6.1.apk`。首次构建需要访问 Gradle 和 Maven 仓库。
+调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_0.7.0.apk`。首次构建需要访问 Gradle、Maven 和 LibRaw 下载站。CMake 会校验 LibRaw 下载的 SHA‑256，也可读取 `android/build/raw-deps/LibRaw-0.22.3.tar.gz` 中的同一份归档。
+
+APK 内置 LibRaw 0.22.3，采用 CDDL 1.0，许可与归属见 `assets/licenses/libraw/`。对应源码为 [LibRaw 0.22.3 原始发布包](https://www.libraw.org/data/LibRaw-0.22.3.tar.gz)，本项目用 JNI 接入该版本。
 
 徕卡本地素材目录位于仓库根目录的 `.local-watermark-assets/leica-card/`。将参考项目的 `assets/leica/89/leica.webp` 放为 `badge.webp`，`desktop_fonts/LG1056-Regular.ttf` 放为 `parameters.ttf`。Android 调试构建从这里读取，Windows 源码也使用该目录。缺少文件时使用项目已有的徕卡字标和系统字体。
 

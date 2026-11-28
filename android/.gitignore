@@ -1,4 +1,5 @@
 /.gradle/
+/app/.cxx/
 /local.properties
 /.kotlin/
 *.apk
