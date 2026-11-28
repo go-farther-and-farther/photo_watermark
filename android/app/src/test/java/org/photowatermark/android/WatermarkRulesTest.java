@@ -73,6 +73,17 @@ public class WatermarkRulesTest {
     }
 
     @Test
+    public void parameterCardOmitsOnlyTheBrandAlreadyShownByTheWordmark() {
+        assertEquals("Z 6", WatermarkRules.cardCameraLabel("NIKON Z 6", "NIKON CORPORATION", "nikon"));
+        assertEquals("Z 6", WatermarkRules.cardCameraLabel("Nikon Z 6", "", "nikon"));
+        assertEquals("", WatermarkRules.cardCameraLabel("Nikon", "Nikon", "nikon"));
+        assertEquals("NIKON Z 6", WatermarkRules.cardCameraLabel("NIKON Z 6", "NIKON", ""));
+        assertEquals("Nikonos V", WatermarkRules.cardCameraLabel("Nikonos V", "Nikon", "nikon"));
+        assertEquals("Sony A7 V", WatermarkRules.cardCameraLabel("Sony A7 V", "Nikon", "nikon"));
+        assertEquals("X-T5", WatermarkRules.cardCameraLabel("FUJIFILM X-T5", "", "fuji"));
+    }
+
+    @Test
     public void shutterKeepsDecimalIfInverseWouldDistortIt() {
         assertEquals("0.8s", parameters(0, 0, 0.8, 0));
         assertEquals("0.4s", parameters(0, 0, 0.4, 0));
