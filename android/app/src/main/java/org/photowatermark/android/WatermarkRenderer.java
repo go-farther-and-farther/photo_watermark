@@ -198,10 +198,12 @@ final class WatermarkRenderer {
 
     private CardContent cardContent(Style style, PhotoLibrary.Metadata metadata, String signature, CardOptions options) {
         LeicaAssets leica = style == Style.LEICA_CARD ? leicaAssets() : null;
-        Bitmap badge = options.has(CardOptions.LOGO)
-                ? leica == null ? findWordmark(metadata.make(), metadata.model()) : leica.badge() : null;
+        String brand = options.has(CardOptions.LOGO) && leica == null
+                ? wordmarkBrand(metadata.make(), metadata.model()) : "";
+        Bitmap badge = leica == null ? loadWordmark(brand) : options.has(CardOptions.LOGO) ? leica.badge() : null;
         String camera = options.camera(metadata.model().isEmpty() && !options.manualCamera().isEmpty()
                 ? "" : metadata.camera());
+        camera = WatermarkRules.cardCameraLabel(camera, metadata.make(), badge == null ? "" : brand);
         String lens = options.has(CardOptions.LENS) ? metadata.shootingTags().getOrDefault("LensModel", "") : "";
         String date = options.has(CardOptions.DATE) ? metadata.shootingTags().getOrDefault("DateTimeOriginal", "") : "";
         date = date.substring(0, Math.min(date.length(), 10)).replace(':', '-');
@@ -418,26 +420,36 @@ final class WatermarkRenderer {
     }
 
     private Bitmap findWordmark(String make, String model) {
+        return loadWordmark(wordmarkBrand(make, model));
+    }
+
+    private static String wordmarkBrand(String make, String model) {
         String brand = (make + " " + model).trim().toLowerCase(Locale.ROOT);
         for (String prefix : BRANDS) {
-            if (!brand.startsWith(prefix)) {
-                continue;
+            if (brand.startsWith(prefix)) {
+                return prefix;
             }
-            String asset = prefix + ".png";
-            Bitmap bitmap = wordmarks.get(asset);
-            if (bitmap == null) {
-                try (InputStream stream = assets.open(asset)) {
-                    bitmap = BitmapFactory.decodeStream(stream);
-                    if (bitmap != null) {
-                        wordmarks.put(asset, bitmap);
-                    }
-                } catch (IOException ignored) {
-                    return null;
-                }
-            }
-            return bitmap;
         }
-        return null;
+        return "";
+    }
+
+    private Bitmap loadWordmark(String brand) {
+        if (brand.isEmpty()) {
+            return null;
+        }
+        String asset = brand + ".png";
+        Bitmap bitmap = wordmarks.get(asset);
+        if (bitmap == null) {
+            try (InputStream stream = assets.open(asset)) {
+                bitmap = BitmapFactory.decodeStream(stream);
+                if (bitmap != null) {
+                    wordmarks.put(asset, bitmap);
+                }
+            } catch (IOException ignored) {
+                return null;
+            }
+        }
+        return bitmap;
     }
 
     static void drawCollageSignature(Canvas canvas, int top, String signature, int color) {

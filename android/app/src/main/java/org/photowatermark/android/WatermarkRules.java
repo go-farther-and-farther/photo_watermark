@@ -69,6 +69,22 @@ final class WatermarkRules {
         return COMPANY_END.matcher(make.trim()).replaceFirst("").trim();
     }
 
+    static String cardCameraLabel(String camera, String make, String wordmark) {
+        if (wordmark.isEmpty()) {
+            return camera;
+        }
+        String commonBrand = "fuji".equals(wordmark) ? "FUJIFILM" : wordmark;
+        for (String brand : List.of(normalizeMake(make), commonBrand, wordmark)) {
+            int end = brand.length();
+            if (brand.regionMatches(true, 0, wordmark, 0, wordmark.length())
+                    && camera.regionMatches(true, 0, brand, 0, end)
+                    && (camera.length() == end || Character.isWhitespace(camera.charAt(end)))) {
+                return camera.substring(end).trim();
+            }
+        }
+        return camera;
+    }
+
     private static boolean positive(double value) {
         return value > 0 && Double.isFinite(value);
     }
