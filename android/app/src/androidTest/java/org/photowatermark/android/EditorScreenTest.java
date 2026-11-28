@@ -107,7 +107,7 @@ public class EditorScreenTest {
                 assertTrue(secondThumbnail.isShown());
                 assertTrue(secondThumbnail.performClick());
                 assertTrue(secondThumbnail.isSelected());
-                assertTrue(control(root, "添加照片到当前选片").isShown());
+                assertTrue(control(root, "选图选项").isShown());
                 assertTrue(control(root, "查看第 1 张照片").performClick());
                 mode(root, "拼图").performClick();
                 View undo = option(root, "撤销");
@@ -143,6 +143,14 @@ public class EditorScreenTest {
                 assertTrue(mode(root, "拼图").performClick());
                 View canvas = control(root, "照片水印预览");
                 View save = control(root, "保存拼图到相册");
+                View settings = control(root, "导出设置");
+                View collageChoice = mode(root, "拼图");
+                assertSame(collageChoice.getParent().getParent(), save.getParent());
+                int[] canvasPosition = new int[2];
+                int[] settingsPosition = new int[2];
+                canvas.getLocationOnScreen(canvasPosition);
+                settings.getLocationOnScreen(settingsPosition);
+                assertTrue(settingsPosition[1] >= canvasPosition[1] + canvas.getHeight());
                 assertTrue(canvas.isShown());
                 assertTrue(canvas.getHeight() > 0);
                 assertTrue(save.isShown());
@@ -175,7 +183,7 @@ public class EditorScreenTest {
                 assertTrue(control(root, "导出设置").performClick());
                 assertOnlyPanel(root, EditorTool.BACKGROUND);
 
-                assertTrue(mode(root, "逐张水印").performClick());
+                assertTrue(mode(root, "水印").performClick());
                 assertOnlyPanel(root, EditorTool.STYLE);
                 View art = control(root, "水印样式：艺术字体");
                 assertTrue(art.performClick());
