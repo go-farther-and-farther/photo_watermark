@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
+import android.graphics.Matrix;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
@@ -79,7 +80,8 @@ final class PhotoLibrary {
         RawFormat.DecodeKind[] kind = {RawFormat.DecodeKind.NONE};
         long begin = SystemClock.elapsedRealtime();
         boolean raw = isRaw(resolver, uri, displayName(resolver, uri));
-        Bitmap bitmap = decodeBitmap(resolver, uri, raw, (width, height, mime) -> {
+        ExifInterface exif = raw ? readExif(resolver, uri) : null;
+        Bitmap bitmap = decodeBitmap(resolver, uri, raw, exif, (width, height, mime) -> {
             dimensions[0] = width;
             dimensions[1] = height;
             kind[0] = raw ? RawFormat.decodeKind(mime) : RawFormat.DecodeKind.NONE;
@@ -87,7 +89,8 @@ final class PhotoLibrary {
         });
         long elapsed = SystemClock.elapsedRealtime() - begin;
         try {
-            return new Photo(bitmap, readMetadata(resolver, uri), (long) dimensions[0] * dimensions[1], kind[0],
+            Metadata metadata = readMetadata(raw ? exif : readExif(resolver, uri));
+            return new Photo(bitmap, metadata, (long) dimensions[0] * dimensions[1], kind[0],
                     dimensions[0], dimensions[1], elapsed);
         } catch (RuntimeException | Error failure) {
             bitmap.recycle();
@@ -97,7 +100,9 @@ final class PhotoLibrary {
 
     static Bitmap readBitmap(ContentResolver resolver, Uri uri, int maxEdge, int fillWidth, int fillHeight)
             throws IOException {
-        return decodeBitmap(resolver, uri, isRaw(resolver, uri, displayName(resolver, uri)), (width, height, mime) -> {
+        boolean raw = isRaw(resolver, uri, displayName(resolver, uri));
+        ExifInterface exif = raw ? readExif(resolver, uri) : null;
+        return decodeBitmap(resolver, uri, raw, exif, (width, height, mime) -> {
             int limit = maxEdge;
             if (fillWidth > 0 && fillHeight > 0) {
                 // 按格子的宽高估算裁切所需的解码尺寸。
@@ -117,28 +122,64 @@ final class PhotoLibrary {
         int[] select(int width, int height, String mime);
     }
 
-    private static Bitmap decodeBitmap(ContentResolver resolver, Uri uri, boolean raw, DecodeSizeSelector selector)
-            throws IOException {
-        // ImageDecoder 已处理 EXIF 方向，预览和导出都直接使用转正后的像素。
+    private static Bitmap decodeBitmap(ContentResolver resolver, Uri uri, boolean raw, ExifInterface rawExif,
+                                       DecodeSizeSelector selector) throws IOException {
+        int orientation = attributeInt(rawExif, ExifInterface.TAG_ORIENTATION);
+        int rawWidth = attributeInt(rawExif, ExifInterface.TAG_IMAGE_WIDTH);
+        int rawHeight = attributeInt(rawExif, ExifInterface.TAG_IMAGE_LENGTH);
+        boolean[] swapAxes = {false};
         try {
-            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri),
+            Bitmap bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri),
                     (decoder, info, source) -> {
                         String mime = info.getMimeType();
                         if (!raw && !"image/jpeg".equals(mime) && !"image/png".equals(mime)) {
                             throw new IllegalArgumentException("可导入 JPEG、PNG 或系统支持的 RAW");
                         }
-                        int[] size = selector.select(info.getSize().getWidth(), info.getSize().getHeight(), mime);
-                        decoder.setTargetSize(size[0], size[1]);
+                        int width = info.getSize().getWidth();
+                        int height = info.getSize().getHeight();
+                        // 系统解出的内嵌 JPEG 可能没有继承 RAW 容器的方向。
+                        boolean swap = raw && RawFormat.needsPreviewAxisSwap(mime, orientation,
+                                rawWidth, rawHeight, width, height);
+                        swapAxes[0] = swap;
+                        int[] size = swap ? selector.select(height, width, mime)
+                                : selector.select(width, height, mime);
+                        if (swap) {
+                            decoder.setTargetSize(size[1], size[0]);
+                        } else {
+                            decoder.setTargetSize(size[0], size[1]);
+                        }
                         decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                         decoder.setMutableRequired(true);
                         decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
                     });
+            return swapAxes[0] ? orientRawPreview(bitmap, orientation) : bitmap;
         } catch (IOException error) {
             if (raw) {
                 throw new UnreadableRawException(error);
             }
             throw error;
         }
+    }
+
+    static Bitmap orientRawPreview(Bitmap bitmap, int orientation) {
+        Matrix transform = new Matrix();
+        switch (orientation) {
+            case ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> transform.setRotate(90);
+            case ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> transform.setRotate(-90);
+            default -> { return bitmap; }
+        }
+        if (orientation == ExifInterface.ORIENTATION_TRANSPOSE || orientation == ExifInterface.ORIENTATION_TRANSVERSE) {
+            transform.postScale(-1, 1);
+        }
+        try {
+            return Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), transform, false);
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private static int attributeInt(ExifInterface exif, String tag) {
+        return exif == null ? 0 : exif.getAttributeInt(tag, 0);
     }
 
     static boolean isRaw(ContentResolver resolver, Uri uri, String name) {
@@ -153,23 +194,26 @@ final class PhotoLibrary {
         }
     }
 
-    private static Metadata readMetadata(ContentResolver resolver, Uri uri) {
+    private static ExifInterface readExif(ContentResolver resolver, Uri uri) {
         try (InputStream stream = resolver.openInputStream(uri)) {
-            if (stream == null) {
-                return Metadata.EMPTY;
-            }
-            ExifInterface exif = new ExifInterface(stream);
-            return new Metadata(value(exif, ExifInterface.TAG_MAKE), value(exif, ExifInterface.TAG_MODEL),
-                    WatermarkRules.parameters(
-                            exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0),
-                            exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0),
-                            exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0),
-                            exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0)),
-                    PhotoExif.collect(exif::getAttribute));
+            return stream == null ? null : new ExifInterface(stream);
         } catch (IOException | RuntimeException error) {
             Log.d(TAG, "照片元数据不可用", error);
+            return null;
+        }
+    }
+
+    private static Metadata readMetadata(ExifInterface exif) {
+        if (exif == null) {
             return Metadata.EMPTY;
         }
+        return new Metadata(value(exif, ExifInterface.TAG_MAKE), value(exif, ExifInterface.TAG_MODEL),
+                WatermarkRules.parameters(
+                        exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0),
+                        exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0),
+                        exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0),
+                        exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0)),
+                PhotoExif.collect(exif::getAttribute));
     }
 
     private static String value(ExifInterface exif, String tag) {

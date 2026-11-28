@@ -1,5 +1,7 @@
 package org.photowatermark.android;
 
+import androidx.exifinterface.media.ExifInterface;
+
 import java.util.Locale;
 import java.util.Set;
 
@@ -30,6 +32,16 @@ final class RawFormat {
             return DecodeKind.DNG;
         }
         return "image/jpeg".equals(decodedMime) ? DecodeKind.JPEG_PREVIEW : DecodeKind.SYSTEM;
+    }
+
+    static boolean needsPreviewAxisSwap(String mime, int orientation, int rawWidth, int rawHeight,
+                                        int decodedWidth, int decodedHeight) {
+        // 方向要求交换横纵轴，且系统返回的轴向与未转正的 RAW 一致，才补做变换。
+        return "image/jpeg".equals(mime)
+                && orientation >= ExifInterface.ORIENTATION_TRANSPOSE
+                && orientation <= ExifInterface.ORIENTATION_ROTATE_270
+                && rawWidth > 0 && rawHeight > 0 && rawWidth != rawHeight
+                && Integer.compare(rawWidth, rawHeight) == Integer.compare(decodedWidth, decodedHeight);
     }
 
     static boolean matches(String filename, String mime) {
