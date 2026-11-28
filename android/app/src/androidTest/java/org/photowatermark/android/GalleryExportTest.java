@@ -24,6 +24,30 @@ import static org.junit.Assert.assertTrue;
 
 public class GalleryExportTest {
     @Test
+    public void rawOrientationCorrectsPixelsBeforeWatermarkRendering() {
+        Bitmap horizontal = Bitmap.createBitmap(80, 48, Bitmap.Config.ARGB_8888);
+        horizontal.eraseColor(Color.BLUE);
+        new android.graphics.Canvas(horizontal).drawRect(0, 0, 40, 48,
+                paint(Color.RED));
+        Bitmap upright = PhotoLibrary.orientRawPreview(horizontal, ExifInterface.ORIENTATION_ROTATE_270);
+        try {
+            assertEquals(48, upright.getWidth());
+            assertEquals(80, upright.getHeight());
+            assertEquals(Color.BLUE, upright.getPixel(24, 20));
+            assertEquals(Color.RED, upright.getPixel(24, 60));
+            assertTrue(horizontal.isRecycled());
+        } finally {
+            upright.recycle();
+        }
+    }
+
+    private static android.graphics.Paint paint(int color) {
+        android.graphics.Paint paint = new android.graphics.Paint();
+        paint.setColor(color);
+        return paint;
+    }
+
+    @Test
     public void leicaCardUsesTheLocalBadgeWhenPackaged() throws IOException {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String[] packs = context.getAssets().list("leica-card");
