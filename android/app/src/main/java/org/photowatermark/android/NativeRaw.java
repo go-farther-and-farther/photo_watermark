@@ -75,16 +75,36 @@ final class NativeRaw {
         if (handle == 0) throw new IOException("无法打开 RAW 传感器数据");
         try {
             int[] target = selector.select(source[0], source[1]);
-            Bitmap bitmap = Bitmap.createBitmap(target[0], target[1], Bitmap.Config.ARGB_8888);
+            boolean half = RawFormat.useHalfSize(source[0], source[1], target[0], target[1]);
             try {
-                develop(handle, bitmap, RawFormat.useHalfSize(source[0], source[1], target[0], target[1]));
-                return bitmap;
-            } catch (IOException | RuntimeException | Error failure) {
-                bitmap.recycle();
-                throw failure;
+                return developOnce(handle, target, half);
+            } catch (OutOfMemoryError failure) {
+                // 半尺寸仍不足（预览大多是这种情况），重试同样会失败，直接抛出。
+                if (half) throw failure;
+                Log.i("NativeRaw", "RAW 全尺寸显影内存不足，改用半尺寸重试", failure);
             }
         } finally {
             close(handle);
+        }
+        // LibRaw 失败后内部已回收，必须对同一个 fd 重新 open 再试。
+        handle = open(descriptor.getFd(), source);
+        if (handle == 0) throw new IOException("无法打开 RAW 传感器数据");
+        try {
+            int[] target = RawFormat.developTarget(source[0], source[1], selector.select(source[0], source[1]), true);
+            return developOnce(handle, target, true);
+        } finally {
+            close(handle);
+        }
+    }
+
+    private static Bitmap developOnce(long handle, int[] target, boolean half) throws IOException {
+        Bitmap bitmap = Bitmap.createBitmap(target[0], target[1], Bitmap.Config.ARGB_8888);
+        try {
+            develop(handle, bitmap, half);
+            return bitmap;
+        } catch (IOException | RuntimeException | Error failure) {
+            bitmap.recycle();
+            throw failure;
         }
     }
 

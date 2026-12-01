@@ -129,7 +129,7 @@ final class PhotoLibrary {
                 Bitmap developed = NativeRaw.read(resolver, uri,
                         (width, height) -> selector.select(width, height, RawFormat.DEVELOPED_MIME));
                 if (developed != null) return developed;
-            } catch (IOException failure) {
+            } catch (IOException | OutOfMemoryError failure) {
                 Log.i(TAG, "RAW 显影失败，尝试系统兼容解码", failure);
             }
         }

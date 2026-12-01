@@ -28,7 +28,7 @@ git tag -a v2.2.2 -m "v2.2.2 ..." && git push origin v2.2.2
 ## 代码与测试
 
 - 解释器：`py -3`（系统 Python 3.12，装了 rawpy/cv2/tifffile/piexif；仓库 `.venv` 里没有 rawpy）
-- 提交前跑全量：`py -3 -m pytest -q`（当前 442 项；GUI 项建议用独立桌面跑，
+- 提交前跑全量：`py -3 -m pytest -q`（当前 475 项；GUI 项建议用独立桌面跑，
   见 `分析输出/后台全量测试.py`）
 - 注释、docstring、提交信息一律中文；提交信息写清"改了什么 + 为什么 + 实测数据"
 - 新功能配单测，放在 `tests/`，用合成数据，不依赖真实 RAW

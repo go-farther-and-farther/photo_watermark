@@ -43,6 +43,14 @@ final class RawFormat {
         return targetWidth <= (width + 1) / 2 && targetHeight <= (height + 1) / 2;
     }
 
+    /** 强制半尺寸显影时，把目标限制在传感器长边的一半以内，避免拿半尺寸输出再放大。 */
+    static int[] developTarget(int sourceWidth, int sourceHeight, int[] target, boolean forceHalf) {
+        if (!forceHalf) {
+            return target;
+        }
+        return WatermarkRules.fitInside(target[0], target[1], (Math.max(sourceWidth, sourceHeight) + 1) / 2);
+    }
+
     static boolean needsPreviewAxisSwap(String mime, int orientation, int rawWidth, int rawHeight,
                                         int decodedWidth, int decodedHeight) {
         // 方向要求交换横纵轴，且系统返回的轴向与未转正的 RAW 一致，才补做变换。
