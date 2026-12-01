@@ -23,6 +23,9 @@ final class NativeRaw {
         int[] select(int width, int height);
     }
 
+    // 显影结果和真正生效的显影参数；相机白平衡无效时色温色偏没有生效，留给 8 位引擎。
+    record Developed(Bitmap bitmap, RawDevelop applied) {}
+
     private static boolean loadLibrary() {
         try {
             System.loadLibrary("photo_watermark_raw");
@@ -33,12 +36,13 @@ final class NativeRaw {
         }
     }
 
-    static Bitmap read(ContentResolver resolver, Uri uri, TargetSize selector) throws IOException {
+    static Developed read(ContentResolver resolver, Uri uri, TargetSize selector,
+                          RawDevelop develop) throws IOException {
         if (!AVAILABLE) return null;
         try (ParcelFileDescriptor descriptor = resolver.openFileDescriptor(uri, "r", new CancellationSignal())) {
             if (descriptor == null) throw new IOException("无法打开 RAW");
             if (descriptor.getStatSize() > 0) {
-                return readDescriptor(descriptor, selector);
+                return readDescriptor(descriptor, selector, develop);
             }
         }
 
@@ -58,7 +62,7 @@ final class NativeRaw {
             }
             try (ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(cached,
                     ParcelFileDescriptor.MODE_READ_ONLY)) {
-                return readDescriptor(descriptor, selector);
+                return readDescriptor(descriptor, selector, develop);
             }
         } finally {
             try {
@@ -69,15 +73,22 @@ final class NativeRaw {
         }
     }
 
-    private static Bitmap readDescriptor(ParcelFileDescriptor descriptor, TargetSize selector) throws IOException {
+    private static Developed readDescriptor(ParcelFileDescriptor descriptor, TargetSize selector,
+                                            RawDevelop develop) throws IOException {
         int[] source = new int[2];
         long handle = open(descriptor.getFd(), source);
         if (handle == 0) throw new IOException("无法打开 RAW 传感器数据");
+        float[] camera = new float[4];
+        boolean hasCamera = multipliers(handle, camera);
+        int temperature = hasCamera ? develop.temperature() : 0;
+        int tint = hasCamera ? develop.tint() : 0;
+        RawDevelop applied = new RawDevelop(develop.exposure(), temperature, tint, develop.recoverHighlights());
+        float[] userMul = hasCamera ? RawDevelop.multipliers(camera, temperature, tint) : null;
         try {
             int[] target = selector.select(source[0], source[1]);
             boolean half = RawFormat.useHalfSize(source[0], source[1], target[0], target[1]);
             try {
-                return developOnce(handle, target, half);
+                return developOnce(handle, target, half, applied, userMul);
             } catch (OutOfMemoryError failure) {
                 // 半尺寸仍不足（预览大多是这种情况），重试同样会失败，直接抛出。
                 if (half) throw failure;
@@ -91,17 +102,18 @@ final class NativeRaw {
         if (handle == 0) throw new IOException("无法打开 RAW 传感器数据");
         try {
             int[] target = RawFormat.developTarget(source[0], source[1], selector.select(source[0], source[1]), true);
-            return developOnce(handle, target, true);
+            return developOnce(handle, target, true, applied, userMul);
         } finally {
             close(handle);
         }
     }
 
-    private static Bitmap developOnce(long handle, int[] target, boolean half) throws IOException {
+    private static Developed developOnce(long handle, int[] target, boolean half, RawDevelop applied,
+                                         float[] userMul) throws IOException {
         Bitmap bitmap = Bitmap.createBitmap(target[0], target[1], Bitmap.Config.ARGB_8888);
         try {
-            develop(handle, bitmap, half);
-            return bitmap;
+            develop(handle, bitmap, half, applied.exposureMultiplier(), userMul, applied.recoverHighlights());
+            return new Developed(bitmap, applied);
         } catch (IOException | RuntimeException | Error failure) {
             bitmap.recycle();
             throw failure;
@@ -109,6 +121,8 @@ final class NativeRaw {
     }
 
     private static native long open(int fd, int[] dimensions) throws IOException;
-    private static native void develop(long handle, Bitmap output, boolean halfSize) throws IOException;
+    private static native boolean multipliers(long handle, float[] out);
+    private static native void develop(long handle, Bitmap output, boolean halfSize, float exposure,
+                                       float[] userMul, boolean recoverHighlights) throws IOException;
     private static native void close(long handle);
 }

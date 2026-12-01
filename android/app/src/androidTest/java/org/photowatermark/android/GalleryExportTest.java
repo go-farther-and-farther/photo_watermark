@@ -121,7 +121,7 @@ public class GalleryExportTest {
             source = PhotoLibrary.saveImage(resolver, input, "自动测试_无机型", ExportOptions.DEFAULT, Map.of(
                     "ExposureTime", "1/250", "FNumber", "6/5", "FocalLength", "50/1",
                     "PhotographicSensitivity", "100"));
-            try (PhotoLibrary.Photo photo = PhotoLibrary.read(resolver, source, 960)) {
+            try (PhotoLibrary.Photo photo = PhotoLibrary.read(resolver, source, 960, RawDevelop.NONE)) {
                 assertEquals("", photo.metadata().camera());
                 assertEquals("50mm  f/1.2  1/250s  ISO 100", photo.metadata().parameters());
                 Bitmap result = new WatermarkRenderer(context.getAssets()).render(photo,
@@ -158,7 +158,7 @@ public class GalleryExportTest {
         try {
             source = PhotoLibrary.saveImage(resolver, input, "自动测试_输入", ExportOptions.DEFAULT, originalTags);
             try (PhotoLibrary.Photo photo = PhotoLibrary.readForExport(resolver, source,
-                    ExportSizing.Frame.STRIP, 32L * 1024 * 1024, 12000)) {
+                    ExportSizing.Frame.STRIP, 32L * 1024 * 1024, 12000, RawDevelop.NONE)) {
                 assertEquals(0.0, photo.pixelReductionPercent(), .001);
                 Bitmap result = new WatermarkRenderer(context.getAssets()).render(photo,
                         WatermarkRenderer.Style.STRIP, "自动测试", ColorAdjustments.DEFAULT,
@@ -177,7 +177,7 @@ public class GalleryExportTest {
                 }
             }
             try (PhotoLibrary.Photo smaller = PhotoLibrary.readForExport(resolver, source,
-                    ExportSizing.Frame.STRIP, 32L * 1024 * 1024, 160)) {
+                    ExportSizing.Frame.STRIP, 32L * 1024 * 1024, 160, RawDevelop.NONE)) {
                 assertEquals(120, smaller.bitmap().getWidth());
                 assertEquals(160, smaller.bitmap().getHeight());
                 assertEquals(75.0, smaller.pixelReductionPercent(), .001);

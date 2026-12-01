@@ -17,11 +17,11 @@ final class CollageRenderer {
     private CollageRenderer() {}
 
     record Edit(CollageLayout layout, String signature, boolean fill, ColorAdjustments color,
-                CollageLayout.Paper paper, Map<Uri, CollageLayout.Crop> crops) {}
+                CollageLayout.Paper paper, Map<Uri, CollageLayout.Crop> crops, RawDevelop develop) {}
 
     private record DecodeSize(int edge, int fillWidth, int fillHeight) {}
 
-    record DecodedTile(Bitmap bitmap, DecodeSize size) {}
+    record DecodedTile(Bitmap bitmap, DecodeSize size, RawDevelop develop) {}
 
     static Bitmap render(ContentResolver resolver, List<Uri> photos, Edit edit,
                          Map<Uri, DecodedTile> previewTiles, BooleanSupplier cancelled) throws IOException {
@@ -34,8 +34,6 @@ final class CollageRenderer {
             Paint background = new Paint();
             background.setColor(edit.paper().tile);
             Paint imagePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
-            WatermarkRenderer.applyColor(imagePaint, edit.color());
-            int[] curve = edit.color().toneCurve();
             int maxEdge = Math.max(layout.width(), layout.height());
             for (int i = 0; i < photos.size(); i++) {
                 checkCancellation(cancelled);
@@ -48,11 +46,17 @@ final class CollageRenderer {
                 int fillHeight = fill ? Math.min(maxEdge, Math.round(tile.height() * zoom)) : 0;
                 int limit = fill ? Math.min(maxEdge, Math.max(fillWidth, fillHeight) * 2)
                         : Math.max(tile.width(), tile.height());
-                Bitmap photo = readTile(resolver, uri, new DecodeSize(limit, fillWidth, fillHeight), previewTiles, i);
+                DecodedTile decoded = readTile(resolver, uri, new DecodeSize(limit, fillWidth, fillHeight),
+                        previewTiles, i, edit.develop());
+                Bitmap photo = decoded.bitmap();
+                // 每个格子按自己解码时生效的显影参数求差：RAW 格子不叠两次，JPEG 格子的滑杆全部生效。
+                ColorAdjustments color = edit.color().over(decoded.develop());
+                WatermarkRenderer.applyColor(imagePaint, color);
                 Bitmap toned = photo;
                 try {
                     checkCancellation(cancelled);
-                    toned = WatermarkRenderer.applyTone(photo, curve, edit.color().hsl(), previewTiles == null);
+                    toned = WatermarkRenderer.applyTone(photo, color.toneCurve(), color.hsl(), color.vibrance(),
+                            previewTiles == null);
                     canvas.drawRect(tile.left(), tile.top(), tile.right(), tile.bottom(), background);
                     if (fill) {
                         canvas.drawBitmap(toned, rect(crop.source(photo.getWidth(), photo.getHeight(), tile)),
@@ -80,28 +84,31 @@ final class CollageRenderer {
         }
     }
 
-    private static Bitmap readTile(ContentResolver resolver, Uri uri, DecodeSize size,
-                                   Map<Uri, DecodedTile> previewTiles, int index) throws IOException {
+    private static DecodedTile readTile(ContentResolver resolver, Uri uri, DecodeSize size,
+                                        Map<Uri, DecodedTile> previewTiles, int index, RawDevelop develop)
+            throws IOException {
         DecodedTile cached = previewTiles == null ? null : previewTiles.get(uri);
         if (cached != null) {
             if (cached.size().equals(size)) {
-                return cached.bitmap();
+                return cached;
             }
             previewTiles.remove(uri);
             cached.bitmap().recycle();
         }
-        Bitmap bitmap;
+        NativeRaw.Developed decoded;
         try {
-            bitmap = PhotoLibrary.readBitmap(resolver, uri, size.edge(), size.fillWidth(), size.fillHeight());
+            decoded = PhotoLibrary.readBitmap(resolver, uri, size.edge(), size.fillWidth(), size.fillHeight(),
+                    develop);
         } catch (PhotoLibrary.UnreadableRawException error) {
             throw new IOException("第 " + (index + 1) + " 格 · " + error.getMessage(), error);
         } catch (IOException | IllegalArgumentException | SecurityException error) {
             throw new IOException("第 " + (index + 1) + " 格无法读取，请重新选图", error);
         }
+        DecodedTile tile = new DecodedTile(decoded.bitmap(), size, decoded.applied());
         if (previewTiles != null) {
-            previewTiles.put(uri, new DecodedTile(bitmap, size));
+            previewTiles.put(uri, tile);
         }
-        return bitmap;
+        return tile;
     }
 
     private static Rect rect(CollageLayout.Box box) {

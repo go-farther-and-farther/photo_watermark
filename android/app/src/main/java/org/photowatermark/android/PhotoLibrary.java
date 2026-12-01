@@ -46,9 +46,10 @@ final class PhotoLibrary {
     }
 
     record Photo(Bitmap bitmap, Metadata metadata, long sourcePixels, RawFormat.DecodeKind decodeKind,
-                 int decodedWidth, int decodedHeight, long decodeMs) implements AutoCloseable {
+                 int decodedWidth, int decodedHeight, long decodeMs, RawDevelop develop) implements AutoCloseable {
         Photo(Bitmap bitmap, Metadata metadata, long sourcePixels) {
-            this(bitmap, metadata, sourcePixels, RawFormat.DecodeKind.NONE, bitmap.getWidth(), bitmap.getHeight(), 0);
+            this(bitmap, metadata, sourcePixels, RawFormat.DecodeKind.NONE, bitmap.getWidth(), bitmap.getHeight(),
+                    0, RawDevelop.NONE);
         }
 
         boolean raw() {
@@ -65,44 +66,48 @@ final class PhotoLibrary {
         }
     }
 
-    static Photo read(ContentResolver resolver, Uri uri, int maxEdge) throws IOException {
-        return readPhoto(resolver, uri, (width, height) -> WatermarkRules.fitInside(width, height, maxEdge));
+    static Photo read(ContentResolver resolver, Uri uri, int maxEdge, RawDevelop develop) throws IOException {
+        return readPhoto(resolver, uri, (width, height) -> WatermarkRules.fitInside(width, height, maxEdge), develop);
     }
 
     static Photo readForExport(ContentResolver resolver, Uri uri, ExportSizing.Frame frame,
-                               long budget, int edgeLimit) throws IOException {
+                               long budget, int edgeLimit, RawDevelop develop) throws IOException {
         return readPhoto(resolver, uri,
-                (width, height) -> ExportSizing.fitPhoto(width, height, frame, budget, edgeLimit));
+                (width, height) -> ExportSizing.fitPhoto(width, height, frame, budget, edgeLimit), develop);
     }
 
-    private static Photo readPhoto(ContentResolver resolver, Uri uri, SizeSelector selector) throws IOException {
+    private static Photo readPhoto(ContentResolver resolver, Uri uri, SizeSelector selector,
+                                   RawDevelop develop) throws IOException {
         int[] dimensions = new int[2];
         RawFormat.DecodeKind[] kind = {RawFormat.DecodeKind.NONE};
         long begin = SystemClock.elapsedRealtime();
         boolean raw = isRaw(resolver, uri, displayName(resolver, uri));
         ExifInterface exif = raw ? readExif(resolver, uri) : null;
-        Bitmap bitmap = decodeBitmap(resolver, uri, raw, exif, (width, height, mime) -> {
+        NativeRaw.Developed decoded = decodeBitmap(resolver, uri, raw, exif, develop, (width, height, mime) -> {
             dimensions[0] = width;
             dimensions[1] = height;
             kind[0] = raw ? RawFormat.decodeKind(mime) : RawFormat.DecodeKind.NONE;
             return selector.select(width, height);
         });
+        Bitmap bitmap = decoded.bitmap();
         long elapsed = SystemClock.elapsedRealtime() - begin;
         try {
             Metadata metadata = readMetadata(raw ? exif : readExif(resolver, uri));
+            // applied 记的是显影阶段真正生效的参数；其余解码路径一律是 NONE。
             return new Photo(bitmap, metadata, (long) dimensions[0] * dimensions[1], kind[0],
-                    dimensions[0], dimensions[1], elapsed);
+                    dimensions[0], dimensions[1], elapsed, decoded.applied());
         } catch (RuntimeException | Error failure) {
             bitmap.recycle();
             throw failure;
         }
     }
 
-    static Bitmap readBitmap(ContentResolver resolver, Uri uri, int maxEdge, int fillWidth, int fillHeight)
-            throws IOException {
+    // 返回结果里的 develop 是这张图解码时真正生效的显影参数，调用方据此决定哪些调整留给 8 位引擎。
+    static NativeRaw.Developed readBitmap(ContentResolver resolver, Uri uri, int maxEdge, int fillWidth, int fillHeight,
+                                          RawDevelop develop) throws IOException {
         boolean raw = isRaw(resolver, uri, displayName(resolver, uri));
         ExifInterface exif = raw ? readExif(resolver, uri) : null;
-        return decodeBitmap(resolver, uri, raw, exif, (width, height, mime) -> {
+        return decodeBitmap(resolver, uri, raw, exif, develop, (width, height, mime) -> {
             int limit = maxEdge;
             if (fillWidth > 0 && fillHeight > 0) {
                 // 按格子的宽高估算裁切所需的解码尺寸。
@@ -122,12 +127,13 @@ final class PhotoLibrary {
         int[] select(int width, int height, String mime);
     }
 
-    private static Bitmap decodeBitmap(ContentResolver resolver, Uri uri, boolean raw, ExifInterface rawExif,
-                                       DecodeSizeSelector selector) throws IOException {
+    private static NativeRaw.Developed decodeBitmap(ContentResolver resolver, Uri uri, boolean raw,
+                                                     ExifInterface rawExif, RawDevelop develop,
+                                                     DecodeSizeSelector selector) throws IOException {
         if (raw) {
             try {
-                Bitmap developed = NativeRaw.read(resolver, uri,
-                        (width, height) -> selector.select(width, height, RawFormat.DEVELOPED_MIME));
+                NativeRaw.Developed developed = NativeRaw.read(resolver, uri,
+                        (width, height) -> selector.select(width, height, RawFormat.DEVELOPED_MIME), develop);
                 if (developed != null) return developed;
             } catch (IOException | OutOfMemoryError failure) {
                 Log.i(TAG, "RAW 显影失败，尝试系统兼容解码", failure);
@@ -161,7 +167,8 @@ final class PhotoLibrary {
                         decoder.setMutableRequired(true);
                         decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
                     });
-            return swapAxes[0] ? orientRawPreview(bitmap, orientation) : bitmap;
+            return new NativeRaw.Developed(swapAxes[0] ? orientRawPreview(bitmap, orientation) : bitmap,
+                    RawDevelop.NONE);
         } catch (IOException error) {
             if (raw) {
                 throw new UnreadableRawException(error);

@@ -117,11 +117,11 @@ Java_org_photowatermark_android_NativeRaw_open(JNIEnv* env, jclass, jint fd, jin
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_photowatermark_android_NativeRaw_develop(JNIEnv* env, jclass, jlong handle, jobject bitmap,
-                                                jboolean half_size) {
+                                                jboolean half_size, jfloat exposure, jfloatArray user_mul,
+                                                jboolean recover) {
     try {
         auto& raw = reinterpret_cast<RawFile*>(handle)->raw;
         auto& params = raw.imgdata.params;
-        params.use_camera_wb = 1;
         params.no_auto_bright = 1;
         params.output_color = 1;
         params.output_bps = 8;
@@ -129,12 +129,35 @@ Java_org_photowatermark_android_NativeRaw_develop(JNIEnv* env, jclass, jlong han
         params.user_qual = 3;
         params.gamm[0] = 1 / 2.4;
         params.gamm[1] = 12.92;
+        params.use_camera_wb = user_mul == nullptr;
+        params.highlight = recover ? 3 : 0;
+        if (!recover) {
+            // 现状管线：高光直接削顶、不重建，曝光走 dcraw 的偏移参数。
+            params.exp_correc = exposure != 1.0f;
+            params.exp_shift = exposure;
+        }
+        if (user_mul != nullptr) {
+            env->GetFloatArrayRegion(user_mul, 0, 4, params.user_mul);
+            if (env->ExceptionCheck()) return;
+        }
 
         int result = raw.unpack();
         if (result == LIBRAW_SUCCESS) result = raw.dcraw_process();
         if (result != LIBRAW_SUCCESS) {
             rawFailure(env, result);
             return;
+        }
+        if (recover) {
+            // highlight=3 不削顶但整图变暗；dcraw_process 后 pre_mul 已按最大值归一化，
+            // 用最小通道系数补偿回原亮度，再乘上曝光倍数。
+            float lowest = raw.imgdata.color.pre_mul[0];
+            float highest = lowest;
+            for (int channel = 1; channel < raw.imgdata.idata.colors; ++channel) {
+                lowest = std::min(lowest, raw.imgdata.color.pre_mul[channel]);
+                highest = std::max(highest, raw.imgdata.color.pre_mul[channel]);
+            }
+            params.bright = highest > 0.999f && highest < 1.001f && lowest > 0.f
+                    ? (1.f / lowest) * exposure : exposure;
         }
         std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)>
                 image(raw.dcraw_make_mem_image(&result), &LibRaw::dcraw_clear_mem);
@@ -159,6 +182,14 @@ Java_org_photowatermark_android_NativeRaw_develop(JNIEnv* env, jclass, jlong han
     } catch (...) {
         fail(env, "java/io/IOException", "无法显影 RAW 传感器数据");
     }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_photowatermark_android_NativeRaw_multipliers(JNIEnv* env, jclass, jlong handle, jfloatArray out) {
+    const auto& mul = reinterpret_cast<RawFile*>(handle)->raw.imgdata.color.cam_mul;
+    bool valid = mul[0] > 0.00001f && mul[1] > 0.00001f && mul[2] > 0.00001f;
+    if (valid) env->SetFloatArrayRegion(out, 0, 4, mul);
+    return valid;
 }
 
 extern "C" JNIEXPORT void JNICALL
