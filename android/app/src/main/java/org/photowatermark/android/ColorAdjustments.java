@@ -1,7 +1,8 @@
 package org.photowatermark.android;
 
 record ColorAdjustments(Preset preset, int strength, int brightness, int contrast, int saturation,
-                        int exposure, int highlights, int shadows, int temperature, int tint, HslAdjustments hsl) {
+                        int exposure, int highlights, int shadows, int temperature, int tint, HslAdjustments hsl,
+                        int whites, int blacks, int vibrance) {
     enum Preset {
         ORIGINAL("原色", 1f, 1f, 1f, 1f, 1f),
         WARM("暖色", 1.10f, 1.015f, .84f, 1f, 1f),
@@ -45,7 +46,7 @@ record ColorAdjustments(Preset preset, int strength, int brightness, int contras
     ColorAdjustments(Preset preset, int strength, int brightness, int contrast, int saturation,
                      int exposure, int highlights, int shadows, int temperature, int tint) {
         this(preset, strength, brightness, contrast, saturation, exposure, highlights, shadows,
-                temperature, tint, HslAdjustments.NONE);
+                temperature, tint, HslAdjustments.NONE, 0, 0, 0);
     }
 
     // Android 使用 4×5 RGBA 矩阵。相片和背景绘制时应用，文字与字标保持原色。
@@ -78,16 +79,22 @@ record ColorAdjustments(Preset preset, int strength, int brightness, int contras
     }
 
     int[] toneCurve() {
-        return toneCurve(exposure, highlights, shadows);
+        return toneCurve(exposure, highlights, shadows, whites, blacks);
     }
 
     static int[] toneCurve(int exposure, int highlights, int shadows) {
-        if (exposure == 0 && highlights == 0 && shadows == 0) {
+        return toneCurve(exposure, highlights, shadows, 0, 0);
+    }
+
+    static int[] toneCurve(int exposure, int highlights, int shadows, int whites, int blacks) {
+        if (exposure == 0 && highlights == 0 && shadows == 0 && whites == 0 && blacks == 0) {
             return null;
         }
         double multiplier = Math.pow(2, Math.max(-200, Math.min(exposure, 200)) / 100.0);
         double highlightAmount = bounded(highlights) * .002;
         double shadowAmount = bounded(shadows) * .002;
+        double whiteAmount = bounded(whites) / 100.0;
+        double blackAmount = bounded(blacks) / 100.0;
         int[] curve = new int[256];
         for (int i = 0; i < curve.length; i++) {
             double srgb = i / 255.0;
@@ -98,10 +105,56 @@ record ColorAdjustments(Preset preset, int strength, int brightness, int contras
             double lower = Math.max(0, 1 - value * 2);
             value += highlightAmount * upper * upper
                     + shadowAmount * 4 * Math.max(0, value) * lower * lower;
+            double base = Math.max(0, Math.min(1, value));
+            double whiteGain = whiteAmount > 0 ? 1 / (1 - WHITE_STRENGTH * whiteAmount)
+                    : 1 + WHITE_STRENGTH * whiteAmount;
+            value = base * (1 + (whiteGain - 1) * base * base);
+            value += BLACK_STRENGTH * blackAmount * (1 - base) * (1 - base);
             curve[i] = (int) Math.round(255 * Math.max(0, Math.min(1, value)));
         }
         return curve;
     }
+
+    // RAW 已在显影阶段做过这三项，8 位引擎只处理滑杆与已显影值的差。
+    ColorAdjustments over(RawDevelop developed) {
+        return new ColorAdjustments(preset, strength, brightness, contrast, saturation,
+                exposure - developed.exposure(), highlights, shadows,
+                temperature - developed.temperature(), tint - developed.tint(),
+                hsl, whites, blacks, vibrance);
+    }
+
+    /**
+     * 自然饱和度：低饱和像素增益更多，灰色不变，以亮度为中心缩放并保留 alpha。
+     */
+    static int vibrance(int pixel, int amount) {
+        int strength = Math.max(-100, Math.min(amount, 100));
+        if (strength == 0) {
+            return pixel;
+        }
+        int red = (pixel >>> 16) & 255;
+        int green = (pixel >>> 8) & 255;
+        int blue = pixel & 255;
+        int max = Math.max(red, Math.max(green, blue));
+        int chroma = max - Math.min(red, Math.min(green, blue));
+        if (chroma == 0) {
+            return pixel;
+        }
+        double sat = chroma / (double) max;
+        double fade = (1 - sat) * (1 - sat);
+        double factor = 1 + strength / 100.0 * (strength > 0 ? .2 + 1.8 * fade : 1.0);
+        double luma = .213 * red + .715 * green + .072 * blue;
+        return (pixel & 0xff000000) | channel(luma, red, factor) << 16
+                | channel(luma, green, factor) << 8 | channel(luma, blue, factor);
+    }
+
+    private static int channel(double luma, int value, double factor) {
+        int scaled = (int) Math.round(luma + (value - luma) * factor);
+        return Math.max(0, Math.min(255, scaled));
+    }
+
+    // 白色色阶的增益幅度和黑色色阶在暗部的抬升幅度。
+    private static final double WHITE_STRENGTH = .35;
+    private static final double BLACK_STRENGTH = .16;
 
     private static int bounded(int value) {
         return Math.max(-100, Math.min(value, 100));

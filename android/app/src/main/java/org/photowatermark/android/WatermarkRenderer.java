@@ -110,13 +110,16 @@ final class WatermarkRenderer {
         }
         Bitmap result = Bitmap.createBitmap(w + side * 2, h + side + bottom, Bitmap.Config.ARGB_8888);
         Bitmap toned = source;
+        // RAW 已在显影阶段做过曝光、色温、色偏，这里只补滑杆与已显影值的差。
+        ColorAdjustments effective = color.over(photo.develop());
         try {
-            toned = applyTone(source, color.toneCurve(), color.hsl(), canChangeSource);
+            toned = applyTone(source, effective.toneCurve(), effective.hsl(), effective.vibrance(),
+                    canChangeSource);
             Canvas canvas = new Canvas(result);
             boolean darkBorder = style == Style.BORDER && options.darkFrame();
             canvas.drawColor(darkBorder ? 0xff10151c : Color.WHITE);
             Paint photoPaint = new Paint(imagePaint);
-            applyColor(photoPaint, color);
+            applyColor(photoPaint, effective);
 
             RectF photoBox = new RectF(side, side, side + w, side + h);
             if (style == Style.BLUR) {
@@ -463,8 +466,9 @@ final class WatermarkRenderer {
         paint.setColorFilter(matrix == null ? null : new ColorMatrixColorFilter(matrix));
     }
 
-    static Bitmap applyTone(Bitmap source, int[] curve, HslAdjustments hsl, boolean canChangeSource) {
-        boolean mix = !hsl.equals(HslAdjustments.NONE);
+    static Bitmap applyTone(Bitmap source, int[] curve, HslAdjustments hsl, int vibrance,
+                            boolean canChangeSource) {
+        boolean mix = !hsl.equals(HslAdjustments.NONE) || vibrance != 0;
         if (curve == null && !mix) {
             return source;
         }
@@ -482,6 +486,9 @@ final class WatermarkRenderer {
                     if (curve != null) {
                         pixel = (pixel & 0xff000000) | curve[(pixel >>> 16) & 255] << 16
                                 | curve[(pixel >>> 8) & 255] << 8 | curve[pixel & 255];
+                    }
+                    if (vibrance != 0) {
+                        pixel = ColorAdjustments.vibrance(pixel, vibrance);
                     }
                     pixels[i] = mix ? hsl.apply(pixel) : pixel;
                 }

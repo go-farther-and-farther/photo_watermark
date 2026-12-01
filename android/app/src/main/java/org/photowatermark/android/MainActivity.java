@@ -102,6 +102,7 @@ public final class MainActivity extends Activity {
     private boolean originalPreview;
     private final WatermarkRenderer.Style[] styles = WatermarkRenderer.Style.values();
     private final Runnable startPreview = this::submitPreview;
+    private final Runnable developTask = this::applyDevelop;
     private final EnumMap<EditorTool, LinearLayout> toolPanels = new EnumMap<>(EditorTool.class);
     private final EnumMap<EditorTool, Button> toolButtons = new EnumMap<>(EditorTool.class);
     private final EnumMap<CollageLayout.Template, TemplateCard> templateCards =
@@ -128,12 +129,17 @@ public final class MainActivity extends Activity {
     private ColorAdjustments.Preset colorPreset = ColorAdjustments.DEFAULT.preset();
     private int colorStrength = ColorAdjustments.DEFAULT.strength();
     private final EnumMap<ToneControl, Integer> toneValues = new EnumMap<>(ToneControl.class);
+    // 这些滑杆在 RAW 显影阶段生效，停下后要重新显影一次。
+    private static final EnumSet<ToneControl> DEVELOP_CONTROLS =
+            EnumSet.of(ToneControl.EXPOSURE, ToneControl.TEMPERATURE, ToneControl.TINT);
     private CardOptions cardOptions = CardOptions.DEFAULT;
     private ExportOptions.Performance performance = ExportOptions.DEFAULT.performance();
     private ExportOptions.Resolution resolution = ExportOptions.DEFAULT.resolution();
     private ExportOptions.Format format = ExportOptions.DEFAULT.format();
     private int jpegQuality = ExportOptions.DEFAULT.jpegQuality();
     private boolean keepExif = ExportOptions.DEFAULT.keepExif();
+    private boolean highlightRecovery = true;
+    private boolean developDirty;
     private EditorTool activeTool;
     private EditorTool lastEditingTool;
     private ExportBatch<Uri> lastBatch = new ExportBatch<>();
@@ -148,6 +154,9 @@ public final class MainActivity extends Activity {
     // 预览底图和 EXIF 由同一个后台线程持有，切换样式时直接复用。
     private Uri cachedUri;
     private PhotoLibrary.Photo cachedPhoto;
+    // 按住「原图」时展示的未做显影调整的解码结果，同一张只解一次。
+    private PhotoLibrary.Photo cachedOriginal;
+    private Uri originalUri;
     private String cachedName;
     private final Map<Uri, CollageRenderer.DecodedTile> collagePreviewTiles = new HashMap<>();
     private AtomicBoolean exportCancellation;
@@ -180,6 +189,7 @@ public final class MainActivity extends Activity {
     private SeekBar textSizeSlider;
     private TextView opacityLabel;
     private CheckBox darkFrameOption;
+    private CheckBox highlightOption;
     private LinearLayout orderActions;
     private Button moveEarlier;
     private Button moveLater;
@@ -321,6 +331,7 @@ public final class MainActivity extends Activity {
         textFont = readChoice(prefs, "text_font", WatermarkText.Font.values(), textFont);
         textInk = readChoice(prefs, "text_ink", WatermarkText.Ink.values(), textInk);
         darkFrame = prefs.getBoolean("dark_frame", false);
+        highlightRecovery = prefs.getBoolean("highlight_recovery", highlightRecovery);
         colorPreset = readChoice(prefs, "preset", ColorAdjustments.Preset.values(), colorPreset);
         colorStrength = prefs.getInt("strength", colorStrength);
         for (ToneControl control : ToneControl.values()) {
@@ -361,6 +372,7 @@ public final class MainActivity extends Activity {
                 .putInt("text_scale", textScale).putString("text_content", textContent.name())
                 .putString("text_font", textFont.name()).putString("text_ink", textInk.name())
                 .putBoolean("dark_frame", darkFrame)
+                .putBoolean("highlight_recovery", highlightRecovery)
                 .putInt("card_fields", cardOptions.fields()).putString("card_camera", cardOptions.manualCamera())
                 .putString("card_theme", cardOptions.theme().name())
                 .putString("preset", colorPreset.name()).putInt("strength", colorStrength)
@@ -896,10 +908,13 @@ public final class MainActivity extends Activity {
         EXPOSURE("exposure", "曝光", ToneGroup.LIGHT, 200),
         HIGHLIGHTS("highlights", "高光", ToneGroup.LIGHT, 100),
         SHADOWS("shadows", "阴影", ToneGroup.LIGHT, 100),
+        WHITES("whites", "白色色阶", ToneGroup.LIGHT, 100),
+        BLACKS("blacks", "黑色色阶", ToneGroup.LIGHT, 100),
         BRIGHTNESS("brightness", "亮度", ToneGroup.LIGHT, 100),
         CONTRAST("contrast", "对比度", ToneGroup.LIGHT, 100),
         TEMPERATURE("temperature", "色温", ToneGroup.COLOR, 100),
         TINT("tint", "色偏", ToneGroup.COLOR, 100),
+        VIBRANCE("vibrance", "自然饱和度", ToneGroup.COLOR, 100),
         SATURATION("saturation", "饱和度", ToneGroup.COLOR, 100),
         ORANGE_HUE("orange_hue", "色相", ToneGroup.ORANGE, 100),
         ORANGE_SAT("orange_sat", "饱和度", ToneGroup.ORANGE, 100),
@@ -970,11 +985,19 @@ public final class MainActivity extends Activity {
             SeekBar slider = addSlider(content, control.label, control.range * 2,
                     toneValue(control) + control.range, value -> {
                         toneValues.put(control, value - control.range);
-                        toneChanged();
+                        toneChanged(control);
                     });
             reset.setOnClickListener(v -> slider.setProgress(control.range));
             toneSliders.put(control, new ToneSlider(slider, label, reset));
         }
+        highlightOption = new CheckBox(this);
+        highlightOption.setText(getString(R.string.highlight_recovery));
+        highlightOption.setChecked(highlightRecovery);
+        highlightOption.setOnCheckedChangeListener((button, checked) -> {
+            highlightRecovery = checked;
+            scheduleDevelop();
+        });
+        groups.get(ToneGroup.LIGHT).addView(highlightOption, spaced(-2, 4));
         resetTone = button("重置调色", false, 13);
         resetTone.setOnClickListener(v -> {
             colorPreset = ColorAdjustments.DEFAULT.preset();
@@ -982,6 +1005,7 @@ public final class MainActivity extends Activity {
             strengthSlider.setProgress(ColorAdjustments.DEFAULT.strength());
             toneSliders.forEach((control, item) -> item.slider().setProgress(control.range));
             toneChanged();
+            scheduleDevelop();
         });
         toneOptions.addView(resetTone, spaced(dp(48), 2));
     }
@@ -1093,12 +1117,40 @@ public final class MainActivity extends Activity {
         schedulePreview(false);
     }
 
+    // 预设和强度走无参版本；显影级滑杆停下 250 毫秒后重显影，拖动期间用 8 位曲线做近似预览。
+    private void toneChanged(ToneControl control) {
+        updateToneControls();
+        schedulePreview(false);
+        if (DEVELOP_CONTROLS.contains(control)) {
+            scheduleDevelop();
+        }
+    }
+
+    private void scheduleDevelop() {
+        preview.removeCallbacks(developTask);
+        if (!collageMode && cachedPhoto != null && !cachedPhoto.raw()) {
+            return;
+        }
+        preview.postDelayed(developTask, 250);
+    }
+
+    private void applyDevelop() {
+        developDirty = true;
+        schedulePreview(false, 0);
+    }
+
+    private RawDevelop currentDevelop() {
+        return new RawDevelop(toneValue(ToneControl.EXPOSURE), toneValue(ToneControl.TEMPERATURE),
+                toneValue(ToneControl.TINT), highlightRecovery);
+    }
+
     private void updateToneControls() {
         boolean editing = exportCancellation == null;
         presetPicker.setChoicesEnabled(editing);
         resetTone.setEnabled(editing);
         strengthSlider.setEnabled(editing && colorPreset != ColorAdjustments.Preset.ORIGINAL);
         strengthLabel.setText(getString(R.string.tone_strength, colorStrength));
+        highlightOption.setEnabled(editing);
         toneSliders.forEach((control, item) -> {
             item.slider().setEnabled(editing);
             int value = toneValue(control);
@@ -1468,24 +1520,45 @@ public final class MainActivity extends Activity {
             submitCollagePreview(revision, collageEdit(PREVIEW_EDGE, userText, color), new ArrayList<>(selected));
             return;
         }
+        boolean redevelop = developDirty;
+        developDirty = false;
+        // 和 color 一样在界面线程取值，保证显影参数与这次预览的调色参数来自同一时刻。
+        RawDevelop develop = currentDevelop();
         Uri uri = selected.get(photoIndex);
-        boolean refreshStyleCards = !uri.equals(stylePreviewUri);
+        boolean refreshStyleCards = !uri.equals(stylePreviewUri) || redevelop;
         String position = photoPosition();
         WatermarkRenderer.Style currentStyle = originalPreview ? WatermarkRenderer.Style.NONE : style;
         WatermarkRenderer.TextOptions text = currentTextOptions();
         previewTask = new FutureTask<>(() -> {
             retainCollageTiles(Collections.emptyList());
             try {
-                if (!uri.equals(cachedUri)) {
+                if (!uri.equals(cachedUri) || redevelop) {
                     clearCachedPhoto();
-                    cachedPhoto = PhotoLibrary.read(getContentResolver(), uri, PREVIEW_EDGE);
+                    cachedPhoto = PhotoLibrary.read(getContentResolver(), uri, PREVIEW_EDGE, develop);
                     cachedName = PhotoLibrary.displayName(getContentResolver(), uri);
                     cachedUri = uri;
                 }
                 if (revision != previewRevision) {
                     return;
                 }
-                Bitmap image = renderer.render(cachedPhoto, currentStyle, userText, color, text);
+                // 按住「原图」时展示未经显影调整的解码结果，同一张只解一次；详情仍取自已显影的照片。
+                PhotoLibrary.Photo shownPhoto = cachedPhoto;
+                if (originalPreview && !cachedPhoto.develop().equals(RawDevelop.NONE)) {
+                    try {
+                        if (cachedOriginal == null || !uri.equals(originalUri)) {
+                            if (cachedOriginal != null) {
+                                cachedOriginal.close();
+                            }
+                            cachedOriginal = PhotoLibrary.read(getContentResolver(), uri, PREVIEW_EDGE,
+                                    RawDevelop.NONE);
+                            originalUri = uri;
+                        }
+                        shownPhoto = cachedOriginal;
+                    } catch (IOException | OutOfMemoryError ignored) {
+                        // 原图解码失败时退回已显影的结果，正常预览不受影响。
+                    }
+                }
+                Bitmap image = renderer.render(shownPhoto, currentStyle, userText, color, text);
                 String caption = getString(R.string.photo_label, position, cachedName);
                 String summary = caption;
                 String details = PhotoExif.previewNote(cachedPhoto.metadata().model(), cachedPhoto.metadata().parameters());
@@ -1496,7 +1569,7 @@ public final class MainActivity extends Activity {
                     details = details.isEmpty() ? rawInfo : rawInfo + "\n" + details;
                 }
                 publishPreview(revision, image, new PreviewDetails(caption, summary, details), null);
-                if (refreshStyleCards && revision == previewRevision) {
+                if (refreshStyleCards && !originalPreview && revision == previewRevision) {
                     publishStyleCards(uri, revision, text);
                 }
             } catch (OutOfMemoryError error) {
@@ -1548,7 +1621,8 @@ public final class MainActivity extends Activity {
     private CollageRenderer.Edit collageEdit(int edge, String userText, ColorAdjustments color) {
         CollageLayout layout = new CollageLayout(edge, selected.size(), collageTemplate,
                 collageAspect, groupAspect, collageSpacing, !userText.isEmpty());
-        return new CollageRenderer.Edit(layout, userText, fillTiles, color, collagePaper, Map.copyOf(tileCrops));
+        return new CollageRenderer.Edit(layout, userText, fillTiles, color, collagePaper,
+                Map.copyOf(tileCrops), currentDevelop());
     }
 
     private ColorAdjustments currentColor() {
@@ -1560,7 +1634,8 @@ public final class MainActivity extends Activity {
                         toneValue(ToneControl.ORANGE_LIGHT), toneValue(ToneControl.GREEN_HUE),
                         toneValue(ToneControl.GREEN_SAT), toneValue(ToneControl.GREEN_LIGHT),
                         toneValue(ToneControl.BLUE_HUE), toneValue(ToneControl.BLUE_SAT),
-                        toneValue(ToneControl.BLUE_LIGHT)));
+                        toneValue(ToneControl.BLUE_LIGHT)), toneValue(ToneControl.WHITES),
+                toneValue(ToneControl.BLACKS), toneValue(ToneControl.VIBRANCE));
     }
 
     private WatermarkRenderer.TextOptions currentTextOptions() {
@@ -1569,8 +1644,14 @@ public final class MainActivity extends Activity {
     }
 
     private void submitCollagePreview(int revision, CollageRenderer.Edit edit, List<Uri> photos) {
+        boolean redevelop = developDirty;
+        developDirty = false;
         previewTask = new FutureTask<>(() -> {
             clearCachedPhoto();
+            if (redevelop) {
+                // 显影参数变了，丢弃全部格子缓存让它们按新参数重新解码。
+                retainCollageTiles(Collections.emptyList());
+            }
             retainCollageTiles(photos);
             try {
                 Bitmap image = CollageRenderer.render(getContentResolver(), photos, edit, collagePreviewTiles,
@@ -1647,7 +1728,7 @@ public final class MainActivity extends Activity {
             worker.execute(() -> exportCollage(batch, edit, options, cancellation));
             return;
         }
-        PhotoEdit edit = new PhotoEdit(style, userText, color, currentTextOptions());
+        PhotoEdit edit = new PhotoEdit(style, userText, color, currentTextOptions(), currentDevelop());
         progress.setMax(batch.size());
         progress.setProgress(0);
         setExportStatus(getString(R.string.export_progress, 0, batch.size()));
@@ -1795,7 +1876,7 @@ public final class MainActivity extends Activity {
     }
 
     private record PhotoEdit(WatermarkRenderer.Style style, String signature, ColorAdjustments color,
-                             WatermarkRenderer.TextOptions text) {}
+                             WatermarkRenderer.TextOptions text, RawDevelop develop) {}
 
     private ExportImage renderForExport(Uri uri, PhotoEdit edit, ExportOptions options, long budget) throws IOException {
         try {
@@ -1812,7 +1893,7 @@ public final class MainActivity extends Activity {
 
     private ExportImage renderExportImage(Uri uri, PhotoEdit edit, long budget, int edgeLimit) throws IOException {
         try (PhotoLibrary.Photo photo = PhotoLibrary.readForExport(getContentResolver(), uri,
-                edit.style().frame, budget, edgeLimit)) {
+                edit.style().frame, budget, edgeLimit, edit.develop())) {
             Bitmap bitmap = renderer.render(photo, edit.style(), edit.signature(), edit.color(), edit.text(), true);
             return new ExportImage(bitmap, photo.pixelReductionPercent(), photo.metadata().shootingTags(), photo.decodeKind());
         }
@@ -1894,11 +1975,17 @@ public final class MainActivity extends Activity {
             cachedUri = null;
             cachedName = null;
         }
+        if (cachedOriginal != null) {
+            cachedOriginal.close();
+            cachedOriginal = null;
+            originalUri = null;
+        }
     }
 
     @Override
     protected void onDestroy() {
         invalidatePreview();
+        preview.removeCallbacks(developTask);
         thumbnailStrip.close();
         if (exportCancellation != null) {
             exportCancellation.set(true);

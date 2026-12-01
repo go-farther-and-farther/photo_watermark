@@ -6,6 +6,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -101,5 +102,94 @@ public class ColorAdjustmentsTest {
             assertEquals(128, midpoint, .001f);
             assertEquals(color[0], color[offset], .001f);
         }
+    }
+
+    @Test
+    public void overSubtractsDevelopedExposureTemperatureAndTint() {
+        ColorAdjustments color = new ColorAdjustments(ColorAdjustments.Preset.ORIGINAL,
+                70, 0, 0, 0, 100, 20, 0, 60, -40);
+        ColorAdjustments reduced = color.over(new RawDevelop(40, 60, 40, true));
+        assertEquals(60, reduced.exposure());
+        assertEquals(0, reduced.temperature());
+        assertEquals(-80, reduced.tint());
+        assertEquals(20, reduced.highlights());
+        ColorAdjustments unchanged = color.over(RawDevelop.NONE);
+        assertEquals(color.exposure(), unchanged.exposure());
+        assertEquals(color.temperature(), unchanged.temperature());
+        assertEquals(color.tint(), unchanged.tint());
+    }
+
+    @Test
+    public void toneCurveNeedsOneActiveSliderAmongFive() {
+        assertNull(ColorAdjustments.toneCurve(0, 0, 0, 0, 0));
+        assertNotNull(ColorAdjustments.toneCurve(0, 0, 0, 0, 1));
+        assertNotNull(ColorAdjustments.toneCurve(0, 0, 0, 1, 0));
+    }
+
+    @Test
+    public void whitesBoostHighlightsWithoutClippingAndNegativeLowersThem() {
+        int[] raised = ColorAdjustments.toneCurve(0, 0, 0, 100, 0);
+        assertEquals(255, raised[255]);
+        assertTrue(raised[128] > 128);
+        assertTrue(monotonic(raised));
+        int[] lowered = ColorAdjustments.toneCurve(0, 0, 0, -100, 0);
+        assertTrue(lowered[255] < 255);
+        assertTrue(monotonic(lowered));
+    }
+
+    @Test
+    public void blacksLiftOrSinkOnlyTheShadowEnd() {
+        int[] lifted = ColorAdjustments.toneCurve(0, 0, 0, 0, 100);
+        assertTrue(lifted[0] > 0);
+        assertTrue(monotonic(lifted));
+        int[] sunk = ColorAdjustments.toneCurve(0, 0, 0, 0, -100);
+        assertEquals(0, sunk[0]);
+        assertTrue(sunk[32] < 32);
+        assertTrue(monotonic(sunk));
+    }
+
+    private static boolean monotonic(int[] curve) {
+        for (int i = 1; i < curve.length; i++) {
+            if (curve[i - 1] > curve[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Test
+    public void vibranceKeepsGreyAndZeroAmountUntouched() {
+        assertEquals(0xff808080, ColorAdjustments.vibrance(0xff808080, 100));
+        assertEquals(0xff808080, ColorAdjustments.vibrance(0xff808080, -100));
+        assertEquals(0xffdb7625, ColorAdjustments.vibrance(0xffdb7625, 0));
+    }
+
+    @Test
+    public void vibranceAddsMoreToMutedColorsThanSaturatedOnes() {
+        int mutedBefore = chroma(0xffe0dcd8);
+        int mutedAfter = chroma(ColorAdjustments.vibrance(0xffe0dcd8, 100));
+        int richBefore = chroma(0xffc04040);
+        int richAfter = chroma(ColorAdjustments.vibrance(0xffc04040, 100));
+        assertTrue(mutedAfter > mutedBefore);
+        assertTrue(richAfter > richBefore);
+        assertTrue((double) mutedAfter / mutedBefore > (double) richAfter / richBefore);
+    }
+
+    @Test
+    public void vibranceNegativeCollapsesToLumaAndAlphaSurvives() {
+        int collapsed = ColorAdjustments.vibrance(0x308040c0, -100);
+        assertEquals(0x30, (collapsed >>> 24) & 255);
+        int red = (collapsed >>> 16) & 255;
+        int green = (collapsed >>> 8) & 255;
+        int blue = collapsed & 255;
+        assertEquals(red, green);
+        assertEquals(green, blue);
+    }
+
+    private static int chroma(int pixel) {
+        int red = (pixel >>> 16) & 255;
+        int green = (pixel >>> 8) & 255;
+        int blue = pixel & 255;
+        return Math.max(red, Math.max(green, blue)) - Math.min(red, Math.min(green, blue));
     }
 }
