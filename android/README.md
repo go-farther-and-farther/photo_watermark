@@ -13,7 +13,7 @@
 - 拼图可以直接拖动一格的构图、双指缩放，或在「布局」中替换该格的图片和重置构图。
 - 逐张和拼图共用调色。光线和色彩滑杆可以单项复位，橙红、绿叶、蓝天可以分开调色相、饱和度和明度。按住「原图」可对照未调色的画面。
 - 编辑页使用深色画布和横向缩略图。点缩略图切换照片，末尾的「＋」可以追加或重新选图。点照片或导出状态文字打开详情，可查像素来源、尺寸、耗时和缩小比例。
-- RAW 优先用内置 LibRaw 读取传感器数据，按相机白平衡显影为 sRGB。性能和分辨率设置决定实际导出尺寸。兼容回退会标明内嵌 JPEG 预览或系统解码。
+- RAW 优先用内置 LibRaw 读取传感器数据，按相机白平衡显影为 sRGB。性能和分辨率设置决定实际导出尺寸。显影内存不足时先改用半尺寸显影，仍不足才回退，兼容回退会标明内嵌 JPEG 预览或系统解码。
 
 ## 导出
 
@@ -31,7 +31,7 @@
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_0.7.2.apk`。首次构建需要访问 Gradle、Maven 和 LibRaw 下载站。CMake 会校验 LibRaw 下载的 SHA‑256，也可读取 `android/build/raw-deps/LibRaw-0.22.3.tar.gz` 中的同一份归档。
+调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_0.7.2.apk`。首次构建需要访问 Gradle、Maven 和 LibRaw 下载站。CMake 会校验 LibRaw 下载的 SHA‑256，也可读取 `android/build/raw-deps/LibRaw-0.22.3.tar.gz` 中的同一份归档。SDK 自带的 NDK 不完整时，用项目属性 `rawNdkPath` 指向完整的一份（如 `build/raw-deps/android-ndk-r28c`）；路径含空格时不要写成 `-DrawNdkPath=...`，改用环境变量 `ORG_GRADLE_PROJECT_rawNdkPath` 传入。
 
 APK 内置 LibRaw 0.22.3，采用 CDDL 1.0，许可与归属见 `assets/licenses/libraw/`。对应源码为 [LibRaw 0.22.3 原始发布包](https://www.libraw.org/data/LibRaw-0.22.3.tar.gz)，本项目用 JNI 接入该版本。
 

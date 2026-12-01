@@ -17,6 +17,33 @@ public class RawFormatTest {
     }
 
     @Test
+    public void developTargetKeepsTheRequestUnlessHalfIsForced() {
+        int[] untouched = RawFormat.developTarget(3904, 5200, new int[]{2900, 3863}, false);
+        assertEquals(2900, untouched[0]);
+        assertEquals(3863, untouched[1]);
+    }
+
+    @Test
+    public void forcedHalfDevelopmentClampsOversizedTargetsIncludingOddSensors() {
+        int[] target = RawFormat.developTarget(3904, 5200, new int[]{3904, 5200}, true);
+        assertEquals(1952, target[0]);
+        assertEquals(2600, target[1]);
+        assertTrue(RawFormat.useHalfSize(3904, 5200, target[0], target[1]));
+
+        int[] odd = RawFormat.developTarget(7, 5, new int[]{7, 5}, true);
+        assertEquals(4, odd[0]);
+        assertEquals(3, odd[1]);
+        assertTrue(RawFormat.useHalfSize(7, 5, odd[0], odd[1]));
+    }
+
+    @Test
+    public void forcedHalfDevelopmentLeavesATargetUnderHalfSizeUnchanged() {
+        int[] target = RawFormat.developTarget(3904, 5200, new int[]{1081, 1440}, true);
+        assertEquals(1081, target[0]);
+        assertEquals(1440, target[1]);
+    }
+
+    @Test
     public void nativeDevelopmentIsDistinctFromAnEmbeddedPreview() {
         assertEquals(RawFormat.DecodeKind.DEVELOPED, RawFormat.decodeKind(RawFormat.DEVELOPED_MIME));
         assertEquals(RawFormat.DecodeKind.JPEG_PREVIEW, RawFormat.decodeKind("image/jpeg"));
