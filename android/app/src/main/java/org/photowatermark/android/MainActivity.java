@@ -147,6 +147,8 @@ public final class MainActivity extends Activity {
     private ExportOptions.Format format = ExportOptions.DEFAULT.format();
     private int jpegQuality = ExportOptions.DEFAULT.jpegQuality();
     private boolean keepExif = ExportOptions.DEFAULT.keepExif();
+    private DeviceCapability device;
+    private boolean qualityAuto;
     private boolean developDirty;
     private EditorTool activeTool;
     private ExportBatch<Uri> lastBatch = new ExportBatch<>();
@@ -186,6 +188,7 @@ public final class MainActivity extends Activity {
     private LinearLayout editorPage;
     private LinearLayout editorDock;
     private SettingsPage settingsPage;
+    private AboutPage aboutPage;
     private FolderBrowserPage folderBrowser;
     private int folderImportRequest;
     private boolean requestingMediaPermission;
@@ -433,7 +436,18 @@ public final class MainActivity extends Activity {
         cardOptions = new CardOptions(prefs.getInt("card_fields", CardOptions.DEFAULT.fields()),
                 prefs.getString("card_camera", ""),
                 readChoice(prefs, "card_theme", CardOptions.Theme.values(), CardOptions.Theme.AUTO));
+        if (device == null) {
+            device = detectDevice();
+        }
         performance = readChoice(prefs, "performance", ExportOptions.Performance.values(), performance);
+        qualityAuto = prefs.getBoolean("quality_auto_on", false);
+        ExportOptions.Performance chosen = ExportOptions.autoEnabled(performance,
+                prefs.getBoolean("quality_auto_judged", false), device);
+        if (chosen != performance) {
+            // 首次判定且设备达标，自动开启最高画质；之后存档不再改动。
+            performance = chosen;
+            qualityAuto = true;
+        }
         resolution = readChoice(prefs, "resolution", ExportOptions.Resolution.values(), resolution);
         format = readChoice(prefs, "format", ExportOptions.Format.values(), format);
         jpegQuality = Math.max(50, Math.min(100, prefs.getInt("jpeg_quality", jpegQuality)));
@@ -474,7 +488,9 @@ public final class MainActivity extends Activity {
                 .putString("tone_curves", tone.curves().save())
                 .putString("performance", performance.name()).putString("resolution", resolution.name())
                 .putString("format", format.name()).putInt("jpeg_quality", jpegQuality)
-                .putBoolean("keep_exif", keepExif);
+                .putBoolean("keep_exif", keepExif)
+                // 已判定过就不再重复自动开启；记录当前最高画质是否来自自动开启，供设置页提示。
+                .putBoolean("quality_auto_judged", true).putBoolean("quality_auto_on", qualityAuto);
         WatermarkText.Point customTextPoint = signaturePlacement.shared().point();
         if (customTextPoint != null) {
             preferences.putFloat("custom_text_x", customTextPoint.x()).putFloat("custom_text_y", customTextPoint.y());
@@ -612,9 +628,13 @@ public final class MainActivity extends Activity {
         buildFullscreenTonePage();
         settingsPage = new SettingsPage(this, toneMode,
                 new ExportOptions(performance, resolution, format, jpegQuality, keepExif),
-                this::closeSettings, this::changeToneMode, this::changeExportOptions);
+                device, qualityAuto, this::closeSettings, this::openAbout, this::changeToneMode,
+                this::changeExportOptions);
         settingsPage.setVisibility(View.GONE);
         screen.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
+        aboutPage = new AboutPage(this, this::closeAbout);
+        aboutPage.setVisibility(View.GONE);
+        screen.addView(aboutPage, new FrameLayout.LayoutParams(-1, -1));
         folderBrowser = new FolderBrowserPage(this, this::goBackInFolderBrowser,
                 this::requestFolderRoot, this::requestMediaPermissionForBrowser,
                 this::importFromFolderBrowser);
@@ -1563,6 +1583,8 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (folderImportRequest != 0) {
             goBackInFolderBrowser();
+        } else if (aboutPage.getVisibility() == View.VISIBLE) {
+            closeAbout();
         } else if (settingsPage.getVisibility() == View.VISIBLE) {
             closeSettings();
         } else if (fullscreenToneOpen()) {
@@ -1595,7 +1617,22 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // 打开关于页时收起设置页，返回时再恢复，保证返回键只在最上层页面之间走。
+    private void openAbout() {
+        settingsPage.setVisibility(View.GONE);
+        aboutPage.show();
+    }
+
+    private void closeAbout() {
+        aboutPage.setVisibility(View.GONE);
+        settingsPage.showFor(collageMode);
+    }
+
     private void changeExportOptions(ExportOptions options) {
+        if (options.performance() != performance) {
+            // 手动换了模式就不再视为自动开启。
+            qualityAuto = false;
+        }
         performance = options.performance();
         resolution = options.resolution();
         format = options.format();
@@ -2018,6 +2055,15 @@ public final class MainActivity extends Activity {
         return ExportSizing.budgetBytes(manager.getMemoryClass(), info.availMem, info.threshold, mode);
     }
 
+    // 设备档位只看物理内存和核数；SOC 型号仅用于提示文案。
+    private DeviceCapability detectDevice() {
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(info);
+        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        return new DeviceCapability(info.totalMem, Runtime.getRuntime().availableProcessors(), soc);
+    }
+
     private void invalidatePreview() {
         previewRevision++;
         preview.removeCallbacks(startPreview);
@@ -2299,9 +2345,13 @@ public final class MainActivity extends Activity {
         progress.setVisibility(View.VISIBLE);
         if (collageMode) {
             setExportStatus("正在生成拼图…");
-            int edge = options.collageEdge(exportBudget(options.performance()));
+            long budget = exportBudget(options.performance());
+            int edge = options.collageEdge(budget);
             CollageRenderer.Edit edit = collageEdit(edge, userText, color);
-            worker.execute(() -> exportCollage(batch, edit, options, cancellation));
+            int fallbackEdge = options.collageFallbackEdge(budget);
+            // 最高画质先按画布上限出图，内存不足才退回按预算反推的边长。
+            CollageRenderer.Edit fallback = fallbackEdge < edge ? collageEdit(fallbackEdge, userText, color) : edit;
+            worker.execute(() -> exportCollage(batch, edit, fallback, options, cancellation));
             return;
         }
         SignaturePlacement.Snapshot<Uri> positions = signaturePlacement.snapshot();
@@ -2313,12 +2363,20 @@ public final class MainActivity extends Activity {
         worker.execute(() -> exportPhotos(batch, edit, options, cancellation));
     }
 
-    private void exportCollage(List<Uri> photos, CollageRenderer.Edit edit, ExportOptions options,
-                               AtomicBoolean cancellation) {
+    private void exportCollage(List<Uri> photos, CollageRenderer.Edit edit, CollageRenderer.Edit fallback,
+                               ExportOptions options, AtomicBoolean cancellation) {
         clearPreviewCaches();
         Bitmap image;
         try {
-            image = CollageRenderer.render(getContentResolver(), photos, edit, null, cancellation::get);
+            try {
+                image = CollageRenderer.render(getContentResolver(), photos, edit, null, cancellation::get);
+            } catch (OutOfMemoryError error) {
+                if (fallback == edit) {
+                    throw error;
+                }
+                // 内存不足才退回按预算反推的边长重试一次，成品可能被缩小。
+                image = CollageRenderer.render(getContentResolver(), photos, fallback, null, cancellation::get);
+            }
         } catch (CancellationException ignored) {
             finishExport(cancellation, "已取消拼图导出");
             return;
@@ -2458,6 +2516,15 @@ public final class MainActivity extends Activity {
                              RawDevelop develop) {}
 
     private ExportImage renderForExport(Uri uri, PhotoEdit edit, ExportOptions options, long budget) throws IOException {
+        long firstPass = options.firstPassBudget(budget);
+        if (firstPass != budget) {
+            try {
+                // 最高画质首试不按预算缩小，保持原分辨率；内存不足才退回真实预算（成品可能被缩小）。
+                return renderExportImage(uri, edit, firstPass, options.photoEdge());
+            } catch (OutOfMemoryError ignored) {
+                // 落到下面的按真实预算重试。
+            }
+        }
         try {
             return renderExportImage(uri, edit, budget, options.photoEdge());
         } catch (OutOfMemoryError error) {

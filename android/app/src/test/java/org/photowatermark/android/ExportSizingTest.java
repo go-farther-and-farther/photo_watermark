@@ -58,6 +58,33 @@ public class ExportSizingTest {
     }
 
     @Test
+    public void highestQualityFirstPassIgnoresBudgetButKeepsEdgeLimit() {
+        ExportOptions max = new ExportOptions(ExportOptions.Performance.MAX,
+                ExportOptions.Resolution.NATIVE, ExportOptions.Format.JPEG, 93, true);
+        assertEquals(Long.MAX_VALUE, max.firstPassBudget(12 * MIB));
+        // 真实预算装不下 8256×5504，但首试不限预算时仍按边长上限原尺寸出图。
+        assertArrayEquals(new int[]{8256, 5504}, ExportSizing.fitPhoto(8256, 5504,
+                ExportSizing.Frame.BLUR, max.firstPassBudget(12 * MIB), max.photoEdge()));
+        // 不限预算也不能越过解码护栏。
+        assertArrayEquals(new int[]{12000, 240},
+                ExportSizing.fitPhoto(20000, 400, ExportSizing.Frame.STRIP, Long.MAX_VALUE, max.photoEdge()));
+    }
+
+    @Test
+    public void highestQualityCollageStartsAtCanvasLimitAndFallsBackToBudget() {
+        ExportOptions max = new ExportOptions(ExportOptions.Performance.MAX,
+                ExportOptions.Resolution.NATIVE, ExportOptions.Format.JPEG, 93, true);
+        // 首试只受画布上限约束，小预算也不缩边长。
+        assertEquals(8192, max.collageEdge(48 * MIB));
+        int fallback = max.collageFallbackEdge(48 * MIB);
+        assertTrue(fallback < 8192);
+        assertTrue(ExportSizing.estimateBytes(fallback, fallback, ExportSizing.Frame.OVERLAY) <= 48 * MIB);
+        // 非最高画质首试即按预算反推，两条路一致，无从回退。
+        assertEquals(ExportOptions.DEFAULT.collageEdge(48 * MIB),
+                ExportOptions.DEFAULT.collageFallbackEdge(48 * MIB));
+    }
+
+    @Test
     public void halvingBothDimensionsRemovesThreeQuartersOfThePixels() {
         assertEquals(75.0, ExportSizing.pixelReductionPercent(8256L * 5504, 4128L * 2752), .001);
     }
