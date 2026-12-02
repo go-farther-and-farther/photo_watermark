@@ -45,7 +45,11 @@ final class WatermarkRenderer {
         }
 
         boolean supportsTextOptions() {
-            return this == TEXT || this == ART || this == CUSTOM;
+            return hasTextFooter() || this == TEXT || this == ART || this == CUSTOM;
+        }
+
+        boolean hasTextFooter() {
+            return this == BLUR || this == BORDER || this == STRIP;
         }
 
         boolean isParameterCard() {
@@ -55,7 +59,13 @@ final class WatermarkRenderer {
 
     record TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
                        WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink,
-                       CardOptions card, WatermarkText.Point customPoint) {
+                       CardOptions card, WatermarkText.Point customPoint, boolean onPhotoWithFrame) {
+        TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
+                    WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink,
+                    CardOptions card, WatermarkText.Point customPoint) {
+            this(position, opacity, darkFrame, scale, content, font, ink, card, customPoint, false);
+        }
+
         TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
                     WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink,
                     CardOptions card) {
@@ -70,7 +80,7 @@ final class WatermarkRenderer {
 
         TextOptions at(SignaturePlacement.Location location) {
             return new TextOptions(location.position(), opacity, darkFrame, scale, content, font, ink, card,
-                    location.pointOrDefault());
+                    location.pointOrDefault(), location.onPhotoWithFrame());
         }
     }
 
@@ -102,6 +112,7 @@ final class WatermarkRenderer {
         private final List<OverlayLine> lines;
         private final int width;
         private final int height;
+        private final int photoOffset;
         private final float fontSize;
         private final float blockWidth;
         private final float blockHeight;
@@ -109,10 +120,11 @@ final class WatermarkRenderer {
         private final float top;
         private final WatermarkText.Travel travel;
 
-        Overlay(List<OverlayLine> lines, int width, int height, float inset, float fontSize) {
+        Overlay(List<OverlayLine> lines, int width, int height, int photoOffset, float inset, float fontSize) {
             this.lines = lines;
             this.width = width;
             this.height = height;
+            this.photoOffset = photoOffset;
             this.fontSize = fontSize;
             float leading = 0f;
             float right = 0f;
@@ -137,6 +149,10 @@ final class WatermarkRenderer {
             return travel;
         }
 
+        void photoBounds(RectF out) {
+            out.set(photoOffset, photoOffset, photoOffset + width, photoOffset + height);
+        }
+
         void customBounds(RectF out, WatermarkText.Point point) {
             WatermarkText.Point origin = travel.origin(point);
             out.set(origin.x(), origin.y(), origin.x() + blockWidth, origin.y() + blockHeight);
@@ -146,7 +162,7 @@ final class WatermarkRenderer {
             if (position == WatermarkText.Position.CUSTOM) {
                 WatermarkText.Point origin = travel.origin(customPoint);
                 for (OverlayLine line : lines) {
-                    line.draw(canvas, origin.x() - left, origin.y() - top, Paint.Align.LEFT);
+                    line.draw(canvas, photoOffset + origin.x() - left, photoOffset + origin.y() - top, Paint.Align.LEFT);
                 }
                 return;
             }
@@ -155,7 +171,7 @@ final class WatermarkRenderer {
             Paint.Align align = position.x == 0f ? Paint.Align.LEFT
                     : position.x == 1f ? Paint.Align.RIGHT : Paint.Align.CENTER;
             for (OverlayLine line : lines) {
-                line.draw(canvas, anchor.x(), anchor.firstLineY(), align);
+                line.draw(canvas, photoOffset + anchor.x(), photoOffset + anchor.firstLineY(), align);
             }
         }
     }
@@ -192,12 +208,14 @@ final class WatermarkRenderer {
     // 拖动时只重画文字层，照片的解码和调色结果继续复用。
     Preview renderPreview(PhotoLibrary.Photo photo, Style style, String signature, ColorAdjustments color,
                           TextOptions options) {
-        if (!style.supportsTextOptions()) {
+        if (!style.supportsTextOptions() || style.hasTextFooter() && !options.onPhotoWithFrame()) {
             return new Preview(render(photo, style, signature, color, options), null);
         }
-        Overlay overlay = prepareOverlay(photo.metadata(), signature, photo.bitmap().getWidth(),
-                photo.bitmap().getHeight(), style, options);
-        return new Preview(render(photo, Style.NONE, signature, color, options), overlay);
+        int w = photo.bitmap().getWidth();
+        int h = photo.bitmap().getHeight();
+        Overlay overlay = prepareOverlay(photo.metadata(), signature, w, h,
+                style.frame.side(Math.min(w, h)), style, options);
+        return new Preview(render(photo, style, signature, color, options, false, false), overlay);
     }
 
     // 预览和导出共用绘制规则，坐标、字高和边框随照片尺寸缩放。
@@ -208,6 +226,11 @@ final class WatermarkRenderer {
 
     Bitmap render(PhotoLibrary.Photo photo, Style style, String signature, ColorAdjustments color,
                   TextOptions options, boolean canChangeSource) {
+        return render(photo, style, signature, color, options, canChangeSource, true);
+    }
+
+    private Bitmap render(PhotoLibrary.Photo photo, Style style, String signature, ColorAdjustments color,
+                          TextOptions options, boolean canChangeSource, boolean drawTextLayer) {
         Bitmap source = photo.bitmap();
         int w = source.getWidth();
         int h = source.getHeight();
@@ -244,19 +267,23 @@ final class WatermarkRenderer {
                 canvas.restore();
             }
             switch (style) {
-                case STRIP, BORDER -> drawFooter(canvas, photo.metadata(), signature, side, w, h + side,
-                        bottom, shortSide, darkBorder);
+                case STRIP, BORDER, BLUR -> {
+                    if (!drawTextLayer) break;
+                    if (options.onPhotoWithFrame()) {
+                        drawOverlay(canvas, photo, signature, w, h, side, style, options);
+                    } else {
+                        drawFrameText(canvas, photo.metadata(), signature, side, w, h + side,
+                                bottom, shortSide, style, options);
+                    }
+                }
                 case PARAMETER_CARD, LEICA_CARD -> {
                     if (bottom > 0) {
                         drawParameterCard(canvas, result, card, w, h, bottom);
                     }
                 }
                 case WORDMARK -> drawWordmark(canvas, photo.metadata(), signature, w, h, shortSide);
-                case BLUR -> drawBlurText(canvas, photo.metadata(), signature, w + 2 * side,
-                        h + side, bottom, shortSide);
                 case TEXT, ART, CUSTOM -> {
-                    Overlay overlay = prepareOverlay(photo.metadata(), signature, w, h, style, options);
-                    if (overlay != null) overlay.draw(canvas, options.position(), options.customPoint());
+                    if (drawTextLayer) drawOverlay(canvas, photo, signature, w, h, side, style, options);
                 }
                 case NONE -> {}
             }
@@ -269,6 +296,12 @@ final class WatermarkRenderer {
                 toned.recycle();
             }
         }
+    }
+
+    private void drawOverlay(Canvas canvas, PhotoLibrary.Photo photo, String signature,
+                             int w, int h, int side, Style style, TextOptions options) {
+        Overlay overlay = prepareOverlay(photo.metadata(), signature, w, h, side, style, options);
+        if (overlay != null) overlay.draw(canvas, options.position(), options.customPoint());
     }
 
     private LeicaAssets leicaAssets() {
@@ -384,23 +417,42 @@ final class WatermarkRenderer {
         }
     }
 
-    private void drawFooter(Canvas canvas, PhotoLibrary.Metadata metadata, String signature, int left,
-                            int w, int h, int bottom, int shortSide, boolean dark) {
+    private void drawFrameText(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,
+                               int left, int w, int h, int bottom, int shortSide, Style style, TextOptions options) {
+        WatermarkText.Footer footer = WatermarkText.footer(options.content(), signature,
+                metadata.camera(), metadata.parameters());
+        boolean light = style != Style.BLUR && (style != Style.BORDER || !options.darkFrame());
+        int textColor = Math.round(options.opacity() * 2.55f) << 24 | options.ink().colorOn(light);
+        Typeface font = textTypeface(options.font(), style);
+        Typeface detail = options.font() == WatermarkText.Font.DEFAULT ? Typeface.DEFAULT : font;
+        float scale = options.scale() / 100f;
+        if (style == Style.BLUR) {
+            List<String> rows = footer.rows();
+            float step = bottom / (float) (rows.size() + .2f);
+            float size = Math.min(bottom * .31f * scale, step * .82f);
+            for (int i = 0; i < rows.size(); i++) {
+                float center = h + bottom * .5f + (i - (rows.size() - 1) * .5f) * step;
+                drawText(canvas, rows.get(i), left + w * .5f, center, w - shortSide * .12f,
+                        i == 0 ? size : size * .87f, textColor, i == 0 ? font : detail, Paint.Align.CENTER);
+            }
+            return;
+        }
         float inset = shortSide * .035f;
-        String camera = metadata.camera();
-        String parameters = metadata.parameters();
-        float row = h + bottom * (signature.isEmpty() ? .5f : .34f);
-        float cameraWidth = parameters.isEmpty() ? w - 2 * inset : w * .43f - inset;
-        float parameterWidth = camera.isEmpty() ? w - 2 * inset : w * .51f - inset;
-        int textColor = dark ? Color.WHITE : Color.BLACK;
-        drawText(canvas, camera, left + inset, row, cameraWidth, bottom * .31f, textColor, BOLD, Paint.Align.LEFT);
-        drawText(canvas, parameters, left + w - inset, row, parameterWidth, bottom * .27f, textColor,
-                Typeface.DEFAULT, Paint.Align.RIGHT);
-        drawText(canvas, signature, left + inset, h + bottom * .72f, w - 2 * inset,
-                bottom * .23f, dark ? 0xffc7d2dd : 0xff495461, Typeface.DEFAULT, Paint.Align.LEFT);
+        boolean hasMetadata = !footer.camera().isEmpty() || !footer.parameters().isEmpty();
+        boolean twoRows = hasMetadata && !footer.signature().isEmpty();
+        float row = h + bottom * (twoRows ? .34f : .5f);
+        float cameraWidth = footer.parameters().isEmpty() ? w - 2 * inset : w * .43f - inset;
+        float parameterWidth = footer.camera().isEmpty() ? w - 2 * inset : w * .51f - inset;
+        float cap = twoRows ? .42f : .58f;
+        drawText(canvas, footer.camera(), left + inset, row, cameraWidth,
+                bottom * Math.min(.31f * scale, cap), textColor, font, Paint.Align.LEFT);
+        drawText(canvas, footer.parameters(), left + w - inset, row, parameterWidth,
+                bottom * Math.min(.27f * scale, cap), textColor, detail, Paint.Align.RIGHT);
+        drawText(canvas, footer.signature(), left + inset, h + bottom * (twoRows ? .74f : .50f), w - 2 * inset,
+                bottom * Math.min(.23f * scale, twoRows ? .34f : .58f), textColor, detail, Paint.Align.LEFT);
     }
 
-    private Overlay prepareOverlay(PhotoLibrary.Metadata metadata, String signature, int w, int h,
+    private Overlay prepareOverlay(PhotoLibrary.Metadata metadata, String signature, int w, int h, int side,
                                    Style style, TextOptions options) {
         WatermarkText.Lines lines = WatermarkText.lines(options.content(), style != Style.CUSTOM,
                 signature, metadata.camera(), metadata.parameters());
@@ -420,7 +472,7 @@ final class WatermarkRenderer {
         if (title == null && detail == null) return null;
         List<OverlayLine> prepared = title == null ? List.of(detail) : detail == null
                 ? List.of(title) : List.of(title, detail);
-        return new Overlay(prepared, w, h, inset, fontSize);
+        return new Overlay(prepared, w, h, side, inset, fontSize);
     }
 
     synchronized Typeface textTypeface(WatermarkText.Font font, Style style) {
@@ -429,16 +481,6 @@ final class WatermarkRenderer {
         }
         return font.asset == null ? BOLD
                 : textFonts.computeIfAbsent(font, choice -> Typeface.createFromAsset(assets, choice.asset));
-    }
-
-    private void drawBlurText(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,
-                              int w, int top, int bottom, int shortSide) {
-        String main = metadata.parameters().isEmpty() ? metadata.camera() : metadata.parameters();
-        float maxWidth = w - shortSide * .12f;
-        drawText(canvas, main, w * .5f, top + bottom * (signature.isEmpty() ? .50f : .34f),
-                maxWidth, bottom * .29f, Color.WHITE, BOLD, Paint.Align.CENTER);
-        drawText(canvas, signature, w * .5f, top + bottom * .72f,
-                maxWidth, bottom * .22f, Color.WHITE, Typeface.DEFAULT, Paint.Align.CENTER);
     }
 
     private void drawWordmark(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,

@@ -12,6 +12,16 @@ import static org.photowatermark.android.WatermarkText.Position.TOP_LEFT;
 
 public class SignaturePlacementTest {
     @Test
+    public void framePlacementDefaultsToFooterAndCanSwitchAreasWithoutLosingThePoint() {
+        var point = new WatermarkText.Point(.3f, .7f);
+        var old = new SignaturePlacement.Location(CUSTOM, point);
+        assertFalse(old.onPhotoWithFrame());
+        var photo = old.at(TOP_LEFT).at(CUSTOM).onPhoto();
+        assertTrue(photo.onPhotoWithFrame());
+        assertEquals(point, photo.point());
+        assertEquals(old, photo.inFooter());
+    }
+    @Test
     public void eachPhotoFollowsBatchUntilItHasItsOwnPosition() {
         var placements = new SignaturePlacement<String>();
         placements.onlyPhoto("横图");

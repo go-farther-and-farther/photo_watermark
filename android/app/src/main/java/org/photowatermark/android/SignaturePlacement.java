@@ -5,14 +5,26 @@ import java.util.Map;
 import java.util.Objects;
 
 final class SignaturePlacement<K> {
-    record Location(WatermarkText.Position position, WatermarkText.Point point) {
+    record Location(WatermarkText.Position position, WatermarkText.Point point, boolean onPhotoWithFrame) {
+        Location(WatermarkText.Position position, WatermarkText.Point point) {
+            this(position, point, false);
+        }
+
         Location {
             if (point != null) point = WatermarkText.bounded(point);
         }
 
         Location at(WatermarkText.Position next) {
             return new Location(next, point == null && next == WatermarkText.Position.CUSTOM
-                    ? position.point() : point);
+                    ? position.point() : point, onPhotoWithFrame);
+        }
+
+        Location onPhoto() {
+            return new Location(position, point, true);
+        }
+
+        Location inFooter() {
+            return new Location(position, point, false);
         }
 
         WatermarkText.Point pointOrDefault() {

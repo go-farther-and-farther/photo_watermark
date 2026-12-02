@@ -2,9 +2,34 @@ package org.photowatermark.android;
 
 import org.junit.Test;
 
+import java.util.List;
+
 import static org.junit.Assert.assertEquals;
 
 public class WatermarkTextTest {
+    @Test
+    public void defaultFrameCaptionKeepsCameraParametersAndSignature() {
+        var footer = WatermarkText.footer(WatermarkText.Content.DEFAULT,
+                "风景如画", "Nikon Z 8", "30mm f/4 ISO 400");
+        assertEquals(List.of("Nikon Z 8", "30mm f/4 ISO 400", "风景如画"), footer.rows());
+    }
+
+    @Test
+    public void frameCaptionSkipsMissingMetadataAndCanBeHidden() {
+        assertEquals(List.of("ISO 400"), WatermarkText.footer(WatermarkText.Content.CAMERA,
+                "风景如画", "", "ISO 400").rows());
+        assertEquals(List.of("风景如画"), WatermarkText.footer(WatermarkText.Content.SIGNATURE,
+                "风景如画", "Nikon Z 8", "ISO 400").rows());
+        assertEquals(List.of(), WatermarkText.footer(WatermarkText.Content.HIDDEN,
+                "风景如画", "Nikon Z 8", "ISO 400").rows());
+    }
+
+    @Test
+    public void automaticInkRemainsReadableOnDarkAndLightFrames() {
+        assertEquals(WatermarkText.Ink.BLACK.rgb, WatermarkText.Ink.AUTO.colorOn(true));
+        assertEquals(WatermarkText.Ink.WHITE.rgb, WatermarkText.Ink.AUTO.colorOn(false));
+        assertEquals(WatermarkText.Ink.GOLD.rgb, WatermarkText.Ink.GOLD.colorOn(true));
+    }
     @Test
     public void customPositionKeepsTheSameRelativePlacementAtAnyResolution() {
         WatermarkText.Point point = new WatermarkText.Point(.25f, .75f);
