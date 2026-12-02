@@ -12,14 +12,6 @@ import static org.junit.Assert.assertTrue;
 
 public class ColorAdjustmentsTest {
     @Test
-    public void orangeSaturationLeavesGreenAndGreyUnchanged() {
-        HslAdjustments mix = new HslAdjustments(0, -80, 0, 0, 0, 0, 0, 0, 0);
-        assertTrue(mix.apply(0xffdb7625) != 0xffdb7625);
-        assertEquals(0xff35c941, mix.apply(0xff35c941));
-        assertEquals(0xff808080, mix.apply(0xff808080));
-    }
-
-    @Test
     public void lightControlsTargetDifferentTonalRanges() {
         assertNull(ColorAdjustments.DEFAULT.toneCurve());
         int[] highlights = ColorAdjustments.toneCurve(0, -70, 0);

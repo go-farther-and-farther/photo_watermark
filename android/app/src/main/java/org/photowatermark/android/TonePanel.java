@@ -1,0 +1,493 @@
+package org.photowatermark.android;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.Locale;
+import java.util.function.IntConsumer;
+
+import static org.photowatermark.android.MainActivity.ACCENT;
+import static org.photowatermark.android.MainActivity.BORDER;
+import static org.photowatermark.android.MainActivity.CANVAS;
+import static org.photowatermark.android.MainActivity.INK;
+import static org.photowatermark.android.MainActivity.MUTED;
+import static org.photowatermark.android.MainActivity.SURFACE;
+
+// 面板通过代码创建，构造时绑定编辑状态。
+@SuppressLint("ViewConstructor")
+final class TonePanel extends LinearLayout {
+    interface Listener {
+        void changed(ToneControl control);
+        void strengthChanged();
+        void presetChanged();
+        void developChanged();
+        void resetRequested();
+        void expandToggled();
+        void dragged(boolean up);
+    }
+
+    private enum ColorSection {
+        BASIC("基本"), MIX("颜色混合"), GRADE("颜色分级");
+
+        final String label;
+
+        ColorSection(String label) { this.label = label; }
+    }
+
+    private record Slider(SeekBar bar, Button value) {}
+    private record Tab(Button button, View underline) {}
+
+    private final ToneState state;
+    private final Listener listener;
+    private final EnumMap<ToneControl, Slider> sliders = new EnumMap<>(ToneControl.class);
+    private final EnumMap<ToneControl.Group, LinearLayout> pages = new EnumMap<>(ToneControl.Group.class);
+    private final EnumMap<ToneControl.Group, Tab> tabs = new EnumMap<>(ToneControl.Group.class);
+    private final EnumMap<ColorSection, Button> sectionButtons = new EnumMap<>(ColorSection.class);
+    private final EnumMap<ColorSection, LinearLayout> sections = new EnumMap<>(ColorSection.class);
+    private final EnumMap<ToneControl.Band, Button> bandButtons = new EnumMap<>(ToneControl.Band.class);
+    private final EnumMap<ToneControl.Band, LinearLayout> bandSliders = new EnumMap<>(ToneControl.Band.class);
+    private final EnumMap<ToneControl.Grade, Button> gradeButtons = new EnumMap<>(ToneControl.Grade.class);
+    private final EnumMap<ToneControl.Grade, LinearLayout> gradeSliders = new EnumMap<>(ToneControl.Grade.class);
+    private final EnumMap<ColorAdjustments.Preset, Button> presetButtons = new EnumMap<>(ColorAdjustments.Preset.class);
+    private final ArrayList<View> editable = new ArrayList<>();
+    private final FrameLayout handle;
+    private final Button reset;
+    private final Button expand;
+    private final ScrollView scroll;
+    private CheckBox highlight;
+    private Slider strength;
+    private TextView gradeLabel;
+    private ColorWheelView wheel;
+    private ToneControl.Group group = ToneControl.Group.PRESET;
+    private ColorSection section = ColorSection.BASIC;
+    private ToneControl.Grade grade = ToneControl.Grade.SHADOW;
+    private boolean editing = true;
+    private float dragStart;
+
+    // 拖动条的展开和收起操作也可以用旁边的按钮完成。
+    @SuppressLint("ClickableViewAccessibility")
+    TonePanel(Context context, ToneState state, Listener listener) {
+        super(context);
+        this.state = state;
+        this.listener = listener;
+        setOrientation(VERTICAL);
+
+        handle = new FrameLayout(context);
+        View bar = new View(context);
+        bar.setBackground(shape(BORDER, BORDER, 2));
+        handle.addView(bar, new FrameLayout.LayoutParams(dp(32), dp(4), Gravity.CENTER));
+        handle.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                dragStart = event.getRawY();
+                getParent().requestDisallowInterceptTouchEvent(true);
+            } else if (event.getActionMasked() == MotionEvent.ACTION_UP
+                    || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                getParent().requestDisallowInterceptTouchEvent(false);
+                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    float delta = event.getRawY() - dragStart;
+                    if (Math.abs(delta) >= dp(24)) listener.dragged(delta < 0);
+                    view.performClick();
+                }
+            }
+            return true;
+        });
+        addView(handle, new LayoutParams(-1, dp(14)));
+
+        LinearLayout categories = row();
+        categories.setPadding(dp(12), 0, dp(12), 0);
+        for (ToneControl.Group tab : ToneControl.Group.values()) {
+            LinearLayout item = column();
+            Button name = action(tab.label, 15, () -> {
+                group = tab;
+                showContent();
+            });
+            item.addView(name, new LayoutParams(-1, 0, 1));
+            View underline = new View(context);
+            item.addView(underline, new LayoutParams(-1, dp(2)));
+            categories.addView(item, new LayoutParams(0, -1, 1));
+            tabs.put(tab, new Tab(name, underline));
+        }
+        categories.addView(new View(context), new LayoutParams(0, 1, .35f));
+        reset = action("重置", 14, listener::resetRequested);
+        reset.setContentDescription("重置调色");
+        categories.addView(reset, new LayoutParams(dp(52), -1));
+        expand = action("⌃", 16, listener::expandToggled);
+        expand.setBackground(shape(SURFACE, BORDER, 14));
+        categories.addView(expand, new LayoutParams(dp(28), dp(28)));
+        addView(categories, new LayoutParams(-1, dp(40)));
+        View divider = new View(context);
+        divider.setBackgroundColor(BORDER);
+        addView(divider, new LayoutParams(-1, dp(1)));
+
+        scroll = new ScrollView(context);
+        scroll.setClipToPadding(false);
+        scroll.setPadding(dp(16), dp(6), dp(16), dp(6));
+        LinearLayout content = column();
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        addView(scroll, new LayoutParams(-1, 0, 1));
+        for (ToneControl.Group tab : ToneControl.Group.values()) {
+            LinearLayout page = column();
+            pages.put(tab, page);
+            content.addView(page, new LayoutParams(-1, -2));
+        }
+        buildPresets();
+        buildLight();
+        buildColor();
+        setMode(TonePanelMode.EXPANDABLE);
+        setExpanded(false);
+        showContent();
+    }
+
+    void setMode(TonePanelMode mode) {
+        int expandable = mode == TonePanelMode.EXPANDABLE ? VISIBLE : GONE;
+        handle.setVisibility(expandable);
+        expand.setVisibility(expandable);
+        reset.setVisibility(mode == TonePanelMode.FULLSCREEN ? GONE : VISIBLE);
+    }
+
+    void setExpanded(boolean expanded) {
+        expand.setText(expanded ? "⌄" : "⌃");
+        expand.setContentDescription(expanded ? "收起调色面板" : "展开调色面板");
+    }
+
+    void setEditingEnabled(boolean enabled) {
+        editing = enabled;
+        for (View view : editable) view.setEnabled(enabled);
+        handle.setEnabled(enabled);
+        refresh();
+    }
+
+    void refresh() {
+        presetButtons.forEach((preset, button) -> segmentStyle(button, preset == state.preset()));
+        refreshStrength();
+        if (highlight.isChecked() != state.highlightRecovery()) highlight.setChecked(state.highlightRecovery());
+        sliders.forEach(this::updateSlider);
+        refreshGrade();
+    }
+
+    private void refreshStrength() {
+        strength.bar().setProgress(state.strength());
+        strength.bar().setEnabled(editing && state.preset() != ColorAdjustments.Preset.ORIGINAL);
+        strength.value().setText(String.valueOf(state.strength()));
+        strength.value().setContentDescription("色调强度 " + state.strength() + "，点按复位");
+        strength.value().setEnabled(editing && state.strength() != ColorAdjustments.DEFAULT.strength());
+    }
+
+    private void refreshGrade() {
+        updateSlider(grade.hue, sliders.get(grade.hue));
+        updateSlider(grade.saturation, sliders.get(grade.saturation));
+        gradeButtons.forEach((item, button) -> {
+            segmentStyle(button, item == grade);
+            GradientDrawable swatch = shape(gradeColor(item), BORDER, 2);
+            swatch.setBounds(0, 0, dp(10), dp(10));
+            button.setCompoundDrawables(swatch, null, null, null);
+            button.setCompoundDrawablePadding(dp(2));
+        });
+        wheel.show(state.value(grade.hue), state.value(grade.saturation));
+        gradeLabel.setText(getResources().getString(R.string.grade_values,
+                state.value(grade.hue), state.value(grade.saturation)));
+    }
+
+    private void buildPresets() {
+        LinearLayout presets = pages.get(ToneControl.Group.PRESET);
+        LinearLayout chips = row();
+        for (ColorAdjustments.Preset preset : ColorAdjustments.Preset.values()) {
+            Button button = action(preset.label, 14, () -> {
+                state.preset(preset);
+                refresh();
+                listener.presetChanged();
+            });
+            button.setPadding(dp(13), 0, dp(13), 0);
+            LayoutParams params = new LayoutParams(-2, -1);
+            params.rightMargin = dp(5);
+            chips.addView(button, params);
+            presetButtons.put(preset, button);
+        }
+        presets.addView(horizontal(chips), new LayoutParams(-1, dp(40)));
+        strength = addSlider(presets, "色调强度", 100, value -> {
+            state.strength(value);
+            refreshStrength();
+            listener.strengthChanged();
+        }, () -> {
+            state.strength(ColorAdjustments.DEFAULT.strength());
+            refreshStrength();
+            listener.strengthChanged();
+        });
+    }
+
+    private void buildLight() {
+        LinearLayout light = pages.get(ToneControl.Group.LIGHT);
+        addControls(light, ToneControl.Group.LIGHT.controls());
+        highlight = new CheckBox(getContext());
+        highlight.setText(R.string.highlight_recovery);
+        highlight.setTextColor(INK);
+        highlight.setChecked(state.highlightRecovery());
+        highlight.setOnCheckedChangeListener((button, checked) -> {
+            if (checked != state.highlightRecovery()) {
+                state.highlightRecovery(checked);
+                listener.developChanged();
+            }
+        });
+        light.addView(highlight, new LayoutParams(-1, dp(48)));
+        editable.add(highlight);
+    }
+
+    private void buildColor() {
+        LinearLayout color = pages.get(ToneControl.Group.COLOR);
+        LinearLayout picker = segmentRow(color);
+        for (ColorSection item : ColorSection.values()) {
+            Button button = action(item.label, 13, () -> {
+                section = item;
+                showContent();
+            });
+            picker.addView(button, new LayoutParams(0, -1, 1));
+            sectionButtons.put(item, button);
+            LinearLayout content = column();
+            sections.put(item, content);
+            color.addView(content, new LayoutParams(-1, -2));
+        }
+        addControls(sections.get(ColorSection.BASIC), ToneControl.Group.COLOR.controls());
+        buildMix(sections.get(ColorSection.MIX));
+        buildGrade(sections.get(ColorSection.GRADE));
+    }
+
+    private void buildMix(LinearLayout parent) {
+        LinearLayout colors = row();
+        colors.setGravity(Gravity.CENTER);
+        for (ToneControl.Band band : ToneControl.Band.values()) {
+            Button button = action("", 14, () -> {
+                state.mixBand(band);
+                showContent();
+            });
+            button.setContentDescription(band.label + "色带");
+            LayoutParams params = new LayoutParams(dp(28), dp(28));
+            if (band.ordinal() > 0) params.leftMargin = dp(10);
+            colors.addView(button, params);
+            bandButtons.put(band, button);
+        }
+        HorizontalScrollView strip = horizontal(colors);
+        strip.setFillViewport(true);
+        parent.addView(strip, new LayoutParams(-1, dp(42)));
+        for (ToneControl.Band band : ToneControl.Band.values()) {
+            LinearLayout controls = column();
+            addControls(controls, band.controls());
+            parent.addView(controls, new LayoutParams(-1, -2));
+            bandSliders.put(band, controls);
+        }
+    }
+
+    private void buildGrade(LinearLayout parent) {
+        LinearLayout picker = segmentRow(parent);
+        for (ToneControl.Grade item : ToneControl.Grade.values()) {
+            Button button = action(item.label, 13, () -> {
+                grade = item;
+                showContent();
+            });
+            button.setPadding(dp(8), 0, dp(8), 0);
+            picker.addView(button, new LayoutParams(0, -1, 1));
+            gradeButtons.put(item, button);
+        }
+        wheel = new ColorWheelView(getContext(), (hue, saturation) -> {
+            if (state.value(grade.hue) != hue || state.value(grade.saturation) != saturation) {
+                state.set(grade.hue, hue);
+                state.set(grade.saturation, saturation);
+                refreshGrade();
+                listener.changed(grade.hue);
+            }
+        });
+        editable.add(wheel);
+        LayoutParams wheelParams = new LayoutParams(dp(160), dp(160));
+        wheelParams.gravity = Gravity.CENTER_HORIZONTAL;
+        parent.addView(wheel, wheelParams);
+        gradeLabel = new TextView(getContext());
+        gradeLabel.setGravity(Gravity.CENTER);
+        gradeLabel.setTextSize(12);
+        gradeLabel.setTextColor(MUTED);
+        parent.addView(gradeLabel, new LayoutParams(-1, dp(22)));
+        for (ToneControl.Grade item : ToneControl.Grade.values()) {
+            LinearLayout controls = column();
+            parent.addView(controls, new LayoutParams(-1, -2));
+            addControls(controls, item.hue, item.saturation);
+            gradeSliders.put(item, controls);
+        }
+        addControls(parent, ToneControl.GRADE_BLEND, ToneControl.GRADE_BALANCE);
+    }
+
+    private void showContent() {
+        pages.forEach((item, page) -> page.setVisibility(item == group ? VISIBLE : GONE));
+        tabs.forEach((item, tab) -> {
+            tab.button().setSelected(item == group);
+            tab.button().setTextColor(item == group ? INK : MUTED);
+            tab.underline().setBackgroundColor(item == group ? ACCENT : Color.TRANSPARENT);
+        });
+        sections.forEach((item, page) -> page.setVisibility(item == section ? VISIBLE : GONE));
+        sectionButtons.forEach((item, button) -> segmentStyle(button, item == section));
+        bandSliders.forEach((item, page) -> page.setVisibility(item == state.mixBand() ? VISIBLE : GONE));
+        bandButtons.forEach((item, button) -> {
+            boolean selected = item == state.mixBand();
+            button.setSelected(selected);
+            GradientDrawable dot = shape(item.color, item.color, 14);
+            if (selected) {
+                LayerDrawable ring = new LayerDrawable(new android.graphics.drawable.Drawable[]{
+                        shape(SURFACE, INK, 14), dot});
+                ring.setLayerInset(1, dp(4), dp(4), dp(4), dp(4));
+                button.setBackground(ring);
+            } else {
+                button.setBackground(dot);
+            }
+        });
+        gradeSliders.forEach((item, page) -> page.setVisibility(item == grade ? VISIBLE : GONE));
+        scroll.scrollTo(0, 0);
+        refresh();
+    }
+
+    private void addControls(LinearLayout parent, ToneControl... controls) {
+        for (ToneControl control : controls) {
+            Slider slider = addSlider(parent, control.label, control.max - control.min,
+                    value -> change(control, value + control.min),
+                    () -> change(control, control.defaultValue));
+            sliders.put(control, slider);
+        }
+    }
+
+    private void change(ToneControl control, int value) {
+        if (state.value(control) != value) {
+            state.set(control, value);
+            if (control == grade.hue || control == grade.saturation) {
+                refreshGrade();
+            } else {
+                updateSlider(control, sliders.get(control));
+            }
+            listener.changed(control);
+        }
+    }
+
+    private void updateSlider(ToneControl control, Slider slider) {
+        int value = state.value(control);
+        slider.bar().setProgress(value - control.min);
+        String label;
+        if (control == ToneControl.EXPOSURE) {
+            label = String.format(Locale.ROOT, value == 0 ? "%.2f" : "%+.2f", value / 100.0);
+        } else {
+            label = value > 0 && control.min < 0 ? "+" + value : String.valueOf(value);
+        }
+        slider.value().setText(label);
+        slider.value().setContentDescription(control.label + " " + label + "，点按复位");
+        slider.value().setEnabled(editing && value != control.defaultValue);
+    }
+
+    private Slider addSlider(LinearLayout parent, String label, int max, IntConsumer changed, Runnable reset) {
+        LinearLayout labels = row();
+        TextView name = new TextView(getContext());
+        name.setText(label);
+        name.setTextColor(INK);
+        name.setTextSize(14);
+        labels.addView(name, new LayoutParams(0, -2, 1));
+        Button value = action("", 13, reset);
+        labels.addView(value, new LayoutParams(dp(64), -1));
+        parent.addView(labels, new LayoutParams(-1, dp(26)));
+
+        SeekBar slider = new SeekBar(getContext());
+        slider.setMax(max);
+        slider.setContentDescription(label);
+        slider.setPadding(dp(8), 0, dp(8), 0);
+        slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        slider.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (fromUser) changed.accept(progress);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        parent.addView(slider, new LayoutParams(-1, dp(26)));
+        editable.add(slider);
+        return new Slider(slider, value);
+    }
+
+    private LinearLayout segmentRow(LinearLayout parent) {
+        LinearLayout row = row();
+        row.setBackground(shape(CANVAS, CANVAS, 16));
+        LayoutParams params = new LayoutParams(-1, dp(32));
+        params.topMargin = dp(3);
+        params.bottomMargin = dp(4);
+        parent.addView(row, params);
+        return row;
+    }
+
+    private int gradeColor(ToneControl.Grade item) {
+        return Color.HSVToColor(new float[]{state.value(item.hue) % 360, state.value(item.saturation) / 100f, 1f});
+    }
+
+    private void segmentStyle(Button button, boolean selected) {
+        button.setSelected(selected);
+        button.setTextColor(selected ? INK : MUTED);
+        button.setBackground(shape(selected ? SURFACE : CANVAS, selected ? BORDER : CANVAS, 16));
+    }
+
+    private Button action(String label, int size, Runnable action) {
+        Button button = new Button(getContext());
+        button.setAllCaps(false);
+        button.setSingleLine();
+        button.setText(label);
+        button.setTextSize(size);
+        button.setTextColor(MUTED);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setPadding(0, 0, 0, 0);
+        button.setBackgroundColor(Color.TRANSPARENT);
+        button.setOnClickListener(view -> action.run());
+        editable.add(button);
+        return button;
+    }
+
+    private HorizontalScrollView horizontal(LinearLayout children) {
+        HorizontalScrollView strip = new HorizontalScrollView(getContext());
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.addView(children, new HorizontalScrollView.LayoutParams(-2, -1));
+        return strip;
+    }
+
+    private GradientDrawable shape(int fill, int stroke, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setStroke(dp(1), stroke);
+        shape.setCornerRadius(dp(radius));
+        return shape;
+    }
+
+    private LinearLayout row() {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        return row;
+    }
+
+    private LinearLayout column() {
+        LinearLayout column = new LinearLayout(getContext());
+        column.setOrientation(VERTICAL);
+        return column;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}

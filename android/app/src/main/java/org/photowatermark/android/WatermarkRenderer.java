@@ -113,8 +113,7 @@ final class WatermarkRenderer {
         // RAW 已在显影阶段做过曝光、色温、色偏，这里只补滑杆与已显影值的差。
         ColorAdjustments effective = color.over(photo.develop());
         try {
-            toned = applyTone(source, effective.toneCurve(), effective.hsl(), effective.vibrance(),
-                    canChangeSource);
+            toned = applyTone(source, effective, canChangeSource);
             Canvas canvas = new Canvas(result);
             boolean darkBorder = style == Style.BORDER && options.darkFrame();
             canvas.drawColor(darkBorder ? 0xff10151c : Color.WHITE);
@@ -466,10 +465,12 @@ final class WatermarkRenderer {
         paint.setColorFilter(matrix == null ? null : new ColorMatrixColorFilter(matrix));
     }
 
-    static Bitmap applyTone(Bitmap source, int[] curve, HslAdjustments hsl, int vibrance,
-                            boolean canChangeSource) {
-        boolean mix = !hsl.equals(HslAdjustments.NONE) || vibrance != 0;
-        if (curve == null && !mix) {
+    static Bitmap applyTone(Bitmap source, ColorAdjustments color, boolean canChangeSource) {
+        int[] curve = color.toneCurve();
+        int vibrance = color.vibrance();
+        HslMixer mixer = color.hsl().isNone() ? null : new HslMixer(color.hsl());
+        int[][] grade = color.grading().isNone() ? null : color.grading().lut();
+        if (curve == null && vibrance == 0 && mixer == null && grade == null) {
             return source;
         }
         Bitmap output = canChangeSource && source.isMutable() ? source : source.copy(Bitmap.Config.ARGB_8888, true);
@@ -490,7 +491,10 @@ final class WatermarkRenderer {
                     if (vibrance != 0) {
                         pixel = ColorAdjustments.vibrance(pixel, vibrance);
                     }
-                    pixels[i] = mix ? hsl.apply(pixel) : pixel;
+                    if (mixer != null) {
+                        pixel = mixer.apply(pixel);
+                    }
+                    pixels[i] = grade == null ? pixel : ColorGrading.apply(pixel, grade[0], grade[1], grade[2]);
                 }
                 output.setPixels(pixels, 0, width, 0, top, width, rows);
             }
