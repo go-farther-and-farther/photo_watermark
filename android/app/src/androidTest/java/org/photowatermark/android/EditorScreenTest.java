@@ -105,7 +105,10 @@ public class EditorScreenTest {
                 assertTrue(savedY >= 0f && savedY < .5f);
                 assertTrue(control(root, "文字位置：右下").performClick());
                 assertTrue(option(root, "字体").performClick());
+                assertTrue(control(root, "选择字体").performClick());
                 assertTrue(control(root, "字体：马善政楷书").isShown());
+                assertTrue(control(root, "返回").performClick());
+                assertFalse(control(root, "字体：马善政楷书").isShown());
                 assertTrue(option(root, "位置").performClick());
                 assertTrue(control(root, "文字位置：自定义").performClick());
                 assertEquals("CUSTOM", prefs.getString("position", ""));

@@ -479,8 +479,18 @@ final class WatermarkRenderer {
         if (font == WatermarkText.Font.DEFAULT && style == Style.ART) {
             font = WatermarkText.Font.PLAYFAIR;
         }
-        return font.asset == null ? BOLD
-                : textFonts.computeIfAbsent(font, choice -> Typeface.createFromAsset(assets, choice.asset));
+        if (font.asset == null) return BOLD;
+        Typeface typeface = textFonts.get(font);
+        if (typeface == null) {
+            try {
+                typeface = Typeface.createFromAsset(assets, font.asset);
+            } catch (RuntimeException failure) {
+                // 字体文件缺失或损坏时退回系统字体，同样缓存，避免每次刷新重复报错。
+                typeface = BOLD;
+            }
+            textFonts.put(font, typeface);
+        }
+        return typeface;
     }
 
     private void drawWordmark(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,
