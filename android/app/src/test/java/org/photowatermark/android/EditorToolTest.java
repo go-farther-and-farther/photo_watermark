@@ -38,5 +38,8 @@ public class EditorToolTest {
         assertEquals(216, EditorTool.textPanelHeight(744, 320));
         assertEquals(120, EditorTool.textPanelHeight(360, 260));
         assertEquals(92, EditorTool.textPanelHeight(744, 92));
+        assertEquals(264, EditorTool.textPanelHeight(744, 320, true));
+        assertEquals(144, EditorTool.textPanelHeight(360, 260, true));
+        assertEquals(92, EditorTool.textPanelHeight(744, 92, true));
     }
 }
