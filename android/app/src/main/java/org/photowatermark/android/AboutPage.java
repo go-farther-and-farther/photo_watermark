@@ -46,6 +46,7 @@ final class AboutPage extends LinearLayout {
     };
     // 更新记录：版本与说明，由新到旧。
     private static final String[][] CHANGELOG = {
+            {"1.4.0", "字体增加到十款，新增得意黑、站酷快乐体、文楷 GB2312 和思源宋体；字体选择改为全屏分组列表"},
             {"1.3.0", "按内存和 CPU 自动开启最高画质，分辨率不降低；设置里新增项目介绍和更新记录"},
             {"1.2.2", "边框和文字可以独立设置。模糊边框同时显示机身型号和拍摄参数，文字可以放在边框底部、移到照片上或隐藏"},
             {"1.2.1", "签名拖动支持撤销和中线提示。批量选图时可以单独调整某张照片的签名，也可以保存常用款式"},
@@ -60,7 +61,8 @@ final class AboutPage extends LinearLayout {
     // 开源许可：本项目许可之外使用的第三方组件。
     private static final String[] LICENSE_LINES = {
             "LibRaw 0.22.3（CDDL 1.0）",
-            "马善政楷书、龙藏手写（SIL OFL 1.1）",
+            "马善政楷书、龙藏手写、得意黑、站酷快乐体（SIL OFL 1.1）",
+            "文楷 GB2312（霞鹜文楷的子集）、思源宋体（SIL OFL 1.1）",
             "Playfair Display、Montserrat（SIL OFL 1.1）",
     };
 

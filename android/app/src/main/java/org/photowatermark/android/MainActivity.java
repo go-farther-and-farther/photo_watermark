@@ -226,8 +226,12 @@ public final class MainActivity extends Activity {
     private TextView signatureDragHint;
     private Button signaturePresets;
     private LinearLayout signatureUndoBar;
-    private final EnumMap<WatermarkText.Font, LinearLayout> fontCards = new EnumMap<>(WatermarkText.Font.class);
-    private final EnumMap<WatermarkText.Font, TextView> fontSamples = new EnumMap<>(WatermarkText.Font.class);
+    private LinearLayout fontPicker;
+    private TextView fontSample;
+    private TextView fontName;
+    private final EnumMap<WatermarkText.Font, TextView> fontPickerSamples = new EnumMap<>(WatermarkText.Font.class);
+    private final EnumMap<WatermarkText.Font, TextView> fontPickerNames = new EnumMap<>(WatermarkText.Font.class);
+    private final EnumMap<WatermarkText.Font, View> fontPickerDots = new EnumMap<>(WatermarkText.Font.class);
     private Button textContentPicker;
     private Button textInkPicker;
     private SeekBar opacitySlider;
@@ -625,6 +629,7 @@ public final class MainActivity extends Activity {
         page.addView(result, spaced(-2, 0));
 
         buildEditorDock(page, savedSignature);
+        buildFontPicker();
         buildFullscreenTonePage();
         settingsPage = new SettingsPage(this, toneMode,
                 new ExportOptions(performance, resolution, format, jpegQuality, keepExif),
@@ -778,6 +783,7 @@ public final class MainActivity extends Activity {
         updateTextOption(textContentPicker, "内容", "文字内容", textContent.label);
         signature.setText(preset.signature());
         updateTextPositions();
+        updateFontSamples();
         savePreferences();
         schedulePreview(false);
     }
@@ -952,60 +958,183 @@ public final class MainActivity extends Activity {
     }
 
     private View textFontPage() {
-        HorizontalScrollView strip = horizontalStrip();
-        LinearLayout cards = row();
-        strip.addView(cards, new HorizontalScrollView.LayoutParams(-2, -2));
-        WatermarkText.Font[] fonts = {WatermarkText.Font.MA_SHAN_ZHENG, WatermarkText.Font.LONG_CANG,
-                WatermarkText.Font.SANS, WatermarkText.Font.DEFAULT, WatermarkText.Font.PLAYFAIR,
-                WatermarkText.Font.MONTSERRAT};
-        for (WatermarkText.Font font : fonts) {
-            LinearLayout card = new LinearLayout(this) {
-                @Override public CharSequence getAccessibilityClassName() {
-                    return Button.class.getName();
-                }
-            };
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setGravity(Gravity.CENTER);
-            card.setPadding(dp(6), 0, dp(6), 0);
-            card.setBackground(chipBackground(10, true));
-            card.setFocusable(true);
-            card.setContentDescription("字体：" + font.label);
-            TextView sample = text("", 19, INK);
-            sample.setGravity(Gravity.CENTER);
-            sample.setSingleLine();
-            sample.setEllipsize(TextUtils.TruncateAt.END);
-            sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            card.addView(sample, spaced(dp(41), 0));
-            TextView label = text(font.label, 11, MUTED);
-            label.setGravity(Gravity.CENTER);
-            label.setSingleLine();
-            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            card.addView(label, spaced(-2, 4));
-            card.setOnClickListener(v -> {
-                textFont = font;
-                updateFontSamples();
-                schedulePreview(false, 0);
-                savePreferences();
-            });
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(104), dp(86));
-            if (cards.getChildCount() > 0) size.leftMargin = dp(7);
-            cards.addView(card, size);
-            fontCards.put(font, card);
-            fontSamples.put(font, sample);
+        LinearLayout entry = row();
+        entry.setBackground(ripple(SURFACE, SURFACE, 10));
+        entry.setPadding(dp(10), dp(5), dp(10), dp(5));
+        entry.setContentDescription("选择字体");
+        LinearLayout summary = new LinearLayout(this);
+        summary.setOrientation(LinearLayout.VERTICAL);
+        fontSample = text("", 19, INK);
+        fontSample.setSingleLine();
+        fontSample.setEllipsize(TextUtils.TruncateAt.END);
+        fontSample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        summary.addView(fontSample, new LinearLayout.LayoutParams(-2, -2));
+        fontName = text("", 11, MUTED);
+        fontName.setSingleLine();
+        fontName.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        summary.addView(fontName, spaced(-2, 1));
+        entry.addView(summary, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView more = text("全部字体 ›", 13, MUTED);
+        more.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams moreSize = new LinearLayout.LayoutParams(-2, -2);
+        moreSize.leftMargin = dp(10);
+        entry.addView(more, moreSize);
+        entry.setOnClickListener(v -> openFontPicker());
+        return entry;
+    }
+
+    /** 从底部弹出的字体选择面板：盖住取景器下半部到工具栏之间，底部工具栏保持可见。 */
+    private void buildFontPicker() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(SURFACE);
+        background.setCornerRadii(new float[]{dp(16), dp(16), dp(16), dp(16), 0, 0, 0, 0});
+        panel.setBackground(background);
+        View handle = new View(this);
+        GradientDrawable bar = new GradientDrawable();
+        bar.setColor(BORDER);
+        bar.setCornerRadius(dp(2));
+        handle.setBackground(bar);
+        LinearLayout.LayoutParams handleSize = new LinearLayout.LayoutParams(dp(36), dp(4));
+        handleSize.topMargin = dp(8);
+        handleSize.gravity = Gravity.CENTER_HORIZONTAL;
+        panel.addView(handle, handleSize);
+
+        FrameLayout title = new FrameLayout(this);
+        TextView back = text("‹", 22, INK);
+        back.setGravity(Gravity.CENTER);
+        back.setBackground(ripple(SURFACE, SURFACE, 22));
+        back.setContentDescription("返回");
+        back.setOnClickListener(v -> closeFontPicker());
+        title.addView(back, new FrameLayout.LayoutParams(dp(44), dp(44),
+                Gravity.START | Gravity.CENTER_VERTICAL));
+        TextView heading = text("选择字体", 17, INK);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setGravity(Gravity.CENTER);
+        heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        title.addView(heading, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        TextView count = text(WatermarkText.Font.values().length + " 款", 13, MUTED);
+        count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        FrameLayout.LayoutParams countSize = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        countSize.rightMargin = dp(16);
+        title.addView(count, countSize);
+        panel.addView(title, new LinearLayout.LayoutParams(-1, dp(48)));
+        View divider = new View(this);
+        divider.setBackgroundColor(BORDER);
+        panel.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(16), dp(2), dp(16), dp(12));
+        scroll.addView(list, new ScrollView.LayoutParams(-1, -2));
+        WatermarkText.Font.Group group = null;
+        for (WatermarkText.Font font : WatermarkText.Font.picker()) {
+            if (font.group != group) {
+                group = font.group;
+                TextView header = text(group.label, 13, MUTED);
+                header.setTypeface(Typeface.DEFAULT_BOLD);
+                list.addView(header, spaced(-2, 12));
+            }
+            list.addView(fontRow(font), new LinearLayout.LayoutParams(-1, dp(74)));
         }
-        return strip;
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        fontPicker = panel;
+        fontPicker.setVisibility(View.GONE);
+        screen.addView(fontPicker, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        // 页面高度变化（比如键盘弹出）时，面板跟着重新对齐取景器和工具栏。
+        editorPage.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> layoutFontPicker());
+    }
+
+    private LinearLayout fontRow(WatermarkText.Font font) {
+        LinearLayout fontRow = row();
+        fontRow.setBackground(ripple(SURFACE, SURFACE, 10));
+        fontRow.setFocusable(true);
+        fontRow.setContentDescription("字体：" + font.label);
+        TextView sample = text("", 26, INK);
+        sample.setSingleLine();
+        sample.setEllipsize(TextUtils.TruncateAt.END);
+        sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        fontRow.addView(sample, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView label = text(font.label, 13, MUTED);
+        label.setSingleLine();
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        fontRow.addView(label, new LinearLayout.LayoutParams(-2, -2));
+        View dot = new View(this);
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(ACCENT);
+        dot.setBackground(circle);
+        dot.setVisibility(View.GONE);
+        LinearLayout.LayoutParams dotSize = new LinearLayout.LayoutParams(dp(7), dp(7));
+        dotSize.leftMargin = dp(9);
+        fontRow.addView(dot, dotSize);
+        fontRow.setOnClickListener(v -> {
+            textFont = font;
+            closeFontPicker();
+            updateFontSamples();
+            schedulePreview(false, 0);
+            savePreferences();
+        });
+        fontPickerSamples.put(font, sample);
+        fontPickerNames.put(font, label);
+        fontPickerDots.put(font, dot);
+        return fontRow;
+    }
+
+    private void openFontPicker() {
+        if (fontPickerOpen() || exportCancellation != null) return;
+        dismissSignatureKeyboard();
+        fontPicker.setVisibility(View.VISIBLE);
+        layoutFontPicker();
+    }
+
+    private void closeFontPicker() {
+        if (fontPicker != null && fontPicker.getVisibility() != View.GONE) {
+            fontPicker.setVisibility(View.GONE);
+        }
+    }
+
+    private boolean fontPickerOpen() {
+        return fontPicker != null && fontPicker.getVisibility() == View.VISIBLE;
+    }
+
+    // 面板底边贴住工具栏上沿，顶边到取景器中线，高度和边距都按当前布局换算。
+    private void layoutFontPicker() {
+        if (!fontPickerOpen() || editorPage.getHeight() == 0) return;
+        View canvas = (View) preview.getParent();
+        int top = canvas.getTop() + canvas.getHeight() / 2;
+        int dockTop = editorDock.getTop();
+        FrameLayout.LayoutParams size = (FrameLayout.LayoutParams) fontPicker.getLayoutParams();
+        int height = dockTop - top;
+        int margin = editorPage.getHeight() - dockTop;
+        if (size.height != height || size.bottomMargin != margin) {
+            size.height = height;
+            size.bottomMargin = margin;
+            fontPicker.setLayoutParams(size);
+        }
     }
 
     private void updateFontSamples() {
         if (textTab != TextTab.FONT || textOptions == null || textOptions.getVisibility() != View.VISIBLE) return;
         String sample = signature.getText().toString().trim();
         if (sample.isEmpty()) sample = "风景如画";
-        for (Map.Entry<WatermarkText.Font, TextView> entry : fontSamples.entrySet()) {
+        fontSample.setTypeface(renderer.textTypeface(textFont, style));
+        fontSample.setText(sample);
+        fontName.setText(textFont.label);
+        for (Map.Entry<WatermarkText.Font, TextView> entry : fontPickerSamples.entrySet()) {
             WatermarkText.Font font = entry.getKey();
             TextView view = entry.getValue();
             view.setTypeface(renderer.textTypeface(font, style));
             view.setText(sample);
-            fontCards.get(font).setSelected(font == textFont);
+            boolean selected = font == textFont;
+            fontPickerNames.get(font).setTextColor(selected ? ACCENT : MUTED);
+            fontPickerDots.get(font).setVisibility(selected ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -1155,6 +1284,7 @@ public final class MainActivity extends Activity {
         boolean changed = activeTool != tool;
         if (changed) {
             if (activeTool == EditorTool.TEXT) dismissSignatureKeyboard();
+            closeFontPicker();
             if (activeTool == EditorTool.FILTER) {
                 toneExpanded = false;
                 setOriginalPreview(false);
@@ -1557,6 +1687,7 @@ public final class MainActivity extends Activity {
 
     private void openFullscreenTone() {
         dismissSignatureKeyboard();
+        closeFontPicker();
         editorPage.setVisibility(View.INVISIBLE);
         fullscreenTonePage.setVisibility(View.VISIBLE);
         fullscreenOriginal.setEnabled(canPreview() && exportCancellation == null);
@@ -1587,6 +1718,8 @@ public final class MainActivity extends Activity {
             closeAbout();
         } else if (settingsPage.getVisibility() == View.VISIBLE) {
             closeSettings();
+        } else if (fontPickerOpen()) {
+            closeFontPicker();
         } else if (fullscreenToneOpen()) {
             closeFullscreenTone();
         } else if (toneExpanded) {
@@ -1601,6 +1734,7 @@ public final class MainActivity extends Activity {
         preview.cancelSignatureDrag();
         clearSignatureUndo();
         dismissSignatureKeyboard();
+        closeFontPicker();
         setOriginalPreview(false);
         editorPage.setVisibility(View.INVISIBLE);
         settingsPage.showFor(collageMode);
@@ -1704,6 +1838,7 @@ public final class MainActivity extends Activity {
     private void openFolderBrowser(int request, Bundle state) {
         if (exportCancellation != null) return;
         dismissSignatureKeyboard();
+        closeFontPicker();
         setOriginalPreview(false);
         int maxPhotos = collageMode ? CollageLayout.MAX_PHOTOS : MAX_SELECTION;
         boolean append = request == APPEND_PHOTOS;
@@ -1966,6 +2101,7 @@ public final class MainActivity extends Activity {
         if (!editing || textOptions.getVisibility() != View.VISIBLE) {
             preview.cancelSignatureDrag();
             clearSignatureUndo();
+            closeFontPicker();
         }
         cardTemplates.setVisibility(!collageMode && style.isParameterCard() ? View.VISIBLE : View.GONE);
         cardTemplates.setEnabled(editing);
@@ -1975,7 +2111,6 @@ public final class MainActivity extends Activity {
         followBatchPosition.setEnabled(editing);
         onlyPhotoPosition.setEnabled(editing);
         updateTextPositions();
-        for (View card : fontCards.values()) card.setEnabled(editing);
         textContentPicker.setEnabled(editing);
         textInkPicker.setEnabled(editing);
         textSizeSlider.setEnabled(editing);
@@ -2332,6 +2467,7 @@ public final class MainActivity extends Activity {
         }
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(signature.getWindowToken(), 0);
         signature.clearFocus();
+        closeFontPicker();
         setOriginalPreview(false);
         invalidatePreview();
         ArrayList<Uri> batch = new ArrayList<>(inputs);

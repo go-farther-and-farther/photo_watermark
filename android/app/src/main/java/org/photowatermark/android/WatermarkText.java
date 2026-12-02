@@ -37,18 +37,52 @@ final class WatermarkText {
     }
 
     enum Font {
-        DEFAULT("随样式", null), SANS("系统无衬线", null),
-        PLAYFAIR("Playfair 斜体", "PlayfairDisplay-Italic.ttf"),
-        MONTSERRAT("Montserrat 斜体", "Montserrat-Italic.ttf"),
-        MA_SHAN_ZHENG("马善政楷书", "signature-fonts/MaShanZheng-Regular.ttf"),
-        LONG_CANG("龙藏手写", "signature-fonts/LongCang-Regular.ttf");
+        DEFAULT("随样式", null, Group.MODERN), SANS("系统无衬线", null, Group.MODERN),
+        PLAYFAIR("Playfair 斜体", "PlayfairDisplay-Italic.ttf", Group.WESTERN),
+        MONTSERRAT("Montserrat 斜体", "Montserrat-Italic.ttf", Group.WESTERN),
+        MA_SHAN_ZHENG("马善政楷书", "MaShanZheng-Regular.ttf", Group.CALLIGRAPHY),
+        LONG_CANG("龙藏手写", "LongCang-Regular.ttf", Group.HANDWRITING),
+        // 新字体追加在末尾，旧存档按枚举名读取，与声明顺序无关。
+        DEYI_HEI("得意黑", "SmileySans-Oblique.ttf", Group.MODERN),
+        ZCOOL_KUAI_LE("站酷快乐体", "ZCOOLKuaiLe-Regular.ttf", Group.HANDWRITING),
+        // 文楷 GB2312 是霞鹜文楷的 GB2312 子集：原字体声明了保留字体名，修改版不能沿用原名。
+        LXGW_WEN_KAI("文楷 GB2312", "PWWenKai-GB2312.ttf", Group.CALLIGRAPHY),
+        NOTO_SERIF_SC("思源宋体", "NotoSerifSC-Regular-GB2312.ttf", Group.MODERN);
 
         final String label;
         final String asset;
+        final Group group;
 
-        Font(String label, String asset) {
+        Font(String label, String asset, Group group) {
             this.label = label;
             this.asset = asset;
+            this.group = group;
+        }
+
+        enum Group {
+            HANDWRITING("手写"), CALLIGRAPHY("书法"), MODERN("现代"), WESTERN("西文");
+
+            final String label;
+
+            Group(String label) {
+                this.label = label;
+            }
+        }
+
+        // 选择页的展示顺序固定：手写、书法、现代、西文，组内顺序也固定。
+        static final Font[] PICKER_ORDER = {LONG_CANG, ZCOOL_KUAI_LE,
+                MA_SHAN_ZHENG, LXGW_WEN_KAI,
+                DEYI_HEI, NOTO_SERIF_SC, SANS, DEFAULT, PLAYFAIR, MONTSERRAT};
+
+        /** 按选择页的分组顺序返回全部字体。 */
+        static List<Font> picker() {
+            List<Font> fonts = new ArrayList<>();
+            for (Group group : Group.values()) {
+                for (Font font : PICKER_ORDER) {
+                    if (font.group == group) fonts.add(font);
+                }
+            }
+            return fonts;
         }
     }
 
