@@ -2,14 +2,15 @@
 
 本文件是项目级的长期约定，开工前先读。详细技术说明见 `devdocs/`。
 
-## 交付边界：只改源码，不发版
+## 交付边界
+
+### Windows 桌面版
 
 **默认只做到 `.py` 为止**——改代码、跑测试、本地 `git commit`。下面这些**由用户自己执行**，
 除非他在当次对话里明确让你做：
 
 - ❌ 不动 `VERSION = 'v2.2.2'`（`photo_watermark.py` 顶部；发版时按需递增）
 - ❌ 不跑 PyInstaller、不生成/覆盖 `photo_watermark.exe` / `dist\*`
-- ❌ 不 `git push`、不打 tag、不建 Release
 
 用户的原话：*"你以后做到 py 就行了，我感觉效果不错就更新版本号 打包到 exe 然后推送 GitHub"*。
 
@@ -24,6 +25,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build_release.ps1 -Python "C
 git push origin main
 git tag -a v2.2.2 -m "v2.2.2 ..." && git push origin v2.2.2
 ```
+
+### 安卓版
+
+- 安卓功能、界面改动和修复默认交付**可安装的调试 APK**，供用户在 vivo X100 Pro 上验证。
+- 递增安卓 `versionCode` 和 `versionName`，使用同一调试签名，核对版本和签名后把 APK 放在 `android/output/`，汇报时附上下载链接。
+- 桌面版和安卓版均只做本地提交。推送、打 tag 或创建 Release 需用户当次明确授权。
 
 ## 代码与测试
 
