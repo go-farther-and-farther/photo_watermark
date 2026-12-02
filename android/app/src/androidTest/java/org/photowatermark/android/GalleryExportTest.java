@@ -286,6 +286,62 @@ public class GalleryExportTest {
     }
 
     @Test
+    public void blurFrameKeepsCameraAndParametersAndCanHideOrMoveTheText() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        WatermarkRenderer renderer = new WatermarkRenderer(context.getAssets());
+        int width = 640;
+        int height = 480;
+        Bitmap source = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        source.eraseColor(Color.BLACK);
+        var metadata = new PhotoLibrary.Metadata("Nikon", "Z 8", "30mm f/4 ISO 400", Map.of());
+        var style = WatermarkRenderer.Style.BLUR;
+        var center = new WatermarkText.Point(.5f, .5f);
+        var footer = new WatermarkRenderer.TextOptions(WatermarkText.Position.CUSTOM,
+                100, false, 100, WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT,
+                WatermarkText.Ink.GOLD, CardOptions.DEFAULT, center);
+        var hidden = new WatermarkRenderer.TextOptions(WatermarkText.Position.CUSTOM,
+                100, false, 100, WatermarkText.Content.HIDDEN, WatermarkText.Font.DEFAULT, WatermarkText.Ink.GOLD);
+        var inside = footer.at(new SignaturePlacement.Location(WatermarkText.Position.CUSTOM, center, true));
+        try (PhotoLibrary.Photo photo = new PhotoLibrary.Photo(source, metadata, (long) width * height)) {
+            Bitmap labeled = renderer.render(photo, style, "", ColorAdjustments.DEFAULT, footer);
+            Bitmap plain = renderer.render(photo, style, "", ColorAdjustments.DEFAULT, hidden);
+            Bitmap exported = renderer.render(photo, style, "", ColorAdjustments.DEFAULT, inside);
+            var preview = renderer.renderPreview(photo, style, "", ColorAdjustments.DEFAULT, inside);
+            try {
+                int side = style.frame.side(height);
+                int footerTop = side + height;
+                int middle = (footerTop + labeled.getHeight()) / 2;
+                assertTrue(hasInk(labeled, footerTop, middle));
+                assertTrue(hasInk(labeled, middle, labeled.getHeight()));
+                assertFalse(hasInk(plain, footerTop, plain.getHeight()));
+                assertTrue(plain.sameAs(preview.bitmap()));
+                assertNotNull(preview.overlay());
+                RectF photoBounds = new RectF();
+                preview.overlay().photoBounds(photoBounds);
+                assertEquals(new RectF(side, side, side + width, side + height), photoBounds);
+                preview.overlay().draw(new Canvas(preview.bitmap()), inside.position(), center);
+                assertTrue(preview.bitmap().sameAs(exported));
+                assertTrue(hasInk(exported, side, footerTop));
+                assertFalse(hasInk(exported, footerTop, exported.getHeight()));
+            } finally {
+                labeled.recycle();
+                plain.recycle();
+                exported.recycle();
+                preview.bitmap().recycle();
+            }
+        }
+    }
+
+    private static boolean hasInk(Bitmap bitmap, int top, int bottom) {
+        for (int y = top; y < bottom; y++) {
+            for (int x = 0; x < bitmap.getWidth(); x++) {
+                if ((bitmap.getPixel(x, y) & 0xffffff) == WatermarkText.Ink.GOLD.rgb) return true;
+            }
+        }
+        return false;
+    }
+
+    @Test
     public void chineseSignaturePreviewMatchesExportForLandscapeAndPortrait() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         WatermarkRenderer renderer = new WatermarkRenderer(context.getAssets());

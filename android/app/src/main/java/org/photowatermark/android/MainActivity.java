@@ -134,7 +134,7 @@ public final class MainActivity extends Activity {
     private int textScale = 100;
     private WatermarkText.Content textContent = WatermarkText.Content.DEFAULT;
     private WatermarkText.Font textFont = WatermarkText.Font.DEFAULT;
-    private WatermarkText.Ink textInk = WatermarkText.Ink.WHITE;
+    private WatermarkText.Ink textInk = WatermarkText.Ink.AUTO;
     private boolean darkFrame;
     private final ToneState tone = new ToneState();
     private ToneHistory toneHistory;
@@ -219,6 +219,8 @@ public final class MainActivity extends Activity {
     private LinearLayout signatureScope;
     private Button followBatchPosition;
     private Button onlyPhotoPosition;
+    private Button frameBottomPosition;
+    private TextView signatureDragHint;
     private Button signaturePresets;
     private LinearLayout signatureUndoBar;
     private final EnumMap<WatermarkText.Font, LinearLayout> fontCards = new EnumMap<>(WatermarkText.Font.class);
@@ -268,7 +270,8 @@ public final class MainActivity extends Activity {
                     signaturePlacement.onlyPhoto(photo);
                     signaturePlacement.set(photo, new SignaturePlacement.Location(
                             WatermarkText.Position.valueOf(entry.getString("position")),
-                            entry.containsKey("x") ? new WatermarkText.Point(entry.getFloat("x"), entry.getFloat("y")) : null));
+                            entry.containsKey("x") ? new WatermarkText.Point(entry.getFloat("x"), entry.getFloat("y")) : null,
+                            entry.getBoolean("on_photo_with_frame")));
                 }
             }
             float[] crops = saved.getFloatArray("tile_crops");
@@ -359,6 +362,7 @@ public final class MainActivity extends Activity {
             SignaturePlacement.Location location = signaturePlacement.forPhoto(photo);
             Bundle entry = new Bundle();
             entry.putString("position", location.position().name());
+            entry.putBoolean("on_photo_with_frame", location.onPhotoWithFrame());
             if (location.point() != null) {
                 entry.putFloat("x", location.point().x());
                 entry.putFloat("y", location.point().y());
@@ -404,12 +408,16 @@ public final class MainActivity extends Activity {
             customTextPoint = new WatermarkText.Point(
                     prefs.getFloat("custom_text_x", 1f), prefs.getFloat("custom_text_y", 1f));
         }
-        signaturePlacement.set(null, new SignaturePlacement.Location(textPosition, customTextPoint));
+        signaturePlacement.set(null, new SignaturePlacement.Location(textPosition, customTextPoint,
+                prefs.getBoolean("signature_frame_on_photo", false)));
         textOpacity = prefs.getInt("opacity", textOpacity);
         textScale = Math.max(50, Math.min(160, prefs.getInt("text_scale", textScale)));
         textContent = readChoice(prefs, "text_content", WatermarkText.Content.values(), textContent);
         textFont = readChoice(prefs, "text_font", WatermarkText.Font.values(), textFont);
         textInk = readChoice(prefs, "text_ink", WatermarkText.Ink.values(), textInk);
+        if (!prefs.contains("signature_frame_on_photo") && textInk == WatermarkText.Ink.WHITE) {
+            textInk = WatermarkText.Ink.AUTO;
+        }
         darkFrame = prefs.getBoolean("dark_frame", false);
         tone.highlightRecovery(prefs.getBoolean("highlight_recovery", tone.highlightRecovery()));
         tone.preset(readChoice(prefs, "preset", ColorAdjustments.Preset.values(), tone.preset()));
@@ -454,6 +462,7 @@ public final class MainActivity extends Activity {
                 .putString("spacing", collageSpacing.name()).putString("paper", collagePaper.name())
                 .putBoolean("fill", fillTiles).putString("signature", signature.getText().toString())
                 .putString("position", signaturePlacement.shared().position().name()).putInt("opacity", textOpacity)
+                .putBoolean("signature_frame_on_photo", signaturePlacement.shared().onPhotoWithFrame())
                 .putInt("text_scale", textScale).putString("text_content", textContent.name())
                 .putString("text_font", textFont.name()).putString("text_ink", textInk.name())
                 .putBoolean("dark_frame", darkFrame)
@@ -685,7 +694,7 @@ public final class MainActivity extends Activity {
             clearSignatureUndo();
             SignaturePresets.open(this, getPreferences(MODE_PRIVATE), new SignaturePresets.Preset(
                     signature.getText().toString(), currentSignatureLocation(), textScale, textOpacity,
-                    textContent, textFont, textInk), this::applySignaturePreset);
+                    textContent, textFont, textInk), style.hasTextFooter(), this::applySignaturePreset);
         });
         LinearLayout.LayoutParams presetSize = new LinearLayout.LayoutParams(dp(88), -1);
         presetSize.leftMargin = dp(6);
@@ -846,10 +855,17 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams dragSize = new LinearLayout.LayoutParams(0, -2, 1.12f);
         dragSize.leftMargin = dp(16);
         positions.addView(freeDrag, dragSize);
+        frameBottomPosition = chipButton("边框底部", 14);
+        frameBottomPosition.setBackground(chipBackground(8, true));
+        frameBottomPosition.setContentDescription("文字位置：边框底部");
+        frameBottomPosition.setOnClickListener(v -> setSignatureLocation(currentSignatureLocation().inFooter()));
+        LinearLayout.LayoutParams footerSize = spaced(dp(44), 0);
+        footerSize.bottomMargin = dp(4);
+        freeDrag.addView(frameBottomPosition, footerSize);
         freeDrag.addView(textPositionButton(WatermarkText.Position.CUSTOM, "自定义", 14), spaced(dp(44), 0));
-        TextView help = text("拖动照片上的签名", 13, MUTED);
-        help.setGravity(Gravity.CENTER);
-        freeDrag.addView(help, spaced(-2, 10));
+        signatureDragHint = text("拖动照片上的签名", 13, MUTED);
+        signatureDragHint.setGravity(Gravity.CENTER);
+        freeDrag.addView(signatureDragHint, spaced(-2, 10));
         return page;
     }
 
@@ -862,10 +878,10 @@ public final class MainActivity extends Activity {
             dismissSignatureKeyboard();
             preview.cancelSignatureDrag();
             clearSignatureUndo();
+            var previous = currentSignatureLocation();
             if (local) signaturePlacement.onlyPhoto(photo);
             else signaturePlacement.followBatch(photo);
-            updateTextPositions();
-            refreshOverlayPosition();
+            updateSignatureLocation(previous);
         });
         return button;
     }
@@ -875,16 +891,29 @@ public final class MainActivity extends Activity {
         button.setBackground(chipBackground(8, true));
         button.setContentDescription("文字位置：" + position.label);
         button.setOnClickListener(v -> {
-            dismissSignatureKeyboard();
-            preview.cancelSignatureDrag();
-            clearSignatureUndo();
-            signaturePlacement.set(currentPhotoUri(), currentSignatureLocation().at(position));
-            updateTextPositions();
-            refreshOverlayPosition();
-            savePreferences();
+            var location = currentSignatureLocation().at(position);
+            setSignatureLocation(style.hasTextFooter() ? location.onPhoto() : location);
         });
         textPositions.put(position, button);
         return button;
+    }
+
+    private void setSignatureLocation(SignaturePlacement.Location location) {
+        dismissSignatureKeyboard();
+        preview.cancelSignatureDrag();
+        clearSignatureUndo();
+        var previous = currentSignatureLocation();
+        signaturePlacement.set(currentPhotoUri(), location);
+        updateSignatureLocation(previous);
+        savePreferences();
+    }
+
+    private void updateSignatureLocation(SignaturePlacement.Location previous) {
+        updateTextPositions();
+        refreshOverlayPosition();
+        if (style.hasTextFooter() && previous.onPhotoWithFrame() != currentSignatureLocation().onPhotoWithFrame()) {
+            schedulePreview(false, 0);
+        }
     }
 
     private void updateTextPositions() {
@@ -893,8 +922,13 @@ public final class MainActivity extends Activity {
         signatureScope.setVisibility(selected.size() > 1 || local ? View.VISIBLE : View.GONE);
         followBatchPosition.setSelected(!local);
         onlyPhotoPosition.setSelected(local);
-        WatermarkText.Position textPosition = signaturePlacement.forPhoto(photo).position();
-        textPositions.forEach((position, button) -> button.setSelected(position == textPosition));
+        var location = signaturePlacement.forPhoto(photo);
+        boolean framed = style.hasTextFooter();
+        boolean footer = framed && !location.onPhotoWithFrame();
+        frameBottomPosition.setVisibility(framed ? View.VISIBLE : View.GONE);
+        frameBottomPosition.setSelected(footer);
+        signatureDragHint.setVisibility(framed ? View.GONE : View.VISIBLE);
+        textPositions.forEach((position, button) -> button.setSelected(!footer && position == location.position()));
     }
 
     private View textFontPage() {
@@ -1900,6 +1934,7 @@ public final class MainActivity extends Activity {
         cardTemplates.setEnabled(editing);
         for (Button tab : textTabs.values()) tab.setEnabled(editing);
         for (Button position : textPositions.values()) position.setEnabled(editing);
+        frameBottomPosition.setEnabled(editing);
         followBatchPosition.setEnabled(editing);
         onlyPhotoPosition.setEnabled(editing);
         updateTextPositions();
@@ -2166,7 +2201,7 @@ public final class MainActivity extends Activity {
 
     private WatermarkRenderer.TextOptions currentTextOptions(SignaturePlacement.Location location) {
         return new WatermarkRenderer.TextOptions(location.position(), textOpacity, darkFrame, textScale,
-                textContent, textFont, textInk, cardOptions, location.pointOrDefault());
+                textContent, textFont, textInk, cardOptions, location.pointOrDefault(), location.onPhotoWithFrame());
     }
 
     private Uri currentPhotoUri() {
@@ -2577,7 +2612,8 @@ public final class MainActivity extends Activity {
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            if (overlay == null || originalPreview || collageMode || !style.supportsTextOptions() || !locatePhoto()) {
+            if (overlay == null || originalPreview || collageMode || !style.supportsTextOptions()
+                    || style.hasTextFooter() && !currentSignatureLocation().onPhotoWithFrame() || !locatePhoto()) {
                 return;
             }
             canvas.save();
@@ -2595,6 +2631,7 @@ public final class MainActivity extends Activity {
         private final Paint dragOutline = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint dragGuide = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF dragBox = new RectF();
+        private final RectF dragArea = new RectF();
         private int signaturePointer = -1;
         private float signatureLastX;
         private float signatureLastY;
@@ -2709,6 +2746,7 @@ public final class MainActivity extends Activity {
 
         private boolean canDragSignature() {
             return !collageMode && !originalPreview && exportCancellation == null && style.supportsTextOptions()
+                    && (!style.hasTextFooter() || currentSignatureLocation().onPhotoWithFrame())
                     && activeTool == EditorTool.TEXT && textTab == TextTab.POSITION
                     && currentSignatureLocation().position() == WatermarkText.Position.CUSTOM
                     && overlay != null && locatePhoto();
@@ -2716,22 +2754,27 @@ public final class MainActivity extends Activity {
 
         @Override SignaturePlacement.Location signatureLocation() {
             return signatureDragPoint == null ? super.signatureLocation()
-                    : new SignaturePlacement.Location(WatermarkText.Position.CUSTOM, signatureDragPoint);
+                    : new SignaturePlacement.Location(WatermarkText.Position.CUSTOM, signatureDragPoint,
+                            currentSignatureLocation().onPhotoWithFrame());
         }
 
         private void locateSignature() {
             overlay.customBounds(dragBox, signatureLocation().pointOrDefault());
+            overlay.photoBounds(dragArea);
             float xScale = photoBox.width() / bitmap.getWidth();
             float yScale = photoBox.height() / bitmap.getHeight();
-            dragBox.set(photoBox.left + dragBox.left * xScale, photoBox.top + dragBox.top * yScale,
-                    photoBox.left + dragBox.right * xScale, photoBox.top + dragBox.bottom * yScale);
+            dragArea.set(photoBox.left + dragArea.left * xScale, photoBox.top + dragArea.top * yScale,
+                    photoBox.left + dragArea.right * xScale, photoBox.top + dragArea.bottom * yScale);
+            dragBox.set(dragArea.left + dragBox.left * xScale, dragArea.top + dragBox.top * yScale,
+                    dragArea.left + dragBox.right * xScale, dragArea.top + dragBox.bottom * yScale);
         }
 
         private boolean handleSignatureDrag(MotionEvent event) {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                if (!canDragSignature() || !photoBox.contains(event.getX(), event.getY())) return false;
+                if (!canDragSignature()) return false;
                 locateSignature();
+                if (!dragArea.contains(event.getX(), event.getY())) return false;
                 dragBox.inset(-Math.max(dp(8), (dp(48) - dragBox.width()) / 2),
                         -Math.max(dp(8), (dp(48) - dragBox.height()) / 2));
                 if (!dragBox.contains(event.getX(), event.getY())) return false;
@@ -2814,7 +2857,7 @@ public final class MainActivity extends Activity {
                 locateSignature();
                 dragBox.inset(-dp(3), -dp(3));
                 canvas.save();
-                canvas.clipRect(photoBox);
+                canvas.clipRect(dragArea);
                 if (signatureDragPoint != null && signatureMoved) drawSignatureGuides(canvas);
                 canvas.drawRoundRect(dragBox, dp(3), dp(3), dragOutline);
                 canvas.restore();
@@ -2831,16 +2874,16 @@ public final class MainActivity extends Activity {
         }
 
         private void drawSignatureGuides(Canvas canvas) {
-            float centerX = photoBox.centerX();
-            float centerY = photoBox.centerY();
+            float centerX = dragArea.centerX();
+            float centerY = dragArea.centerY();
             float tolerance = dp(6);
             canvas.save();
             canvas.clipOutRect(dragBox);
             if (WatermarkText.nearGuide(dragBox.centerX(), centerX, tolerance)) {
-                canvas.drawLine(centerX, photoBox.top, centerX, photoBox.bottom, dragGuide);
+                canvas.drawLine(centerX, dragArea.top, centerX, dragArea.bottom, dragGuide);
             }
             if (WatermarkText.nearGuide(dragBox.centerY(), centerY, tolerance)) {
-                canvas.drawLine(photoBox.left, centerY, photoBox.right, centerY, dragGuide);
+                canvas.drawLine(dragArea.left, centerY, dragArea.right, centerY, dragGuide);
             }
             canvas.restore();
         }

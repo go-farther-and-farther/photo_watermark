@@ -1,5 +1,8 @@
 package org.photowatermark.android;
 
+import java.util.ArrayList;
+import java.util.List;
+
 final class WatermarkText {
     enum Position {
         TOP_LEFT("左上", 0f, 0f), TOP_CENTER("上方居中", .5f, 0f), TOP_RIGHT("右上", 1f, 0f),
@@ -24,7 +27,7 @@ final class WatermarkText {
 
     enum Content {
         DEFAULT("随样式"), SIGNATURE("只显示签名"), CAMERA("相机和拍摄参数"),
-        SIGNATURE_WITH_EXIF("签名和拍摄参数");
+        SIGNATURE_WITH_EXIF("签名和拍摄参数"), HIDDEN("不显示文字");
 
         final String label;
 
@@ -50,7 +53,7 @@ final class WatermarkText {
     }
 
     enum Ink {
-        WHITE("白色", 0xffffff), BLACK("黑色", 0x101010),
+        AUTO("随样式", 0xffffff), WHITE("白色", 0xffffff), BLACK("黑色", 0x101010),
         IVORY("象牙白", 0xfff1d6), GOLD("暖金色", 0xf6c76a);
 
         final String label;
@@ -60,9 +63,22 @@ final class WatermarkText {
             this.label = label;
             this.rgb = rgb;
         }
+
+        int colorOn(boolean lightFrame) {
+            return this == AUTO && lightFrame ? BLACK.rgb : rgb;
+        }
     }
 
     record Lines(String title, String detail) {}
+    record Footer(String camera, String parameters, String signature) {
+        List<String> rows() {
+            List<String> rows = new ArrayList<>(3);
+            if (!camera.isEmpty()) rows.add(camera);
+            if (!parameters.isEmpty()) rows.add(parameters);
+            if (!signature.isEmpty()) rows.add(signature);
+            return rows;
+        }
+    }
     record Anchor(float x, float firstLineY) {}
     record Point(float x, float y) {}
 
@@ -101,6 +117,18 @@ final class WatermarkText {
             case CAMERA -> new Lines(camera, parameters);
             case SIGNATURE_WITH_EXIF -> new Lines(signature.isEmpty() ? camera : signature, parameters);
             case SIGNATURE, DEFAULT -> new Lines(signature, "");
+            case HIDDEN -> new Lines("", "");
+        };
+    }
+
+    static Footer footer(Content content, String signature, String camera, String parameters) {
+        return switch (content) {
+            case DEFAULT -> new Footer(camera, parameters, signature);
+            case CAMERA -> new Footer(camera, parameters, "");
+            case SIGNATURE -> new Footer("", "", signature);
+            case SIGNATURE_WITH_EXIF -> signature.isEmpty()
+                    ? new Footer(camera, parameters, "") : new Footer("", parameters, signature);
+            case HIDDEN -> new Footer("", "", "");
         };
     }
 

@@ -33,6 +33,7 @@ final class SignaturePresets {
         JSONObject stored = stored(prefs);
         JSONObject entry = new JSONObject()
                 .put("signature", preset.signature()).put("position", preset.location().position().name())
+                .put("on_photo_with_frame", preset.location().onPhotoWithFrame())
                 .put("scale", preset.scale()).put("opacity", preset.opacity())
                 .put("content", preset.content().name()).put("font", preset.font().name()).put("ink", preset.ink().name());
         WatermarkText.Point point = preset.location().point();
@@ -53,7 +54,7 @@ final class SignaturePresets {
                 WatermarkText.Point point = entry.has("x") && entry.has("y")
                         ? new WatermarkText.Point((float) entry.getDouble("x"), (float) entry.getDouble("y")) : null;
                 presets.put(title, new Preset(entry.getString("signature"),
-                        new SignaturePlacement.Location(position, point),
+                        new SignaturePlacement.Location(position, point, entry.optBoolean("on_photo_with_frame")),
                         Math.max(50, Math.min(160, entry.getInt("scale"))),
                         Math.max(0, Math.min(100, entry.getInt("opacity"))),
                         WatermarkText.Content.valueOf(entry.getString("content")),
@@ -74,7 +75,7 @@ final class SignaturePresets {
         }
     }
 
-    static void open(Context context, SharedPreferences prefs, Preset current, Consumer<Preset> apply) {
+    static void open(Context context, SharedPreferences prefs, Preset current, boolean framed, Consumer<Preset> apply) {
         Map<String, Preset> presets = read(prefs);
         LinearLayout list = new LinearLayout(context);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -103,8 +104,10 @@ final class SignaturePresets {
             LinearLayout copy = new LinearLayout(context);
             copy.setOrientation(LinearLayout.VERTICAL);
             copy.addView(label(context, title, 16, MainActivity.INK));
+            String position = framed && !preset.location().onPhotoWithFrame()
+                    ? "边框底部" : preset.location().position().label;
             copy.addView(label(context, preset.font().label + " · " + preset.ink().label
-                    + " · " + preset.location().position().label, 12, MainActivity.MUTED));
+                    + " · " + position, 12, MainActivity.MUTED));
             row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
             Button use = new Button(context, null, android.R.attr.borderlessButtonStyle);
             use.setText("套用");
