@@ -24,8 +24,8 @@
     <string name="grade_values_short">%1$d° · %2$d%%</string>
     <string name="curve_add_point">点按曲线图加点</string>
     <string name="curve_point">输入 %1$d · 输出 %2$d</string>
-    <string name="opacity_value">不透明度 %1$d%%</string>
-    <string name="watermark_text_size">文字大小 %1$d%%</string>
+    <string name="watermark_option_value">"%1$s   %2$s ▾"</string>
+    <string name="watermark_percentage_value">%1$d%%</string>
     <string name="settings_quality_percent">%1$d%%</string>
     <string name="settings_back_glyph">‹</string>
     <string name="browser_selected">已选 %1$d 张</string>

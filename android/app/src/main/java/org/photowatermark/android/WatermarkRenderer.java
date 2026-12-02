@@ -10,6 +10,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.text.TextPaint;
@@ -54,10 +55,103 @@ final class WatermarkRenderer {
 
     record TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
                        WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink,
-                       CardOptions card) {
+                       CardOptions card, WatermarkText.Point customPoint) {
+        TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
+                    WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink,
+                    CardOptions card) {
+            this(position, opacity, darkFrame, scale, content, font, ink, card,
+                    WatermarkText.Position.BOTTOM_RIGHT.point());
+        }
+
         TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
                     WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink) {
             this(position, opacity, darkFrame, scale, content, font, ink, CardOptions.DEFAULT);
+        }
+    }
+
+    record Preview(Bitmap bitmap, Overlay overlay) {}
+
+    private record OverlayLine(String text, TextPaint paint, float left, float right, float top, float bottom,
+                               float baseline) {
+        static OverlayLine prepare(String text, float y, float width, float size, int color,
+                                   Typeface font, int shadow) {
+            TextPaint paint = textPaint(color, font, size, Paint.Align.LEFT);
+            String fitted = TextUtils.ellipsize(text, paint, width, TextUtils.TruncateAt.END).toString();
+            setTextShadow(paint, size, color, shadow);
+            Paint.FontMetrics metrics = paint.getFontMetrics();
+            float baseline = y - (metrics.ascent + metrics.descent) / 2;
+            Rect ink = new Rect();
+            paint.getTextBounds(fitted, 0, fitted.length(), ink);
+            return new OverlayLine(fitted, paint, Math.min(0, ink.left), Math.max(paint.measureText(fitted), ink.right),
+                    baseline + Math.min(metrics.ascent, ink.top),
+                    baseline + Math.max(metrics.descent, ink.bottom), baseline);
+        }
+
+        void draw(Canvas canvas, float x, float y, Paint.Align align) {
+            paint.setTextAlign(align);
+            canvas.drawText(text, x, y + baseline, paint);
+        }
+    }
+
+    static final class Overlay {
+        private final List<OverlayLine> lines;
+        private final int width;
+        private final int height;
+        private final float fontSize;
+        private final float blockWidth;
+        private final float blockHeight;
+        private final float left;
+        private final float top;
+        private final WatermarkText.Travel travel;
+
+        Overlay(List<OverlayLine> lines, int width, int height, float inset, float fontSize) {
+            this.lines = lines;
+            this.width = width;
+            this.height = height;
+            this.fontSize = fontSize;
+            float leading = 0f;
+            float right = 0f;
+            float upper = Float.POSITIVE_INFINITY;
+            float lower = Float.NEGATIVE_INFINITY;
+            for (OverlayLine line : lines) {
+                leading = Math.min(leading, line.left());
+                right = Math.max(right, line.right());
+                upper = Math.min(upper, line.top());
+                lower = Math.max(lower, line.bottom());
+            }
+            top = upper;
+            left = leading;
+            blockWidth = right - left;
+            blockHeight = lower - upper;
+            travel = new WatermarkText.Travel(inset,
+                    Math.max(0f, width - 2 * inset - blockWidth),
+                    Math.max(0f, height - 2 * inset - blockHeight));
+        }
+
+        WatermarkText.Travel travel() {
+            return travel;
+        }
+
+        void customBounds(RectF out, WatermarkText.Point point) {
+            WatermarkText.Point origin = travel.origin(point);
+            out.set(origin.x(), origin.y(), origin.x() + blockWidth, origin.y() + blockHeight);
+        }
+
+        void draw(Canvas canvas, WatermarkText.Position position, WatermarkText.Point customPoint) {
+            if (position == WatermarkText.Position.CUSTOM) {
+                WatermarkText.Point origin = travel.origin(customPoint);
+                for (OverlayLine line : lines) {
+                    line.draw(canvas, origin.x() - left, origin.y() - top, Paint.Align.LEFT);
+                }
+                return;
+            }
+            WatermarkText.Anchor anchor = WatermarkText.anchor(width, height, travel.inset(),
+                    fontSize, position, lines.size() == 2);
+            Paint.Align align = position.x == 0f ? Paint.Align.LEFT
+                    : position.x == 1f ? Paint.Align.RIGHT : Paint.Align.CENTER;
+            for (OverlayLine line : lines) {
+                line.draw(canvas, anchor.x(), anchor.firstLineY(), align);
+            }
         }
     }
 
@@ -88,6 +182,17 @@ final class WatermarkRenderer {
 
     WatermarkRenderer(AssetManager assets) {
         this.assets = assets;
+    }
+
+    // 拖动时只重画文字层，照片的解码和调色结果继续复用。
+    Preview renderPreview(PhotoLibrary.Photo photo, Style style, String signature, ColorAdjustments color,
+                          TextOptions options) {
+        if (!style.supportsTextOptions()) {
+            return new Preview(render(photo, style, signature, color, options), null);
+        }
+        Overlay overlay = prepareOverlay(photo.metadata(), signature, photo.bitmap().getWidth(),
+                photo.bitmap().getHeight(), style, options);
+        return new Preview(render(photo, Style.NONE, signature, color, options), overlay);
     }
 
     // 预览和导出共用绘制规则，坐标、字高和边框随照片尺寸缩放。
@@ -144,8 +249,10 @@ final class WatermarkRenderer {
                 case WORDMARK -> drawWordmark(canvas, photo.metadata(), signature, w, h, shortSide);
                 case BLUR -> drawBlurText(canvas, photo.metadata(), signature, w + 2 * side,
                         h + side, bottom, shortSide);
-                case TEXT, ART, CUSTOM -> drawOverlay(canvas, photo.metadata(), signature, w, h, shortSide,
-                        style, options);
+                case TEXT, ART, CUSTOM -> {
+                    Overlay overlay = prepareOverlay(photo.metadata(), signature, w, h, style, options);
+                    if (overlay != null) overlay.draw(canvas, options.position(), options.customPoint());
+                }
                 case NONE -> {}
             }
             return result;
@@ -288,32 +395,35 @@ final class WatermarkRenderer {
                 bottom * .23f, dark ? 0xffc7d2dd : 0xff495461, Typeface.DEFAULT, Paint.Align.LEFT);
     }
 
-    private void drawOverlay(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,
-                             int w, int h, int shortSide, Style style, TextOptions options) {
+    private Overlay prepareOverlay(PhotoLibrary.Metadata metadata, String signature, int w, int h,
+                                   Style style, TextOptions options) {
         WatermarkText.Lines lines = WatermarkText.lines(options.content(), style != Style.CUSTOM,
                 signature, metadata.camera(), metadata.parameters());
-        if (lines.title().isEmpty() && lines.detail().isEmpty()) {
-            return;
-        }
-        WatermarkText.Position position = options.position();
+        int shortSide = Math.min(w, h);
         float inset = shortSide * .04f;
         float fontSize = shortSide * (style == Style.ART ? .048f : .036f) * options.scale() / 100f;
-        boolean twoLines = !lines.title().isEmpty() && !lines.detail().isEmpty();
-        WatermarkText.Anchor anchor = WatermarkText.anchor(w, h, inset, fontSize, position, twoLines);
-        Paint.Align align = position.x == 0f ? Paint.Align.LEFT : position.x == 1f ? Paint.Align.RIGHT : Paint.Align.CENTER;
+        float width = w - 2 * inset;
         int alpha = Math.round(options.opacity() * 2.55f);
         int color = alpha << 24 | options.ink().rgb;
         int shadow = options.ink() == WatermarkText.Ink.BLACK ? Color.WHITE : Color.BLACK;
-        WatermarkText.Font font = options.font();
+        OverlayLine title = lines.title().isEmpty() || fontSize < 1f ? null
+                : OverlayLine.prepare(lines.title(), 0f, width, fontSize, color,
+                        textTypeface(options.font(), style), shadow);
+        OverlayLine detail = lines.detail().isEmpty() || fontSize * .69f < 1f ? null
+                : OverlayLine.prepare(lines.detail(), title == null ? 0f : fontSize, width,
+                        fontSize * .69f, color, Typeface.DEFAULT, shadow);
+        if (title == null && detail == null) return null;
+        List<OverlayLine> prepared = title == null ? List.of(detail) : detail == null
+                ? List.of(title) : List.of(title, detail);
+        return new Overlay(prepared, w, h, inset, fontSize);
+    }
+
+    synchronized Typeface textTypeface(WatermarkText.Font font, Style style) {
         if (font == WatermarkText.Font.DEFAULT && style == Style.ART) {
             font = WatermarkText.Font.PLAYFAIR;
         }
-        Typeface typeface = font.asset == null ? BOLD
+        return font.asset == null ? BOLD
                 : textFonts.computeIfAbsent(font, choice -> Typeface.createFromAsset(assets, choice.asset));
-        float y = anchor.firstLineY();
-        drawText(canvas, lines.title(), anchor.x(), y, w - 2 * inset, fontSize, color, typeface, align, shadow);
-        drawText(canvas, lines.detail(), anchor.x(), twoLines ? y + fontSize : y,
-                w - 2 * inset, fontSize * .69f, color, Typeface.DEFAULT, align, shadow);
     }
 
     private void drawBlurText(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,
@@ -523,12 +633,16 @@ final class WatermarkRenderer {
         }
         TextPaint paint = textPaint(color, font, size, align);
         CharSequence fitted = TextUtils.ellipsize(text, paint, width, TextUtils.TruncateAt.END);
+        setTextShadow(paint, size, color, shadow);
+        Paint.FontMetrics metrics = paint.getFontMetrics();
+        canvas.drawText(fitted.toString(), x, centerY - (metrics.ascent + metrics.descent) / 2, paint);
+    }
+
+    private static void setTextShadow(TextPaint paint, float size, int color, int shadow) {
         if (shadow != Color.TRANSPARENT) {
             int shadowColor = (Color.alpha(color) * 4 / 5) << 24 | shadow & 0xffffff;
             paint.setShadowLayer(size * .16f, 0f, size * .06f, shadowColor);
         }
-        Paint.FontMetrics metrics = paint.getFontMetrics();
-        canvas.drawText(fitted.toString(), x, centerY - (metrics.ascent + metrics.descent) / 2, paint);
     }
 
     private static TextPaint textPaint(int color, Typeface font, float size, Paint.Align align) {

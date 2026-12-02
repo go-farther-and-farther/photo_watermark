@@ -31,6 +31,10 @@ enum EditorTool {
         return Math.min(availableHeightDp, Math.min(144, usableHeightDp / 4));
     }
 
+    static int textPanelHeight(int usableHeightDp, int availableHeightDp) {
+        return Math.min(availableHeightDp, Math.min(216, usableHeightDp / 3));
+    }
+
     static int panelHeight(EditorTool tool, TonePanelMode mode, boolean expanded,
                            int usableHeightDp, int availableHeightDp) {
         return tool == FILTER ? mode.height(expanded, usableHeightDp, availableHeightDp)
