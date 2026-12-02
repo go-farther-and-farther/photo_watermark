@@ -24,12 +24,6 @@ final class AlbumMediaSource {
             MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_MODIFIED,
             MediaStore.Images.Media.BUCKET_ID, MediaStore.Images.Media.BUCKET_DISPLAY_NAME
     };
-    // 拍摄时间缺失时回落到修改时间；两者单位不同（毫秒/秒），统一除成秒再比。
-    private static final String SORT = "CASE WHEN " + MediaStore.Images.Media.DATE_TAKEN
-            + ">0 THEN " + MediaStore.Images.Media.DATE_TAKEN + "/1000 ELSE "
-            + MediaStore.Images.Media.DATE_MODIFIED + " END DESC, "
-            + MediaStore.Images.Media._ID + " DESC";
-
     private AlbumMediaSource() {}
 
     /** bucketId 传 null 查全部照片（相册页「全部照片」）。 */
@@ -38,7 +32,8 @@ final class AlbumMediaSource {
         String selection = bucketId == null ? null : MediaStore.Images.Media.BUCKET_ID + "=?";
         String[] args = bucketId == null ? null : new String[]{bucketId};
         ArrayList<AlbumPhotos.Row> rows = new ArrayList<>();
-        try (Cursor cursor = resolver.query(COLLECTION, COLUMNS, selection, args, SORT, signal)) {
+        // 只向媒体提供方传列名和可选的相册条件，日期回落与排序在应用内完成。
+        try (Cursor cursor = resolver.query(COLLECTION, COLUMNS, selection, args, null, signal)) {
             if (cursor == null) throw new IOException("媒体库不可用");
             int id = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
             int name = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME);
