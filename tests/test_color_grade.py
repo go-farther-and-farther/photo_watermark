@@ -23,10 +23,17 @@ def _grad(h=32, w=32):
 
 class TestGradeMath:
     def test_selective_color_changes_orange_and_preserves_green(self):
+        """橙红带减饱和；绿像素与灰像素不动。
+
+        2026-12-03 换八色带引擎：引擎定义在 8 位 sRGB 域，非灰像素输出量化
+        到 0..255 整数（floor(v×255+.5)），不再保留浮点精度，容差从 1e-5 放宽
+        到 1.5/255；纯灰像素（max==min）仍逐位原样返回。
+        """
         sample = np.array([[[.82, .43, .20], [.23, .77, .31], [.5, .5, .5]]], np.float32)
         out = cg.grade_array(sample, {'orange_sat': -.65, 'orange_hue': .25, 'orange_light': .2})
         assert np.ptp(out[0, 0]) < .4
-        assert np.allclose(out[0, 1:], sample[0, 1:], atol=1e-5)
+        assert np.allclose(out[0, 1:], sample[0, 1:], atol=1.5 / 255)
+        assert np.array_equal(out[0, 2], sample[0, 2])   # 纯灰像素逐位不变
 
     def test_midtone_brightens_gray_without_moving_endpoints(self):
         a = _grad(w=33)
@@ -115,6 +122,192 @@ class TestGradeMath:
         assert float(on.min()) < 0.005           # auto 黑点把最暗 ~0.5% 像素切到 0
 
 
+class TestLightSliders:
+    """白色色阶 / 黑色色阶 / 亮度（2026-12-03 新增，语义对齐安卓版）"""
+
+    def test_three_zero_params_bit_identical(self):
+        """三滑杆为 0 时必须与旧代码路径逐位相同"""
+        a = np.random.default_rng(7).random((24, 24, 3)).astype(np.float32)
+        base = cg.grade_array(a, {'exposure': 0.4, 'highlights': 0.2, 'shadows': 0.03,
+                                  'contrast': 1.2, 'midtones': 0.5})
+        out = cg.grade_array(a, {'exposure': 0.4, 'highlights': 0.2, 'shadows': 0.03,
+                                 'contrast': 1.2, 'midtones': 0.5,
+                                 'whites': 0.0, 'blacks': 0.0, 'brightness': 0.0})
+        assert np.array_equal(out, base)
+
+    def test_whites_positive_brightens_highlights_only(self):
+        a = _grad(h=8, w=64)
+        out = cg.grade_array(a, dict(cg.IDENTITY, whites=1.0))
+        assert float(out[:, 56:, 0].mean()) > float(a[:, 56:, 0].mean()) + 0.02  # 亮端更亮
+        assert np.allclose(out[:, :8], a[:, :8], atol=1 / 255)                   # 暗端几乎不动
+
+    def test_whites_negative_pulls_highlights_down(self):
+        a = _grad(h=8, w=64)
+        out = cg.grade_array(a, dict(cg.IDENTITY, whites=-1.0))
+        assert float(out[:, 56:, 0].mean()) < float(a[:, 56:, 0].mean()) - 0.02
+
+    def test_whites_keeps_pure_black(self):
+        a = np.zeros((4, 4, 3), np.float32)
+        out = cg.grade_array(a, dict(cg.IDENTITY, whites=1.0))
+        assert np.array_equal(out, np.zeros_like(out))
+
+    def test_blacks_positive_lifts_shadows_keeps_white(self):
+        a = _grad(h=8, w=64)
+        out = cg.grade_array(a, dict(cg.IDENTITY, blacks=1.0))
+        # 黑点抬到 sRGB ≈0.16（BLACK_LIFT 0.022 的线性抬升换算）
+        assert float(out[:, :4, 0].mean()) > float(a[:, :4, 0].mean()) + 0.10
+        assert np.allclose(out[:, -1:], 1.0, atol=1 / 255)      # 纯白端不动
+        assert np.allclose(out[:, -4:], a[:, -4:], atol=2e-3)   # 近白端几乎不动
+
+    def test_blacks_negative_presses_shadows_down(self):
+        a = _grad(h=8, w=64)
+        out = cg.grade_array(a, dict(cg.IDENTITY, blacks=-1.0))
+        assert float(out[:, :16, 0].mean()) < float(a[:, :16, 0].mean())
+
+    def test_brightness_shifts_everything_and_clips(self):
+        gain = cg.BRIGHTNESS_GAIN
+        mid = cg.grade_array(np.full((8, 8, 3), 0.4, np.float32), dict(cg.IDENTITY, brightness=1.0))
+        assert abs(float(mid.mean()) - (0.4 + gain)) < 2 / 255
+        up = cg.grade_array(np.zeros((8, 8, 3), np.float32), dict(cg.IDENTITY, brightness=1.0))
+        assert abs(float(up.mean()) - gain) < 2 / 255          # 纯黑整体提亮
+        white = cg.grade_array(np.ones((8, 8, 3), np.float32), dict(cg.IDENTITY, brightness=1.0))
+        assert np.allclose(white, 1.0, atol=1 / 255)           # 纯白截到 1
+        down = cg.grade_array(np.full((8, 8, 3), 0.4, np.float32), dict(cg.IDENTITY, brightness=-1.0))
+        assert abs(float(down.mean()) - (0.4 - gain)) < 2 / 255
+
+    def test_stacked_extremes_finite_and_in_range(self):
+        """与现有高光/阴影/对比等滑杆叠加：无 NaN、不越界"""
+        rng = np.random.default_rng(11)
+        a = rng.random((32, 32, 3)).astype(np.float32)
+        out = cg.grade_array(a, dict(cg.IDENTITY, exposure=2.0, contrast=1.5,
+                                     highlights=0.30, shadows=0.05, whites=1.0,
+                                     blacks=-1.0, brightness=1.0, midtones=1.0,
+                                     saturation=1.6, vibrance=1.0,
+                                     orange_sat=-1.0, blue_light=1.0))
+        assert np.isfinite(out).all()
+        assert out.min() >= 0.0 and out.max() <= 1.0
+        for seed in range(6):
+            r = np.random.default_rng(seed)
+            params = dict(cg.IDENTITY, whites=r.uniform(-1, 1), blacks=r.uniform(-1, 1),
+                          brightness=r.uniform(-1, 1), highlights=r.uniform(0, 0.3),
+                          shadows=r.uniform(0, 0.05))
+            out = cg.grade_array(a, params)
+            assert np.isfinite(out).all() and out.min() >= 0.0 and out.max() <= 1.0, seed
+
+
+def _hsl_sliders(**bands):
+    """按色带内部名造 (8,3) 滑杆表（−100..100），缺省 (0,0,0)"""
+    table = np.zeros((8, 3), np.float32)
+    names = [b[0] for b in cg.COLOR_BANDS]
+    for name, vals in bands.items():
+        table[names.index(name)] = vals
+    return table
+
+
+class TestHslMix8:
+    """八色带引擎：交接文档「颜色混合」测试向量逐位断言（2026-12-02 定稿）"""
+
+    TYPICAL = dict(orange=(-15, -10, 10), green=(-25, -15, 0),
+                   aqua=(10, 0, 0), blue=(0, 20, 0))
+    ALL_BANDS = ('red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta')
+    VECTORS = [
+        ((230, 180, 150), {}, (230, 180, 150)),
+        ((128, 128, 128), TYPICAL, (128, 128, 128)),
+        ((230, 180, 150), TYPICAL, (239, 190, 167)),
+        ((250, 210, 180), dict(orange=(0, 0, 30)), (255, 238, 225)),
+        ((69, 184, 46), TYPICAL, (87, 174, 51)),
+        ((135, 180, 230), TYPICAL, (128, 182, 242)),
+        ((135, 180, 230), dict(blue=(0, -100, 0)), (172, 172, 172)),
+        ((135, 180, 230), dict(blue=(0, 0, -40)), (91, 136, 186)),
+        ((215, 60, 50), dict(red=(100, 0, 0)), (172, 92, 0)),
+        ((215, 103, 66), dict(red=(100, 0, 0)), (199, 116, 41)),
+        ((60, 200, 180), dict(aqua=(0, 100, 0)), (0, 228, 195)),
+        ((230, 210, 90), dict(yellow=(0, 0, -100)), (135, 116, 0)),
+        ((230, 180, 150), dict.fromkeys(ALL_BANDS, (100, 100, 100)), (255, 243, 188)),
+        ((215, 66, 165), dict(magenta=(-100, 0, 0)), (186, 71, 218)),
+    ]
+
+    def test_vectors_bit_exact(self):
+        for rgb, bands, want in self.VECTORS:
+            sliders = _hsl_sliders(**bands)
+            from_u8 = cg.hsl_mix8(np.array([[rgb]], np.uint8), sliders)
+            from_f32 = cg.hsl_mix8(np.array([[rgb]], np.float32), sliders)
+            assert np.array_equal(from_u8, from_f32), (rgb, bands)
+            got = [float(v) for v in from_u8[0, 0]]
+            assert got == [float(v) for v in want], (rgb, bands, got)
+
+    def test_all_zero_sliders_passthrough(self):
+        rng = np.random.default_rng(5)
+        a = (rng.random((16, 16, 3)) * 255).astype(np.float32)
+        assert np.array_equal(cg.hsl_mix8(a, np.zeros((8, 3), np.float32)), a)
+        u8 = np.arange(48, dtype=np.uint8).reshape(4, 4, 3)
+        assert np.array_equal(cg.hsl_mix8(u8, np.zeros((8, 3), np.float32)),
+                              u8.astype(np.float32))
+
+    def test_gray_pixels_passthrough_exact(self):
+        a = np.full((4, 4, 3), 127.5, np.float32)
+        out = cg.hsl_mix8(a, _hsl_sliders(orange=(50, 50, 50)))
+        assert np.array_equal(out, a)
+
+    def test_full_desaturate_is_exact_gray(self):
+        """饱和度 −100 且满保护区（span≥21）的像素精确变灰（r==g==b）"""
+        rng = np.random.default_rng(6)
+        lo = rng.integers(0, 100, (64, 64, 1))
+        hi = lo + 21 + rng.integers(0, 135, (64, 64, 1))
+        mid = rng.integers(0, 256, (64, 64, 1))
+        a = np.concatenate([np.clip(lo, 0, 255), np.clip(mid, 0, 255),
+                            np.clip(hi, 0, 255)], axis=2).astype(np.uint8)
+        out = cg.hsl_mix8(a, np.full((8, 3), -100.0, np.float32))
+        assert (out[..., 0] == out[..., 1]).all()
+        assert (out[..., 1] == out[..., 2]).all()
+
+    def test_grade_array_routes_to_new_engine(self):
+        """八色带参数从 grade_array 生效：蓝色像素减饱和变灰、绿带提明度"""
+        blue = np.array([[[135, 180, 230]]], np.uint8)
+        out = cg.grade_array(blue.astype(np.float32) / 255.0, {'blue_sat': -1.0})
+        gray = (out[0, 0] * 255).round()
+        assert abs(gray[0] - 172) <= 1 and abs(gray[1] - 172) <= 1 and abs(gray[2] - 172) <= 1
+        green = np.array([[[69, 184, 46]]], np.uint8)
+        lifted = cg.grade_array(green.astype(np.float32) / 255.0, {'green_light': 1.0})
+        assert float(lifted.mean()) > float(green.mean()) / 255.0
+
+
+class TestBandCompat:
+    """旧三色带模板的键名兼容（2026-12-03 换八色带引擎）"""
+
+    def test_old_ini_keys_map_to_new_bands(self):
+        p = cg.parse_template_section([('橙红色相', '0.25'), ('绿叶饱和度', '-0.65'),
+                                       ('蓝天明度', '0.2')])
+        assert abs(p['orange_hue'] - 0.25) < 1e-9
+        assert abs(p['green_sat'] + 0.65) < 1e-9
+        assert abs(p['blue_light'] - 0.2) < 1e-9
+
+    def test_legacy_ini_section_loads(self, tmp_path):
+        path = tmp_path / '用户设置.ini'
+        path.write_text('[调色模板:旧版]\n橙红色相=0.25\n绿叶饱和度=-0.65\n蓝天明度=0.2\n',
+                        encoding='utf-8')
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read(path, encoding='utf-8')
+        p = cg.load_templates(cp)['旧版']
+        assert abs(p['orange_hue'] - 0.25) < 1e-9
+        assert abs(p['green_sat'] + 0.65) < 1e-9
+        assert abs(p['blue_light'] - 0.2) < 1e-9
+
+    def test_old_internal_names_still_drive_engine(self):
+        """orange_/green_/blue_ 内部名继续可用，对应新的 橙/绿/蓝 色带"""
+        sample = np.array([[[.82, .43, .20]]], np.float32)
+        out = cg.grade_array(sample, {'orange_sat': -.65})
+        chroma = lambda x: float((x.max(axis=2) - x.min(axis=2)).mean())
+        assert chroma(out) < chroma(sample)      # 减饱和方向不变
+
+    def test_param_defs_covers_eight_bands(self):
+        names = [name for _k, name, _i, _lo, _hi in cg.PARAM_DEFS]
+        for band, _label, _c, _w in cg.COLOR_BANDS:
+            for axis, _a in cg.COLOR_AXES:
+                assert f'{band}_{axis}' in names
+        assert len(cg.COLOR_BANDS) == 8
+
+
 class TestTemplateIO:
     def test_parse_auto_and_clamp(self):
         p = cg.parse_template_section([('曝光', '9.0'), ('黑点', 'auto'), ('饱和', '-1')])
@@ -141,6 +334,21 @@ class TestTemplateIO:
         cp2 = configparser.ConfigParser(interpolation=None)
         cp2.read(tmp_path / '用户设置.ini', encoding='utf-8')
         assert '我的' not in cg.load_templates(cp2)
+
+    def test_save_load_new_light_and_band_fields(self, tmp_path):
+        """三个新光线滑杆和八色带键随模板存取"""
+        cg.save_template(tmp_path, '八带', dict(cg.IDENTITY, whites=0.6, blacks=-0.4,
+                                                brightness=0.2, red_hue=0.5,
+                                                aqua_sat=-1.0, magenta_light=0.8))
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read(tmp_path / '用户设置.ini', encoding='utf-8')
+        p = cg.load_templates(cp)['八带']
+        assert abs(p['whites'] - 0.6) < 1e-3
+        assert abs(p['blacks'] + 0.4) < 1e-3
+        assert abs(p['brightness'] - 0.2) < 1e-3
+        assert abs(p['red_hue'] - 0.5) < 1e-3
+        assert abs(p['aqua_sat'] + 1.0) < 1e-3
+        assert abs(p['magenta_light'] - 0.8) < 1e-3
 
     def test_reserved_off_name_rejected(self, tmp_path):
         with pytest.raises(ValueError):

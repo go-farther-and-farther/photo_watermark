@@ -53,6 +53,8 @@ from compressor import (
 
 # 照片调色模板（线性光 8 参数，见 color_grade.py）
 import color_grade
+# 带水印成品的 EXIF：保留拍摄参数，去掉定位和机身序列号
+import output_exif
 from card_options import CARD_FIELDS, THEMES, CardOptions, load_card_settings
 from parameter_card import render_parameter_card
 from raw_photo import RAW_FORMATS, develop_raw, is_raw, raw_dimensions
@@ -247,6 +249,7 @@ DEFAULT_OUTPUT = get_config_value('基础设置', '默认输出路径', DEFAULT_
 JPEG_QUALITY = get_config_value('基础设置', 'JPEG质量', JPEG_QUALITY if 'JPEG_QUALITY' in dir() else 98, 'int')
 JPEG_SUBSAMPLING = get_config_value('基础设置', 'JPEG色度采样', JPEG_SUBSAMPLING if 'JPEG_SUBSAMPLING' in dir() else 0, 'int')
 AUTO_OPEN_OUTPUT = get_config_value('基础设置', '自动打开输出', AUTO_OPEN_OUTPUT if 'AUTO_OPEN_OUTPUT' in dir() else False, 'bool')
+KEEP_SHOOTING_EXIF = get_config_value('基础设置', '保留拍摄参数', KEEP_SHOOTING_EXIF if 'KEEP_SHOOTING_EXIF' in dir() else True, 'bool')
 SHOW_CONSOLE_WINDOW = get_config_value('基础设置', '显示控制台窗口', SHOW_CONSOLE_WINDOW if 'SHOW_CONSOLE_WINDOW' in dir() else False, 'bool')
 BORDER_BACKGROUND_IMAGE = get_config_value('基础设置', '边框背景图', BORDER_BACKGROUND_IMAGE if 'BORDER_BACKGROUND_IMAGE' in dir() else '')
 BORDER_BACKGROUND_OPACITY = get_config_value('基础设置', '边框背景图透明度', BORDER_BACKGROUND_OPACITY if 'BORDER_BACKGROUND_OPACITY' in dir() else 128, 'int')
@@ -1955,14 +1958,22 @@ def process_single_image(
                 write_atomic(data, style_output_path)
                 print(f"    -> 保存到: {subfolder}/{style_output_path.name}"
                       f"（{src_size/1048576:.1f}MB -> {len(data)/1048576:.1f}MB）")
-            elif output_ext.lower() in ('.jpg', '.jpeg'):
-                result.save(str(style_output_path), 'JPEG',
-                            quality=kwargs.get('quality', JPEG_QUALITY),
-                            subsampling=kwargs.get('subsampling', JPEG_SUBSAMPLING))
-            elif output_ext.lower() == '.png':
-                result.save(str(style_output_path), 'PNG')
             else:
-                result.save(str(style_output_path))
+                # 带水印的成品：保留拍摄参数（去掉定位和机身信息）。普通图片用原始 EXIF 字节过滤，
+                # RAW 显影后没有原始字节，按读取到的拍摄参数重建；失败或关闭开关时不写。
+                exif_out = None
+                if KEEP_SHOOTING_EXIF:
+                    exif_out = (output_exif.exif_from_metadata(exif_data, *result.size) if raw_input else
+                                output_exif.filtered_exif(raw_info.get('exif', b''), *result.size))
+                exif_kw = {'exif': exif_out} if exif_out else {}
+                if output_ext.lower() in ('.jpg', '.jpeg'):
+                    result.save(str(style_output_path), 'JPEG',
+                                quality=kwargs.get('quality', JPEG_QUALITY),
+                                subsampling=kwargs.get('subsampling', JPEG_SUBSAMPLING), **exif_kw)
+                elif output_ext.lower() == '.png':
+                    result.save(str(style_output_path), 'PNG', **exif_kw)
+                else:
+                    result.save(str(style_output_path))
 
             output_summary.generated += 1
             if single_style != 'none':  # none 分支已带体积信息打印过
@@ -2183,7 +2194,7 @@ def refresh_globals_from_ini():
         ART_FONT_PATH, ART_FONT_RATIO, ART_PARAMS_RATIO, ART_TEXT_COLOR, ART_TEXT_SHADOW, \
         WORDMARK_RATIO, WORDMARK_TEXT_COLOR, WORDMARK_TEXT_SHADOW, \
         BORDER_HEIGHT_RATIO, COMPRESS_MAX_EDGE, COMPRESS_TARGET_MB, COMPRESS_SUBFOLDER, \
-        GRADE_TEMPLATE, GRADE_STRENGTH, GRADE_TEMPLATES
+        GRADE_TEMPLATE, GRADE_STRENGTH, GRADE_TEMPLATES, KEEP_SHOOTING_EXIF
     _ini_config = load_ini_config()
     DEFAULT_STYLE = get_config_value('基础设置', '默认样式', DEFAULT_STYLE)
     DEFAULT_TEXT = get_config_value('基础设置', '自定义文字', DEFAULT_TEXT)
@@ -2201,6 +2212,7 @@ def refresh_globals_from_ini():
     BORDER_SIDE_RATIO = get_config_value('纯色边框', '边框宽度', BORDER_SIDE_RATIO, 'float')
     BORDER_BOTTOM_RATIO = get_config_value('纯色边框', '底部宽度', BORDER_BOTTOM_RATIO, 'float')
     AUTO_OPEN_OUTPUT = get_config_value('基础设置', '自动打开输出', AUTO_OPEN_OUTPUT, 'bool')
+    KEEP_SHOOTING_EXIF = get_config_value('基础设置', '保留拍摄参数', KEEP_SHOOTING_EXIF, 'bool')
     SHOW_CONSOLE_WINDOW = get_config_value('基础设置', '显示控制台窗口', SHOW_CONSOLE_WINDOW, 'bool')
     BORDER_BACKGROUND_IMAGE = get_config_value('基础设置', '边框背景图', BORDER_BACKGROUND_IMAGE)
     BORDER_BACKGROUND_OPACITY = get_config_value('基础设置', '边框背景图透明度', BORDER_BACKGROUND_OPACITY, 'int')
@@ -2636,6 +2648,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     v_border_color = tk.StringVar(value=color_to_name(BORDER_FRAME_COLOR))
     v_border_text = tk.StringVar(value=color_to_name(BORDER_TEXT_COLOR))
     v_auto = tk.BooleanVar(value=bool(AUTO_OPEN_OUTPUT))
+    v_keep_exif = tk.BooleanVar(value=bool(KEEP_SHOOTING_EXIF))
     v_console = tk.BooleanVar(value=bool(SHOW_CONSOLE_WINDOW))
     v_smart = tk.BooleanVar(value=(SMART_STYLE == 'auto'))
     v_art_font = tk.IntVar(value=int(ART_FONT_RATIO * 1000))          # 千分比
@@ -2982,6 +2995,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             ('压缩设置', '目标体积MB', '%g' % _parse_target_mb(v_target_mb.get())),
             ('压缩设置', '压缩输出子文件夹', v_subfolder.get().strip() or 'JPEG'),
             ('基础设置', '自动打开输出', '是' if v_auto.get() else '否'),
+            ('基础设置', '保留拍摄参数', '是' if v_keep_exif.get() else '否'),
             ('基础设置', '显示控制台窗口', '是' if v_console.get() else '否'),
             ('智能样式', '启用智能样式', '是' if v_smart.get() else '否'),
             ('白条边框', '边框高度', fmt_float(v_strip_h.get() / 1000)),
@@ -3009,7 +3023,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
                                        ensure_ascii=False)),
         ]
         if focus_output:
-            output_keys = {'JPEG质量', 'JPEG色度采样', '自动打开输出'}
+            output_keys = {'JPEG质量', 'JPEG色度采样', '自动打开输出', '保留拍摄参数'}
             save_items = [item for item in save_items if item[0] == '压缩设置'
                           or (item[0] == '基础设置' and item[1] in output_keys)]
         elif style_focus:
@@ -3170,6 +3184,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     cb_auto = ttk.Checkbutton(g3, text="处理完自动打开输出文件夹", variable=v_auto)
     cb_auto.grid(row=6, column=0, columnspan=3, sticky='w', pady=5)
     ToolTip(cb_auto, "处理完成后自动用资源管理器打开输出文件夹。\n默认关闭，需要时勾选。")
+    cb_keep_exif = ttk.Checkbutton(g3, text="成品保留拍摄参数（去掉定位和机身序列号）", variable=v_keep_exif)
+    cb_keep_exif.grid(row=7, column=0, columnspan=3, sticky='w', pady=5)
+    ToolTip(cb_keep_exif, "加水印的成品里保留相机、镜头、曝光、拍摄时间等信息，\n方便相册和后期软件读取。\n定位、机主和机身/镜头序列号一律不写入。\n只对加水印的输出生效，「无水印(仅压缩)」仍保留原文件的全部信息。\n默认开启。")
 
     # 组4：其他
     g4 = ttk.LabelFrame(g_wrap, text="其他", padding=10)
