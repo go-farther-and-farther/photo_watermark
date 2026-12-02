@@ -467,10 +467,11 @@ final class WatermarkRenderer {
 
     static Bitmap applyTone(Bitmap source, ColorAdjustments color, boolean canChangeSource) {
         int[] curve = color.toneCurve();
+        int[][] rgbCurves = color.curves().isNone() ? null : color.curves().luts(curve);
         int vibrance = color.vibrance();
         HslMixer mixer = color.hsl().isNone() ? null : new HslMixer(color.hsl());
         int[][] grade = color.grading().isNone() ? null : color.grading().lut();
-        if (curve == null && vibrance == 0 && mixer == null && grade == null) {
+        if (curve == null && rgbCurves == null && vibrance == 0 && mixer == null && grade == null) {
             return source;
         }
         Bitmap output = canChangeSource && source.isMutable() ? source : source.copy(Bitmap.Config.ARGB_8888, true);
@@ -484,7 +485,9 @@ final class WatermarkRenderer {
                 output.getPixels(pixels, 0, width, 0, top, width, rows);
                 for (int i = 0, count = rows * width; i < count; i++) {
                     int pixel = pixels[i];
-                    if (curve != null) {
+                    if (rgbCurves != null) {
+                        pixel = ToneCurves.apply(pixel, rgbCurves);
+                    } else if (curve != null) {
                         pixel = (pixel & 0xff000000) | curve[(pixel >>> 16) & 255] << 16
                                 | curve[(pixel >>> 8) & 255] << 8 | curve[pixel & 255];
                     }

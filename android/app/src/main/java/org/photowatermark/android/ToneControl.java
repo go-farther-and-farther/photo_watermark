@@ -47,7 +47,8 @@ enum ToneControl {
 
     enum Group {
         PRESET("预设"), LIGHT("光线", EXPOSURE, CONTRAST, HIGHLIGHTS, SHADOWS, WHITES, BLACKS, BRIGHTNESS),
-        COLOR("颜色", TEMPERATURE, TINT, VIBRANCE, SATURATION);
+        COLOR("颜色", TEMPERATURE, TINT, VIBRANCE, SATURATION),
+        CURVE("曲线");
 
         final String label;
         private final ToneControl[] controls;

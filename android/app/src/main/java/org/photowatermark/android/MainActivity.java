@@ -127,6 +127,7 @@ public final class MainActivity extends Activity {
     private WatermarkText.Ink textInk = WatermarkText.Ink.WHITE;
     private boolean darkFrame;
     private final ToneState tone = new ToneState();
+    private ToneHistory toneHistory;
     private TonePanelMode toneMode = TonePanelMode.EXPANDABLE;
     private boolean toneExpanded;
     private EditorTool lastNonToneTool;
@@ -138,7 +139,6 @@ public final class MainActivity extends Activity {
     private boolean keepExif = ExportOptions.DEFAULT.keepExif();
     private boolean developDirty;
     private EditorTool activeTool;
-    private EditorTool lastEditingTool;
     private ExportBatch<Uri> lastBatch = new ExportBatch<>();
     private Button retryFailures;
     private Button appendPhotos;
@@ -174,6 +174,8 @@ public final class MainActivity extends Activity {
     private LinearLayout exportResultRow;
     private FrameLayout screen;
     private LinearLayout editorPage;
+    private LinearLayout editorDock;
+    private SettingsPage settingsPage;
     private LinearLayout fullscreenTonePage;
     private LinearLayout fullscreenToneHost;
     private ImageView fullscreenTonePreview;
@@ -181,7 +183,6 @@ public final class MainActivity extends Activity {
     private Button fullscreenOriginal;
     private Button expandedOriginal;
     private Button fullscreenReset;
-    private Spinner toneModePicker;
     private Button export;
     private ProgressBar progress;
     private EditText signature;
@@ -213,13 +214,6 @@ public final class MainActivity extends Activity {
     private LinearLayout dockPanels;
     private ToolPanelScroll toolScroll;
     private LinearLayout toolBar;
-    private Spinner performancePicker;
-    private Spinner resolutionPicker;
-    private Spinner formatPicker;
-    private SeekBar qualitySlider;
-    private TextView qualityLabel;
-    private CheckBox keepExifOption;
-    private TextView performanceHint;
     private Button shareOutputs;
 
     @Override
@@ -227,6 +221,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         renderer = new WatermarkRenderer(getAssets());
         String savedSignature = restorePreferences();
+        toneHistory = new ToneHistory(tone);
         if (saved != null) {
             ArrayList<Uri> restored = restoreSelection(saved);
             if (restored != null) {
@@ -345,13 +340,14 @@ public final class MainActivity extends Activity {
             if (prefs.contains(control.key)) savedTone.put(control.key, prefs.getInt(control.key, control.defaultValue));
         }
         tone.restore(savedTone);
+        tone.curves(ToneCurves.fromSaved(prefs.getString("tone_curves", "")));
         cardOptions = new CardOptions(prefs.getInt("card_fields", CardOptions.DEFAULT.fields()),
                 prefs.getString("card_camera", ""),
                 readChoice(prefs, "card_theme", CardOptions.Theme.values(), CardOptions.Theme.AUTO));
         performance = readChoice(prefs, "performance", ExportOptions.Performance.values(), performance);
         resolution = readChoice(prefs, "resolution", ExportOptions.Resolution.values(), resolution);
         format = readChoice(prefs, "format", ExportOptions.Format.values(), format);
-        jpegQuality = prefs.getInt("jpeg_quality", jpegQuality);
+        jpegQuality = Math.max(50, Math.min(100, prefs.getInt("jpeg_quality", jpegQuality)));
         keepExif = prefs.getBoolean("keep_exif", keepExif);
         return prefs.getString("signature", "");
     }
@@ -385,6 +381,7 @@ public final class MainActivity extends Activity {
                 .putString("card_theme", cardOptions.theme().name())
                 .putString("preset", tone.preset().name()).putInt("strength", tone.strength())
                 .putString("tone_panel_mode", toneMode.name()).putString("mix_band", tone.mixBand().name())
+                .putString("tone_curves", tone.curves().save())
                 .putString("performance", performance.name()).putString("resolution", resolution.name())
                 .putString("format", format.name()).putInt("jpeg_quality", jpegQuality)
                 .putBoolean("keep_exif", keepExif);
@@ -516,6 +513,11 @@ public final class MainActivity extends Activity {
 
         buildEditorDock(page, savedSignature);
         buildFullscreenTonePage();
+        settingsPage = new SettingsPage(this, toneMode,
+                new ExportOptions(performance, resolution, format, jpegQuality, keepExif),
+                this::closeSettings, this::changeToneMode, this::changeExportOptions);
+        settingsPage.setVisibility(View.GONE);
+        screen.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
         mountTonePanel();
         page.requestFocus();
     }
@@ -605,7 +607,6 @@ public final class MainActivity extends Activity {
         addWatermarkOptions(panels, savedSignature);
         addCollageOptions(panels);
         addToneOptions(panels);
-        addExportOptions(panels);
 
         LinearLayout dock = row();
         dock.setPadding(dp(6), dp(4), dp(6), dp(4));
@@ -619,12 +620,18 @@ public final class MainActivity extends Activity {
             tab.setContentDescription(tool == EditorTool.EXPORT ? tool.label : tool.label + "工具");
             tab.setCompoundDrawablePadding(dp(1));
             tab.setCompoundDrawables(null, new EditorGlyph(tool, MUTED, dp(22)), null, null);
-            tab.setOnClickListener(v -> openTool(tool == EditorTool.EXPORT && activeTool == tool
-                    ? lastEditingTool : tool));
+            tab.setOnClickListener(v -> {
+                if (tool == EditorTool.EXPORT) {
+                    openSettings();
+                } else {
+                    openTool(tool);
+                }
+            });
             toolButtons.put(tool, tab);
         }
         dock.addView(toolButtons.get(EditorTool.EXPORT), new LinearLayout.LayoutParams(dp(56), -1));
-        page.addView(dock, spaced(dp(56), 0));
+        editorDock = dock;
+        page.addView(editorDock, spaced(dp(56), 0));
         openTool(EditorTool.defaultFor(collageMode));
     }
 
@@ -640,9 +647,7 @@ public final class MainActivity extends Activity {
     private void openTool(EditorTool requested) {
         EditorTool tool = requested.inMode(collageMode);
         if (tool == EditorTool.FILTER && toneMode == TonePanelMode.FULLSCREEN) {
-            if (activeTool == EditorTool.EXPORT) {
-                openTool(lastNonToneTool);
-            }
+
             openFullscreenTone();
             return;
         }
@@ -657,10 +662,7 @@ public final class MainActivity extends Activity {
                 setOriginalPreview(false);
             }
             activeTool = tool;
-            if (tool != EditorTool.EXPORT) {
-                lastEditingTool = tool;
-                if (tool != EditorTool.FILTER) lastNonToneTool = tool;
-            }
+            if (tool != EditorTool.FILTER) lastNonToneTool = tool;
             toolScroll.scrollTo(0, 0);
         }
         updateDock();
@@ -919,26 +921,57 @@ public final class MainActivity extends Activity {
         toolPanel(panels, EditorTool.FILTER);
         tonePanel = new TonePanel(this, tone, new TonePanel.Listener() {
             @Override public void changed(ToneControl control) {
-                schedulePreview(false);
+                toneChanged();
                 if (control.affectsDevelop()) scheduleDevelop();
             }
-            @Override public void strengthChanged() { schedulePreview(false); }
-            @Override public void presetChanged() { schedulePreview(false); }
-            @Override public void developChanged() { scheduleDevelop(); }
+            @Override public void strengthChanged() { toneChanged(); }
+            @Override public void presetChanged() { toneChanged(); }
+            @Override public void developChanged() {
+                toneChanged();
+                scheduleDevelop();
+            }
             @Override public void resetRequested() { resetTone(); }
+            @Override public void editStarted() { toneHistory.begin(); }
+            @Override public void editFinished() {
+                toneHistory.finish();
+                updateToneHistory();
+            }
+            @Override public void curveChanged() { toneChanged(); }
+            @Override public void undoRequested() { stepToneHistory(false); }
+            @Override public void redoRequested() { stepToneHistory(true); }
             @Override public void expandToggled() { setToneExpanded(!toneExpanded); }
             @Override public void dragged(boolean up) { setToneExpanded(up); }
         });
+    }
+
+    private void toneChanged() {
+        toneHistory.record();
+        updateToneHistory();
+        schedulePreview(false);
+    }
+
+    private void updateToneHistory() {
+        tonePanel.updateHistory(toneHistory.canUndo(), toneHistory.canRedo());
     }
 
     private void resetTone() {
         RawDevelop before = currentDevelop();
         tone.reset();
         tonePanel.refresh();
-        schedulePreview(false);
+        toneChanged();
         if (!before.equals(currentDevelop())) scheduleDevelop();
     }
 
+    private void stepToneHistory(boolean forward) {
+        RawDevelop before = currentDevelop();
+        boolean moved = forward ? toneHistory.redo() : toneHistory.undo();
+        updateToneHistory();
+        if (moved) {
+            tonePanel.refresh();
+            schedulePreview(false);
+            if (!before.equals(currentDevelop())) scheduleDevelop();
+        }
+    }
     private Button originalComparisonButton(String label) {
         Button button = chipButton(label, 12);
         button.setContentDescription("按住查看原图");
@@ -1040,6 +1073,7 @@ public final class MainActivity extends Activity {
         tonePanel.setExpanded(expanded);
         thumbnailStrip.setVisibility(expanded ? View.GONE : View.VISIBLE);
         exportResultRow.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        editorDock.setVisibility(expanded ? View.GONE : View.VISIBLE);
         boolean hasPhoto = canPreview();
         navigation.setVisibility(!expanded && hasPhoto ? View.VISIBLE : View.GONE);
         expandedOriginal.setVisibility(expanded && hasPhoto ? View.VISIBLE : View.GONE);
@@ -1084,68 +1118,44 @@ public final class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
-        if (fullscreenToneOpen()) {
+        if (settingsPage.getVisibility() == View.VISIBLE) {
+            closeSettings();
+        } else if (fullscreenToneOpen()) {
             closeFullscreenTone();
+        } else if (toneExpanded) {
+            setToneExpanded(false);
         } else {
             super.onBackPressed();
         }
     }
-    private void addExportOptions(LinearLayout panels) {
-        LinearLayout exportOptionsPanel = toolPanel(panels, EditorTool.EXPORT);
-        toneModePicker = addOption(exportOptionsPanel, "调色面板样式", TonePanelMode.values(), toneMode,
-                mode -> mode.label, this::changeToneMode);
-        performancePicker = addOption(exportOptionsPanel, "性能模式", ExportOptions.Performance.values(),
-                performance, value -> value.label, value -> {
-                    performance = value;
-                    updateExportOptions();
-                });
-        performanceHint = text("", 13, MUTED);
-        exportOptionsPanel.addView(performanceHint, spaced(-2, 5));
-        resolutionPicker = addOption(exportOptionsPanel, "分辨率", ExportOptions.Resolution.values(),
-                resolution, value -> value.label, value -> {
-                    resolution = value;
-                    updateExportOptions();
-                });
-        formatPicker = addOption(exportOptionsPanel, "文件格式", ExportOptions.Format.values(), format,
-                value -> value.label, value -> {
-                    format = value;
-                    updateExportOptions();
-                });
-        qualityLabel = text("", 13, MUTED);
-        exportOptionsPanel.addView(qualityLabel, spaced(-2, 6));
-        qualitySlider = addSlider(exportOptionsPanel, "JPEG 质量", 50, jpegQuality - 50, value -> {
-            jpegQuality = value + 50;
-            qualityLabel.setText(getString(R.string.jpeg_quality, jpegQuality));
-        });
-        keepExifOption = new CheckBox(this);
-        keepExifOption.setText("保留相机和曝光信息（不含定位）");
-        keepExifOption.setChecked(keepExif);
-        keepExifOption.setOnCheckedChangeListener((button, checked) -> keepExif = checked);
-        exportOptionsPanel.addView(keepExifOption, spaced(-2, 4));
-        exportOptionsPanel.addView(text(getString(R.string.app_version, BuildConfig.VERSION_NAME), 12, MUTED),
-                spaced(-2, 8));
+
+    private void openSettings() {
+        if (exportCancellation != null) return;
+        dismissSignatureKeyboard();
+        setOriginalPreview(false);
+        editorPage.setVisibility(View.INVISIBLE);
+        settingsPage.showFor(collageMode);
     }
 
-    private void updateExportOptions() {
-        boolean editing = exportCancellation == null;
-        performanceHint.setText(switch (performance) {
-            case SAVER -> "减少位图占用，适合内存紧张或大批量导出";
-            case AUTO -> "按设备档位和当前可用内存尽量保留原尺寸";
-            case QUALITY -> "给大图分配更多可用内存，适合高像素照片";
-        });
-        toneModePicker.setEnabled(editing);
-        performancePicker.setEnabled(editing);
-        resolutionPicker.setEnabled(editing);
-        formatPicker.setEnabled(editing);
-        qualityLabel.setText(getString(R.string.jpeg_quality, jpegQuality));
-        boolean jpeg = format == ExportOptions.Format.JPEG;
-        qualityLabel.setVisibility(jpeg ? View.VISIBLE : View.GONE);
-        qualitySlider.setVisibility(jpeg ? View.VISIBLE : View.GONE);
-        qualitySlider.setEnabled(editing && jpeg);
-        keepExifOption.setVisibility(collageMode ? View.GONE : View.VISIBLE);
-        keepExifOption.setEnabled(editing);
+    private void closeSettings() {
+        settingsPage.setVisibility(View.GONE);
+        if (activeTool == EditorTool.FILTER && toneMode == TonePanelMode.FULLSCREEN) {
+            openTool(lastNonToneTool);
+            openFullscreenTone();
+        } else {
+            editorPage.setVisibility(View.VISIBLE);
+            toolButtons.get(EditorTool.EXPORT).requestFocus();
+        }
     }
 
+    private void changeExportOptions(ExportOptions options) {
+        performance = options.performance();
+        resolution = options.resolution();
+        format = options.format();
+        jpegQuality = options.jpegQuality();
+        keepExif = options.keepExif();
+        savePreferences();
+    }
     private <T extends Enum<T>> Spinner addOption(LinearLayout parent, String label, T[] values, T selected,
                                                   Function<T, String> labels, Consumer<T> onSelect) {
         LinearLayout optionRow = row();
@@ -1450,7 +1460,6 @@ public final class MainActivity extends Activity {
         spacingPicker.setChoicesEnabled(editing);
         paperPicker.setChoicesEnabled(editing);
         tonePanel.setEditingEnabled(editing);
-        updateExportOptions();
         retryFailures.setVisibility(editing && lastBatch.hasFailures() ? View.VISIBLE : View.GONE);
         shareOutputs.setVisibility(editing && !lastBatch.outputs.isEmpty() ? View.VISIBLE : View.GONE);
         shareOutputs.setText(getString(R.string.share_batch_count, lastBatch.outputs.size()));

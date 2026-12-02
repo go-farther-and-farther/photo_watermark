@@ -72,8 +72,8 @@ public class ToneStateTest {
         assertEquals(TonePanelMode.EXPANDABLE, TonePanelMode.fromSaved("unknown"));
         assertEquals(TonePanelMode.FULLSCREEN, TonePanelMode.fromSaved("FULLSCREEN"));
         assertEquals(232, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.PINNED, false, 840, 600));
-        assertEquals(176, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.EXPANDABLE, false, 840, 600));
-        assertEquals(400, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.EXPANDABLE, true, 840, 600));
+        assertEquals(216, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.EXPANDABLE, false, 840, 600));
+        assertEquals(376, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.EXPANDABLE, true, 840, 600));
         assertEquals(0, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.FULLSCREEN, false, 840, 600));
         assertEquals(135, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.PINNED, false, 300, 280));
         assertEquals(90, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.EXPANDABLE, false, 300, 200));

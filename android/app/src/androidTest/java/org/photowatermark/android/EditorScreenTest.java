@@ -17,9 +17,10 @@ import android.content.ClipData;
 import android.net.Uri;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.RadioButton;
 import android.widget.Button;
-import android.widget.Spinner;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -49,20 +50,28 @@ public class EditorScreenTest {
                 View expand = control(root, "展开调色面板");
                 assertTrue(expand.performClick());
                 assertTrue(control(root, "收起调色面板").isShown());
+                assertFalse(control(root, "导出设置").isShown());
+                editor.onBackPressed();
+                assertTrue(control(root, "导出设置").isShown());
+                assertTrue(option(root, "颜色").performClick());
+                assertTrue(option(root, "颜色混合").performClick());
+                assertTrue(control(root, "收起调色面板").isShown());
+                editor.onBackPressed();
                 assertTrue(control(root, "导出设置").performClick());
-                ((Spinner) control(root, "调色面板样式")).setSelection(TonePanelMode.PINNED.ordinal());
+                assertFalse(control(root, "照片水印预览").isShown());
+                assertTrue(control(root, "调色面板样式").performClick());
             });
-            instrumentation.waitForIdleSync();
+            chooseToneMode(instrumentation, "钉住加高");
             instrumentation.runOnMainSync(() -> {
-                assertTrue(control(root, "导出设置").performClick());
+                editor.onBackPressed();
                 assertOnlyPanel(root, EditorTool.FILTER);
                 assertFalse(control(root, "展开调色面板").isShown());
                 assertTrue(control(root, "导出设置").performClick());
-                ((Spinner) control(root, "调色面板样式")).setSelection(TonePanelMode.FULLSCREEN.ordinal());
+                assertTrue(control(root, "调色面板样式").performClick());
             });
-            instrumentation.waitForIdleSync();
+            chooseToneMode(instrumentation, "全屏调色页");
             instrumentation.runOnMainSync(() -> {
-                assertTrue(control(root, "导出设置").performClick());
+                editor.onBackPressed();
                 assertTrue(control(root, "调色预览").isShown());
                 editor.onBackPressed();
                 assertFalse(control(root, "调色预览").isShown());
@@ -73,6 +82,83 @@ public class EditorScreenTest {
             instrumentation.runOnMainSync(editor::finish);
             instrumentation.waitForIdleSync();
             prefs.edit().putString("tone_panel_mode", previous).commit();
+        }
+    }
+
+    private static void chooseToneMode(Instrumentation instrumentation, String label) {
+        instrumentation.waitForIdleSync();
+        AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
+        assertNotNull(root);
+        for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label)) {
+            AccessibilityNodeInfo option = node.isClickable() ? node : node.getParent();
+            if (option != null && option.isClickable() && option.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                instrumentation.waitForIdleSync();
+                return;
+            }
+        }
+        throw new AssertionError(label);
+    }
+
+    @Test
+    public void addingCurvePointExpandsDockAndCanBeUndone() {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        String previousMode = prefs.getString("tone_panel_mode", null);
+        String previousCurves = prefs.getString("tone_curves", null);
+        prefs.edit().putString("tone_panel_mode", "EXPANDABLE").remove("tone_curves").commit();
+        MainActivity editor = (MainActivity) instrumentation.startActivitySync(new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            View root = editor.findViewById(android.R.id.content);
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(control(root, "调色工具").performClick());
+                assertTrue(option(root, "曲线").performClick());
+                assertTrue(control(root, "收起调色面板").isShown());
+                assertFalse(control(root, "撤销调色").isEnabled());
+            });
+            instrumentation.waitForIdleSync();
+            instrumentation.runOnMainSync(() -> {
+                View plot = control(root, "RGB 点曲线");
+                assertTrue(plot.getWidth() > 0);
+                long time = SystemClock.uptimeMillis();
+                for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                    MotionEvent event = MotionEvent.obtain(time, time, action,
+                            plot.getWidth() * .5f, plot.getHeight() * .6f, 0);
+                    try {
+                        assertTrue(plot.dispatchTouchEvent(event));
+                    } finally {
+                        event.recycle();
+                    }
+                }
+                View undo = control(root, "撤销调色");
+                assertTrue(undo.isEnabled());
+                assertTrue(undo.performClick());
+                assertFalse(undo.isEnabled());
+                assertTrue(control(root, "重做调色").isEnabled());
+            });
+        } finally {
+            instrumentation.runOnMainSync(editor::finish);
+            instrumentation.waitForIdleSync();
+            prefs.edit().putString("tone_panel_mode", previousMode).putString("tone_curves", previousCurves).commit();
+        }
+    }
+
+    @Test
+    public void bitmapToneUsesCurveWithoutModifyingCachedPreview() {
+        Bitmap source = Bitmap.createBitmap(new int[]{0xff606060}, 1, 1, Bitmap.Config.ARGB_8888);
+        Bitmap output = null;
+        try {
+            assertSame(source, WatermarkRenderer.applyTone(source, ColorAdjustments.DEFAULT, false));
+            var red = ToneCurves.Curve.IDENTITY.insert(128, 192);
+            ToneState tone = new ToneState();
+            tone.curves(ToneCurves.NONE.with(ToneCurves.Channel.RED, red));
+            output = WatermarkRenderer.applyTone(source, tone.color(), false);
+            assertEquals(0xff906060, output.getPixel(0, 0));
+            assertEquals(0xff606060, source.getPixel(0, 0));
+        } finally {
+            if (output != null && output != source) output.recycle();
+            source.recycle();
         }
     }
 
@@ -224,9 +310,9 @@ public class EditorScreenTest {
                 assertTrue(canvas.isShown());
 
                 assertTrue(control(root, "导出设置").performClick());
-                assertOnlyPanel(root, EditorTool.EXPORT);
-                assertTrue(save.isShown());
-                assertTrue(control(root, "导出设置").performClick());
+                assertTrue(control(root, "调色面板样式").isShown());
+                assertFalse(save.isShown());
+                editor.onBackPressed();
                 assertOnlyPanel(root, EditorTool.BACKGROUND);
 
                 assertTrue(mode(root, "水印").performClick());
@@ -253,6 +339,7 @@ public class EditorScreenTest {
 
     private static void assertOnlyPanel(View root, EditorTool active) {
         for (EditorTool tool : EditorTool.values()) {
+            if (tool == EditorTool.EXPORT) continue;
             View panel = root.findViewWithTag(tool);
             assertNotNull(tool.label, panel);
             assertEquals(tool.label, active == tool ? View.VISIBLE : View.GONE, panel.getVisibility());
