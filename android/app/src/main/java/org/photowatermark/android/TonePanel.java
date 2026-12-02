@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -39,6 +40,11 @@ final class TonePanel extends LinearLayout {
         void presetChanged();
         void developChanged();
         void resetRequested();
+        void editStarted();
+        void editFinished();
+        void curveChanged();
+        void undoRequested();
+        void redoRequested();
         void expandToggled();
         void dragged(boolean up);
     }
@@ -69,16 +75,26 @@ final class TonePanel extends LinearLayout {
     private final ArrayList<View> editable = new ArrayList<>();
     private final FrameLayout handle;
     private final Button reset;
+    private final Button undo;
+    private final Button redo;
     private final Button expand;
     private final ScrollView scroll;
     private CheckBox highlight;
     private Slider strength;
     private TextView gradeLabel;
     private ColorWheelView wheel;
+    private CurveEditorView curveEditor;
+    private final EnumMap<ToneCurves.Channel, Button> channelButtons = new EnumMap<>(ToneCurves.Channel.class);
+    private ToneCurves.Channel channel = ToneCurves.Channel.MASTER;
+    private Button removePoint;
+    private Button resetChannel;
+    private TextView curvePoint;
     private ToneControl.Group group = ToneControl.Group.PRESET;
     private ColorSection section = ColorSection.BASIC;
     private ToneControl.Grade grade = ToneControl.Grade.SHADOW;
     private boolean editing = true;
+    private boolean canUndo;
+    private boolean canRedo;
     private float dragStart;
 
     // 拖动条的展开和收起操作也可以用旁边的按钮完成。
@@ -108,7 +124,7 @@ final class TonePanel extends LinearLayout {
             }
             return true;
         });
-        addView(handle, new LayoutParams(-1, dp(14)));
+        addView(handle, new LayoutParams(-1, dp(24)));
 
         LinearLayout categories = row();
         categories.setPadding(dp(12), 0, dp(12), 0);
@@ -117,6 +133,7 @@ final class TonePanel extends LinearLayout {
             Button name = action(tab.label, 15, () -> {
                 group = tab;
                 showContent();
+                requestSpace();
             });
             item.addView(name, new LayoutParams(-1, 0, 1));
             View underline = new View(context);
@@ -124,17 +141,28 @@ final class TonePanel extends LinearLayout {
             categories.addView(item, new LayoutParams(0, -1, 1));
             tabs.put(tab, new Tab(name, underline));
         }
-        categories.addView(new View(context), new LayoutParams(0, 1, .35f));
-        reset = action("重置", 14, listener::resetRequested);
-        reset.setContentDescription("重置调色");
-        categories.addView(reset, new LayoutParams(dp(52), -1));
         expand = action("⌃", 16, listener::expandToggled);
-        expand.setBackground(shape(SURFACE, BORDER, 14));
-        categories.addView(expand, new LayoutParams(dp(28), dp(28)));
-        addView(categories, new LayoutParams(-1, dp(40)));
-        View divider = new View(context);
-        divider.setBackgroundColor(BORDER);
-        addView(divider, new LayoutParams(-1, dp(1)));
+        expand.setBackground(new InsetDrawable(shape(SURFACE, BORDER, 14), dp(8)));
+        categories.addView(expand, new LayoutParams(dp(44), dp(44)));
+        addView(categories, new LayoutParams(-1, dp(44)));
+        addDivider();
+
+        LinearLayout actions = row();
+        actions.setPadding(dp(18), 0, dp(18), 0);
+        undo = action("撤销", 13, listener::undoRequested);
+        undo.setTextColor(ACCENT);
+        undo.setContentDescription("撤销调色");
+        actions.addView(undo, new LayoutParams(dp(56), -1));
+        redo = action("重做", 13, listener::redoRequested);
+        redo.setTextColor(ACCENT);
+        redo.setContentDescription("重做调色");
+        actions.addView(redo, new LayoutParams(dp(56), -1));
+        actions.addView(new View(context), new LayoutParams(0, 1, 1));
+        reset = action("重置", 13, listener::resetRequested);
+        reset.setContentDescription("重置调色");
+        actions.addView(reset, new LayoutParams(dp(60), -1));
+        addView(actions, new LayoutParams(-1, dp(40)));
+        addDivider();
 
         scroll = new ScrollView(context);
         scroll.setClipToPadding(false);
@@ -150,6 +178,8 @@ final class TonePanel extends LinearLayout {
         buildPresets();
         buildLight();
         buildColor();
+        buildCurves();
+        updateHistory(false, false);
         setMode(TonePanelMode.EXPANDABLE);
         setExpanded(false);
         showContent();
@@ -171,7 +201,20 @@ final class TonePanel extends LinearLayout {
         editing = enabled;
         for (View view : editable) view.setEnabled(enabled);
         handle.setEnabled(enabled);
+        updateHistory(canUndo, canRedo);
         refresh();
+    }
+
+    void updateHistory(boolean undoAvailable, boolean redoAvailable) {
+        canUndo = undoAvailable;
+        canRedo = redoAvailable;
+        showAction(undo, canUndo);
+        showAction(redo, canRedo);
+    }
+
+    private void showAction(Button button, boolean available) {
+        button.setEnabled(editing && available);
+        button.setAlpha(button.isEnabled() ? 1f : .5f);
     }
 
     void refresh() {
@@ -180,6 +223,7 @@ final class TonePanel extends LinearLayout {
         if (highlight.isChecked() != state.highlightRecovery()) highlight.setChecked(state.highlightRecovery());
         sliders.forEach(this::updateSlider);
         refreshGrade();
+        refreshCurve();
     }
 
     private void refreshStrength() {
@@ -201,7 +245,9 @@ final class TonePanel extends LinearLayout {
             button.setCompoundDrawablePadding(dp(2));
         });
         wheel.show(state.value(grade.hue), state.value(grade.saturation));
-        gradeLabel.setText(getResources().getString(R.string.grade_values,
+        gradeLabel.setText(getResources().getString(R.string.grade_values_short,
+                state.value(grade.hue), state.value(grade.saturation)));
+        gradeLabel.setContentDescription(getResources().getString(R.string.grade_values,
                 state.value(grade.hue), state.value(grade.saturation)));
     }
 
@@ -256,6 +302,7 @@ final class TonePanel extends LinearLayout {
             Button button = action(item.label, 13, () -> {
                 section = item;
                 showContent();
+                requestSpace();
             });
             picker.addView(button, new LayoutParams(0, -1, 1));
             sectionButtons.put(item, button);
@@ -304,30 +351,111 @@ final class TonePanel extends LinearLayout {
             picker.addView(button, new LayoutParams(0, -1, 1));
             gradeButtons.put(item, button);
         }
-        wheel = new ColorWheelView(getContext(), (hue, saturation) -> {
-            if (state.value(grade.hue) != hue || state.value(grade.saturation) != saturation) {
-                state.set(grade.hue, hue);
-                state.set(grade.saturation, saturation);
-                refreshGrade();
-                listener.changed(grade.hue);
+        wheel = new ColorWheelView(getContext(), new ColorWheelView.Listener() {
+            @Override public void started() { listener.editStarted(); }
+
+            @Override public void picked(int hue, int saturation) {
+                if (state.value(grade.hue) != hue || state.value(grade.saturation) != saturation) {
+                    state.set(grade.hue, hue);
+                    state.set(grade.saturation, saturation);
+                    refreshGrade();
+                    listener.changed(grade.hue);
+                }
             }
+
+            @Override public void finished() { listener.editFinished(); }
         });
         editable.add(wheel);
-        LayoutParams wheelParams = new LayoutParams(dp(160), dp(160));
-        wheelParams.gravity = Gravity.CENTER_HORIZONTAL;
-        parent.addView(wheel, wheelParams);
+        LinearLayout wheelRow = row();
+        LinearLayout wheelColumn = column();
+        wheelColumn.addView(wheel, new LayoutParams(-1, dp(128)));
         gradeLabel = new TextView(getContext());
         gradeLabel.setGravity(Gravity.CENTER);
         gradeLabel.setTextSize(12);
         gradeLabel.setTextColor(MUTED);
-        parent.addView(gradeLabel, new LayoutParams(-1, dp(22)));
+        wheelColumn.addView(gradeLabel, new LayoutParams(-1, dp(22)));
+        wheelRow.addView(wheelColumn, new LayoutParams(dp(128), -2));
+        LinearLayout shared = column();
+        LayoutParams sharedParams = new LayoutParams(0, -2, 1);
+        sharedParams.leftMargin = dp(16);
+        wheelRow.addView(shared, sharedParams);
+        addControls(shared, ToneControl.GRADE_BLEND, ToneControl.GRADE_BALANCE);
+        parent.addView(wheelRow, new LayoutParams(-1, -2));
         for (ToneControl.Grade item : ToneControl.Grade.values()) {
             LinearLayout controls = column();
             parent.addView(controls, new LayoutParams(-1, -2));
             addControls(controls, item.hue, item.saturation);
             gradeSliders.put(item, controls);
         }
-        addControls(parent, ToneControl.GRADE_BLEND, ToneControl.GRADE_BALANCE);
+    }
+
+    private void buildCurves() {
+        LinearLayout page = pages.get(ToneControl.Group.CURVE);
+        LinearLayout picker = segmentRow(page);
+        for (ToneCurves.Channel item : ToneCurves.Channel.values()) {
+            Button button = action(item.label, 13, () -> {
+                channel = item;
+                refreshCurve();
+            });
+            channelButtons.put(item, button);
+            picker.addView(button, new LayoutParams(0, -1, 1));
+        }
+        curveEditor = new CurveEditorView(getContext(), new CurveEditorView.Listener() {
+            @Override public void started() { listener.editStarted(); }
+            @Override public void changed(ToneCurves.Curve curve) { setCurve(curve); }
+            @Override public void selectionChanged() { refreshCurveActions(); }
+            @Override public void finished() { listener.editFinished(); }
+        });
+        curveEditor.setBackground(shape(CANVAS, BORDER, 10));
+        editable.add(curveEditor);
+        page.addView(curveEditor, new LayoutParams(-1, dp(174)));
+
+        LinearLayout actions = row();
+        curvePoint = new TextView(getContext());
+        curvePoint.setSingleLine();
+        curvePoint.setTextColor(MUTED);
+        curvePoint.setTextSize(12);
+        actions.addView(curvePoint, new LayoutParams(0, -2, 1));
+        removePoint = action("删点", 13, curveEditor::removeSelected);
+        removePoint.setTextColor(ACCENT);
+        removePoint.setContentDescription("删除选中的曲线点");
+        actions.addView(removePoint, new LayoutParams(dp(48), -1));
+        resetChannel = action("重置通道", 13, () -> setCurve(ToneCurves.Curve.IDENTITY));
+        resetChannel.setTextColor(ACCENT);
+        actions.addView(resetChannel, new LayoutParams(dp(78), -1));
+        page.addView(actions, new LayoutParams(-1, dp(40)));
+    }
+
+    private void setCurve(ToneCurves.Curve curve) {
+        state.curves(state.curves().with(channel, curve));
+        refreshCurve();
+        listener.curveChanged();
+    }
+
+    private void refreshCurve() {
+        channelButtons.forEach((item, button) -> segmentStyle(button, item == channel));
+        int color = switch (channel) {
+            case MASTER -> ACCENT;
+            case RED -> 0xffbb3c45;
+            case GREEN -> 0xff167348;
+            case BLUE -> 0xff285ab7;
+        };
+        curveEditor.show(state.curves().curve(channel), color);
+        refreshCurveActions();
+    }
+
+    private void refreshCurveActions() {
+        ToneCurves.Point point = curveEditor.selectedPoint();
+        curvePoint.setText(point == null ? getResources().getString(R.string.curve_add_point)
+                : getResources().getString(R.string.curve_point, point.x(), point.y()));
+        showAction(removePoint, curveEditor.canRemove());
+        showAction(resetChannel, !state.curves().curve(channel).equals(ToneCurves.Curve.IDENTITY));
+    }
+
+    private void requestSpace() {
+        if (group == ToneControl.Group.CURVE || (group == ToneControl.Group.COLOR && section != ColorSection.BASIC)) {
+            listener.dragged(true);
+        }
     }
 
     private void showContent() {
@@ -414,8 +542,8 @@ final class TonePanel extends LinearLayout {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 if (fromUser) changed.accept(progress);
             }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
+            @Override public void onStartTrackingTouch(SeekBar bar) { listener.editStarted(); }
+            @Override public void onStopTrackingTouch(SeekBar bar) { listener.editFinished(); }
         });
         parent.addView(slider, new LayoutParams(-1, dp(26)));
         editable.add(slider);
@@ -430,6 +558,12 @@ final class TonePanel extends LinearLayout {
         params.bottomMargin = dp(4);
         parent.addView(row, params);
         return row;
+    }
+
+    private void addDivider() {
+        View rule = new View(getContext());
+        rule.setBackgroundColor(BORDER);
+        addView(rule, new LayoutParams(-1, dp(1)));
     }
 
     private int gradeColor(ToneControl.Grade item) {

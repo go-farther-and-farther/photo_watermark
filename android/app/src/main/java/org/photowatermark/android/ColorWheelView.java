@@ -15,7 +15,9 @@ import android.view.View;
 @SuppressLint("ViewConstructor")
 final class ColorWheelView extends View {
     interface Listener {
+        void started();
         void picked(int hue, int saturation);
+        void finished();
     }
 
     private final Paint huePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -79,6 +81,7 @@ final class ColorWheelView extends View {
             case MotionEvent.ACTION_DOWN -> {
                 if (distance > radius + dp(7)) return false;
                 getParent().requestDisallowInterceptTouchEvent(true);
+                listener.started();
             }
             case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
                     getParent().requestDisallowInterceptTouchEvent(false);
@@ -91,7 +94,12 @@ final class ColorWheelView extends View {
                     : Math.floorMod((int) Math.round(Math.toDegrees(Math.atan2(y, x))), 360);
             listener.picked(nextHue, nextSaturation);
         }
-        if (event.getActionMasked() == MotionEvent.ACTION_UP) performClick();
+        if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            listener.finished();
+            performClick();
+        } else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+            listener.finished();
+        }
         return true;
     }
 

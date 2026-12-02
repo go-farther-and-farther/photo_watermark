@@ -12,6 +12,10 @@ final class ToneState {
     private int strength = ColorAdjustments.DEFAULT.strength();
     private Band mixBand = Band.RED;
     private boolean highlightRecovery = true;
+    private ToneCurves curves = ToneCurves.NONE;
+
+    record Snapshot(ColorAdjustments.Preset preset, int strength, boolean highlightRecovery,
+                    Map<String, Integer> values, ToneCurves curves) {}
 
     ColorAdjustments.Preset preset() { return preset; }
     void preset(ColorAdjustments.Preset value) { preset = value; }
@@ -21,6 +25,8 @@ final class ToneState {
     void mixBand(Band value) { mixBand = value; }
     boolean highlightRecovery() { return highlightRecovery; }
     void highlightRecovery(boolean value) { highlightRecovery = value; }
+    ToneCurves curves() { return curves; }
+    void curves(ToneCurves value) { curves = value; }
 
     int value(ToneControl control) {
         return values.getOrDefault(control, control.defaultValue);
@@ -39,6 +45,7 @@ final class ToneState {
         preset = ColorAdjustments.DEFAULT.preset();
         strength = ColorAdjustments.DEFAULT.strength();
         values.clear();
+        curves = ToneCurves.NONE;
     }
 
     ColorAdjustments color() {
@@ -54,7 +61,7 @@ final class ToneState {
                 value(GRADE_BLEND), value(GRADE_BALANCE));
         return new ColorAdjustments(preset, strength, value(BRIGHTNESS), value(CONTRAST), value(SATURATION),
                 value(EXPOSURE), value(HIGHLIGHTS), value(SHADOWS), value(TEMPERATURE), value(TINT),
-                new HslAdjustments(adjustments), value(WHITES), value(BLACKS), value(VIBRANCE), grading);
+                new HslAdjustments(adjustments), value(WHITES), value(BLACKS), value(VIBRANCE), grading, curves);
     }
 
     RawDevelop develop() {
@@ -72,5 +79,17 @@ final class ToneState {
         for (ToneControl control : ToneControl.values()) {
             set(control, saved.getOrDefault(control.key, control.defaultValue));
         }
+    }
+
+    Snapshot snapshot() {
+        return new Snapshot(preset, strength, highlightRecovery, Map.copyOf(save()), curves);
+    }
+
+    void restore(Snapshot snapshot) {
+        preset = snapshot.preset();
+        strength = snapshot.strength();
+        highlightRecovery = snapshot.highlightRecovery();
+        restore(snapshot.values());
+        curves = snapshot.curves();
     }
 }
