@@ -147,9 +147,6 @@ final class PhotoLibrary {
             Bitmap bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri),
                     (decoder, info, source) -> {
                         String mime = info.getMimeType();
-                        if (!raw && !"image/jpeg".equals(mime) && !"image/png".equals(mime)) {
-                            throw new IllegalArgumentException("可导入 JPEG、PNG 或系统支持的 RAW");
-                        }
                         int width = info.getSize().getWidth();
                         int height = info.getSize().getHeight();
                         // 系统解出的内嵌 JPEG 可能没有继承 RAW 容器的方向。

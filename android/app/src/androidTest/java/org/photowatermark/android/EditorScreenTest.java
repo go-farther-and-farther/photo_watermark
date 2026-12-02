@@ -2,14 +2,19 @@ package org.photowatermark.android;
 
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.ContentResolver;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Bundle;
 import android.provider.MediaStore;
 import android.os.SystemClock;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.ArrayList;
 import java.util.List;
 import android.content.Intent;
@@ -168,7 +173,8 @@ public class EditorScreenTest {
         Context context = instrumentation.getTargetContext();
         SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
         String previous = prefs.getString("photo_folder_tree", null);
-        prefs.edit().remove("photo_folder_tree").commit();
+        String previousTab = prefs.getString("browser_tab", null);
+        prefs.edit().remove("photo_folder_tree").putString("browser_tab", "folder").commit();
         MainActivity editor = (MainActivity) instrumentation.startActivitySync(new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try {
@@ -184,7 +190,58 @@ public class EditorScreenTest {
         } finally {
             instrumentation.runOnMainSync(editor::finish);
             instrumentation.waitForIdleSync();
-            prefs.edit().putString("photo_folder_tree", previous).commit();
+            prefs.edit().putString("photo_folder_tree", previous).putString("browser_tab", previousTab).commit();
+        }
+    }
+
+    @Test
+    public void firstAlbumVisitRequestsPermissionAndLeavesGrantButtonAboveImportBar() {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = new ContextWrapper(instrumentation.getTargetContext()) {
+            @Override public int checkSelfPermission(String permission) {
+                return PackageManager.PERMISSION_DENIED;
+            }
+        };
+        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        boolean hadRequestKey = prefs.contains("album_permission_requested");
+        boolean previousRequest = prefs.getBoolean("album_permission_requested", false);
+        prefs.edit().remove("album_permission_requested").commit();
+        try {
+            instrumentation.runOnMainSync(() -> {
+                AtomicInteger requests = new AtomicInteger();
+                FolderBrowserPage browser = new FolderBrowserPage(context, () -> {}, () -> {},
+                        requests::incrementAndGet, uris -> {});
+                try {
+                    browser.open(null, 50, List.of(), new Bundle());
+                    assertEquals(1, requests.get());
+                    prefs.edit().putBoolean("album_permission_requested", true).apply();
+                    browser.onMediaPermissionResult();
+                    assertEquals(1, requests.get());
+
+                    float density = context.getResources().getDisplayMetrics().density;
+                    int width = Math.round(360 * density);
+                    int height = Math.round(745 * density);
+                    browser.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+                    browser.layout(0, 0, width, height);
+                    View grant = control(browser, "去授权");
+                    View importButton = option(browser, "导入");
+                    Rect grantBounds = new Rect();
+                    grant.getDrawingRect(grantBounds);
+                    browser.offsetDescendantRectToMyCoords(grant, grantBounds);
+                    Rect importBounds = new Rect();
+                    importButton.getDrawingRect(importBounds);
+                    browser.offsetDescendantRectToMyCoords(importButton, importBounds);
+                    assertTrue(grantBounds.top > 0);
+                    assertTrue(grantBounds.bottom < importBounds.top);
+                    assertFalse(importButton.isEnabled());
+                } finally {
+                    browser.close();
+                }
+            });
+        } finally {
+            if (hadRequestKey) prefs.edit().putBoolean("album_permission_requested", previousRequest).commit();
+            else prefs.edit().remove("album_permission_requested").commit();
         }
     }
 

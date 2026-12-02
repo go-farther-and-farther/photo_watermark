@@ -17,9 +17,9 @@ public class AlbumPhotosTest {
 
     @Test public void groupsRowsIntoAllPhotosFirstThenBucketsInRecencyOrder() {
         var rows = List.of(
-                row(1, "a.jpg", "image/jpeg", 200, 20, "10", "Camera"),
-                row(2, "b.heic", "image/heic", 150, 15, "20", "Screenshots"),
-                row(3, "c.jpg", "image/jpeg", 100, 10, "10", "Camera"),
+                row(1, "a.jpg", "image/jpeg", 200_000, 20, "10", "Camera"),
+                row(2, "b.heic", "image/heic", 150_000, 15, "20", "Screenshots"),
+                row(3, "c.jpg", "image/jpeg", 100_000, 10, "10", "Camera"),
                 row(4, "d.dng", "image/x-adobe-dng", 0, 5, "30", "Nikon"));
         var albums = AlbumPhotos.albums(rows);
         assertEquals(4, albums.size());
@@ -28,13 +28,28 @@ public class AlbumPhotosTest {
         assertEquals("全部照片", all.name());
         assertEquals(4, all.count());
         assertEquals(1, all.coverId());
-        // 桶保持首次出现顺序（行已按时间倒序），即按最近照片排序。
+        // 相册按各自的最新照片排序。
         assertEquals("10", albums.get(1).bucketId());
         assertEquals("Camera", albums.get(1).name());
         assertEquals(2, albums.get(1).count());
         assertEquals(1, albums.get(1).coverId());       // 封面取桶内最新一张
         assertEquals("20", albums.get(2).bucketId());
         assertEquals(4, albums.get(3).coverId());
+    }
+
+    @Test public void unorderedMediaRowsUseCaptureOrModificationTimeForAlbumCovers() {
+        var older = row(2, "old.jpg", "image/jpeg", 130_000, 300, "10", "Camera");
+        var fallback = row(5, "new.webp", "image/webp", 0, 155, "10", "Camera");
+        var screenshot = row(9, "screen.png", "image/png", 140_000, 700, "20", "Screenshots");
+        var outsideAlbum = row(11, "outside.jpg", "image/jpeg", 160_000, 0, "", "");
+        var albums = AlbumPhotos.albums(List.of(older, screenshot, fallback, outsideAlbum));
+        assertEquals(3, albums.size());
+        assertEquals(11, albums.get(0).coverId());
+        assertEquals(4, albums.get(0).count());
+        assertEquals("10", albums.get(1).bucketId());
+        assertEquals(5, albums.get(1).coverId());
+        assertEquals(2, albums.get(1).count());
+        assertEquals("20", albums.get(2).bucketId());
     }
 
     @Test public void fallsBackToModifiedTimeAndPlaceholderAlbumName() {

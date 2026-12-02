@@ -23,6 +23,7 @@ import android.os.CancellationSignal;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextUtils;
@@ -183,6 +184,7 @@ public final class MainActivity extends Activity {
     private SettingsPage settingsPage;
     private FolderBrowserPage folderBrowser;
     private int folderImportRequest;
+    private boolean requestingMediaPermission;
     private LinearLayout fullscreenTonePage;
     private LinearLayout fullscreenToneHost;
     private ImageView fullscreenTonePreview;
@@ -319,6 +321,12 @@ public final class MainActivity extends Activity {
         out.putFloatArray("tile_crops", crops);
         savePreferences();
         super.onSaveInstanceState(out);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (folderBrowser != null && !requestingMediaPermission) folderBrowser.onMediaPermissionResult();
     }
 
     @Override
@@ -1279,7 +1287,7 @@ public final class MainActivity extends Activity {
     private void pickPhotos(int request) {
         new AlertDialog.Builder(this)
                 .setTitle("选择照片")
-                .setItems(new String[]{"照片浏览 · 文件夹 / RAW", "相册 · JPEG / PNG", "文件 · RAW / JPEG / PNG"},
+                .setItems(new String[]{"照片浏览 · 文件夹 / RAW", "相册 · 系统选择器", "文件 · RAW / 图片"},
                         (dialog, item) -> {
                             switch (item) {
                                 case 0 -> openFolderBrowser(request, null);
@@ -1310,12 +1318,32 @@ public final class MainActivity extends Activity {
 
     /** 相册页需要读系统媒体库；弹窗结果由 onRequestPermissionsResult 交回页面。 */
     private void requestMediaPermissionForBrowser() {
-        requestPermissions(FolderBrowserPage.mediaPermissions(), REQUEST_MEDIA_PERMISSION);
+        if (requestingMediaPermission) return;
+        String[] permissions = FolderBrowserPage.mediaPermissions();
+        SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        boolean canAskAgain = false;
+        for (String permission : permissions) canAskAgain |= shouldShowRequestPermissionRationale(permission);
+        if (prefs.getBoolean(FolderBrowserPage.MEDIA_PERMISSION_REQUESTED, false) && !canAskAgain) {
+            Intent settings = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null));
+            try {
+                startActivity(settings);
+            } catch (ActivityNotFoundException missing) {
+                Toast.makeText(this, "请在系统设置中允许访问照片", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        prefs.edit().putBoolean(FolderBrowserPage.MEDIA_PERMISSION_REQUESTED, true).apply();
+        requestingMediaPermission = true;
+        requestPermissions(permissions, REQUEST_MEDIA_PERMISSION);
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        if (request == REQUEST_MEDIA_PERMISSION) folderBrowser.onMediaPermissionResult();
+        if (request == REQUEST_MEDIA_PERMISSION) {
+            requestingMediaPermission = false;
+            folderBrowser.onMediaPermissionResult();
+        }
     }
 
     private void closeFolderBrowser() {
@@ -1368,9 +1396,6 @@ public final class MainActivity extends Activity {
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(includeRaw ? "*/*" : "image/*")
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, request != REPLACE_PHOTO);
-        if (!includeRaw) {
-            documents.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png"});
-        }
         try {
             startActivityForResult(documents, request);
         } catch (ActivityNotFoundException error) {

@@ -1,18 +1,23 @@
 package org.photowatermark.android;
 
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.CancellationSignal;
 
 import androidx.exifinterface.media.ExifInterface;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.junit.Test;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -23,6 +28,41 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class GalleryExportTest {
+    @Test
+    public void supportedWebpUsesTheSharedImportDecoder() throws IOException {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File source = File.createTempFile("watermark_webp_", ".webp", context.getCacheDir());
+        try {
+            // 5×3 的合成无损 WebP 色块。
+            Files.write(source.toPath(), Base64.getDecoder().decode(
+                    "UklGRh4AAABXRUJQVlA4TBEAAAAvBIAAAAdQlCKXov+BiOh/AAA="));
+            try (PhotoLibrary.Photo photo = PhotoLibrary.read(context.getContentResolver(),
+                    Uri.fromFile(source), 256, RawDevelop.NONE)) {
+                assertEquals(5, photo.bitmap().getWidth());
+                assertEquals(3, photo.bitmap().getHeight());
+            }
+        } finally {
+            Files.deleteIfExists(source.toPath());
+        }
+    }
+
+    @Test
+    public void mediaStoreAlbumQueryReturnsAppOwnedImage() throws IOException {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        ContentResolver resolver = context.getContentResolver();
+        Bitmap bitmap = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888);
+        Uri source = null;
+        try {
+            source = PhotoLibrary.saveImage(resolver, bitmap, "自动测试_相册查询", ExportOptions.DEFAULT, Map.of());
+            long id = ContentUris.parseId(source);
+            assertTrue(AlbumMediaSource.photos(resolver, null, new CancellationSignal()).stream()
+                    .anyMatch(row -> row.id() == id));
+        } finally {
+            bitmap.recycle();
+            remove(resolver, source);
+        }
+    }
+
     @Test
     public void rawOrientationCorrectsPixelsBeforeWatermarkRendering() {
         Bitmap horizontal = Bitmap.createBitmap(80, 48, Bitmap.Config.ARGB_8888);

@@ -22,6 +22,7 @@ import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.text.TextUtils;
 import android.text.format.Formatter;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -34,6 +35,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -61,6 +63,7 @@ final class FolderBrowserPage extends LinearLayout {
     private static final int WHITE = 0xffffffff;
     // 与 Activity.getPreferences 同一个文件，记住上次停留的标签页。
     private static final String PREFS = "MainActivity";
+    static final String MEDIA_PERMISSION_REQUESTED = "album_permission_requested";
     private record Folder(String id, String label) {}
     private enum Mode { ALBUM, FOLDER }
 
@@ -71,7 +74,7 @@ final class FolderBrowserPage extends LinearLayout {
     private final EnumMap<FolderPhotos.Filter, Button> filters = new EnumMap<>(FolderPhotos.Filter.class);
     private final Runnable requestMediaPermission;
     private final LinearLayout welcome;
-    private final LinearLayout permissionCard;
+    private final ScrollView permissionCard;
     private final FrameLayout albumWrap;
     private final GridView albumGrid;
     private final AlbumAdapter albumAdapter = new AlbumAdapter();
@@ -159,24 +162,27 @@ final class FolderBrowserPage extends LinearLayout {
         body.addView(welcome, matchParent());
 
         // 相册页无权限时的引导卡片，文件夹页不受影响。
-        permissionCard = column();
-        permissionCard.setGravity(Gravity.CENTER);
-        permissionCard.setPadding(dp(24), 0, dp(24), 0);
+        permissionCard = new ScrollView(context);
+        permissionCard.setFillViewport(true);
+        LinearLayout permissionContent = column();
+        permissionContent.setGravity(Gravity.CENTER);
+        permissionContent.setPadding(dp(24), dp(12), dp(24), dp(12));
         PhotoIcon photoIcon = new PhotoIcon(context, ACCENT);
-        permissionCard.addView(photoIcon, new LayoutParams(dp(88), dp(88)));
+        permissionContent.addView(photoIcon, new LayoutParams(dp(88), dp(88)));
         TextView deniedTitle = text("无法读取系统相册", 19, INK);
         deniedTitle.setGravity(Gravity.CENTER);
         deniedTitle.setTypeface(null, Typeface.BOLD);
-        permissionCard.addView(deniedTitle, spaced(-1, 24));
+        permissionContent.addView(deniedTitle, spaced(-2, 24));
         TextView deniedHint = text("需要「照片和视频」权限，才能在这里看到手机里的全部照片。\n也可以切到「文件夹」页浏览已授权目录。", 13, MUTED);
         deniedHint.setGravity(Gravity.CENTER);
-        permissionCard.addView(deniedHint, spaced(-2, 12));
+        permissionContent.addView(deniedHint, spaced(-2, 12));
         Button grant = button("去授权", 14, WHITE, requestMediaPermission);
         grant.setContentDescription("去授权");
         grant.setBackground(shape(ACCENT, ACCENT, 22));
         LayoutParams grantParams = new LayoutParams(dp(144), dp(48));
         grantParams.topMargin = dp(20);
-        permissionCard.addView(grant, grantParams);
+        permissionContent.addView(grant, grantParams);
+        permissionCard.addView(permissionContent, new ScrollView.LayoutParams(-1, -2));
         body.addView(permissionCard, matchParent());
 
         // 相册一级：相册卡片列表（封面 + 名称 + 张数）。
@@ -294,7 +300,9 @@ final class FolderBrowserPage extends LinearLayout {
             albumName = "";
         }
         setVisibility(VISIBLE);
+        updateFooter();
         showCurrent();
+        requestFirstAlbumAccess();
     }
 
     void choose(Uri uri) {
@@ -372,9 +380,16 @@ final class FolderBrowserPage extends LinearLayout {
         if (picked != null) for (Uri item : picked) selection.toggle(item);
     }
 
-    /** 系统权限弹窗回来后重新评估相册页。 */
+    /** 权限申请或从系统设置回来后重新评估相册页。 */
     void onMediaPermissionResult() {
         if (getVisibility() == VISIBLE && mode == Mode.ALBUM) showCurrent();
+    }
+
+    private void requestFirstAlbumAccess() {
+        if (mode == Mode.ALBUM && !mediaGranted() && !getContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(MEDIA_PERMISSION_REQUESTED, false)) {
+            requestMediaPermission.run();
+        }
     }
 
     /** 按系统版本给出要申请的权限；34+ 带上部分授权（用户只选部分照片）。 */
@@ -450,19 +465,18 @@ final class FolderBrowserPage extends LinearLayout {
                     albumMessage.setVisibility(found.isEmpty() ? VISIBLE : GONE);
                     albumAdapter.notifyDataSetChanged();
                 });
-            } catch (SecurityException revoked) {
-                // 授权在浏览中途被收回时退回引导卡片。
-                main.post(() -> {
-                    if (listing != pending) return;
-                    albumLoading.setVisibility(GONE);
-                    showPermissionCard();
-                });
             } catch (IOException | RuntimeException error) {
+                if (pending.isCanceled()) return;
+                Log.w("FolderBrowserPage", "无法查询相册列表", error);
                 main.post(() -> {
                     if (listing != pending) return;
                     albumLoading.setVisibility(GONE);
-                    albumMessage.setText("无法读取系统相册，可稍后重试");
-                    albumMessage.setVisibility(VISIBLE);
+                    if (error instanceof SecurityException && !mediaGranted()) {
+                        showPermissionCard();
+                    } else {
+                        albumMessage.setText("无法读取系统相册，可稍后重试");
+                        albumMessage.setVisibility(VISIBLE);
+                    }
                 });
             }
         });
@@ -503,18 +517,18 @@ final class FolderBrowserPage extends LinearLayout {
                     message.setText(found.isEmpty() ? "这个相册没有照片" : "");
                     refresh();
                 });
-            } catch (SecurityException revoked) {
-                main.post(() -> {
-                    if (listing != pending) return;
-                    loading.setVisibility(GONE);
-                    showPermissionCard();
-                });
             } catch (IOException | RuntimeException error) {
+                if (pending.isCanceled()) return;
+                Log.w("FolderBrowserPage", "无法查询相册内的照片", error);
                 main.post(() -> {
                     if (listing != pending) return;
                     loading.setVisibility(GONE);
-                    message.setText("无法读取这个相册");
-                    refresh();
+                    if (error instanceof SecurityException && !mediaGranted()) {
+                        showPermissionCard();
+                    } else {
+                        message.setText("无法读取这个相册");
+                        refresh();
+                    }
                 });
             }
         });
@@ -597,6 +611,7 @@ final class FolderBrowserPage extends LinearLayout {
         inAlbum = false;
         saveLastTab();
         showCurrent();
+        requestFirstAlbumAccess();
     }
 
     private void saveLastTab() {
@@ -657,7 +672,7 @@ final class FolderBrowserPage extends LinearLayout {
             button.setTextColor(selected ? ACCENT : INK);
             button.setBackground(shape(selected ? SELECTED : CANVAS, selected ? ACCENT : BORDER, 13));
         });
-        // 相册页排序固定时间降序（查询里排好），只有文件夹页提供排序菜单。
+        // 相册页固定按时间降序，只有文件夹页提供排序菜单。
         boolean folderMode = mode == Mode.FOLDER;
         sort.setText(folderMode ? order.label : "时间 ↓");
         sort.setEnabled(folderMode);

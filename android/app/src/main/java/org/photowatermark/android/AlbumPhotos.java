@@ -1,13 +1,14 @@
 package org.photowatermark.android;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * 相册页纯逻辑：把媒体库查询行分组成相册、映射成可筛选的照片条目。
- * 行假定已按拍摄时间倒序（AlbumMediaSource 的 SQL 保证），因此封面直接取每桶第一行。
+ * 不依赖媒体提供方的返回顺序。
  */
 final class AlbumPhotos {
     private AlbumPhotos() {}
@@ -26,25 +27,35 @@ final class AlbumPhotos {
         return row.taken() > 0 ? row.taken() : row.modified() * 1000;
     }
 
-    /** 全部行分组成相册：第一项「全部照片」，其余保持首次出现顺序（即按最近照片排序）。 */
+    /** 第一项为「全部照片」，其余相册按各自的最新封面排序。 */
     static List<Album> albums(List<Row> rows) {
-        Map<String, Album> buckets = new LinkedHashMap<>();
+        Map<String, Album> buckets = new HashMap<>();
+        Row newest = null;
         for (Row row : rows) {
+            long time = photoTime(row);
+            if (newest == null || isNewer(time, row.id(), photoTime(newest), newest.id())) newest = row;
+            // 没有桶 ID 的照片仍进「全部照片」，避免生成另一个跳到全部照片的入口。
+            if (row.bucketId() == null || row.bucketId().isEmpty()) continue;
             Album current = buckets.get(row.bucketId());
             if (current == null) {
-                buckets.put(row.bucketId(), new Album(row.bucketId(), albumName(row), 1, row.id(), photoTime(row)));
+                buckets.put(row.bucketId(), new Album(row.bucketId(), albumName(row), 1, row.id(), time));
             } else {
-                buckets.put(row.bucketId(), new Album(current.bucketId(), current.name(),
-                        current.count() + 1, current.coverId(), current.coverTime()));
+                boolean newCover = isNewer(time, row.id(), current.coverTime(), current.coverId());
+                buckets.put(row.bucketId(), new Album(current.bucketId(), newCover ? albumName(row) : current.name(),
+                        current.count() + 1, newCover ? row.id() : current.coverId(),
+                        newCover ? time : current.coverTime()));
             }
         }
-        ArrayList<Album> result = new ArrayList<>();
-        if (!rows.isEmpty()) {
-            Row newest = rows.get(0);
-            result.add(new Album(ALL_BUCKET, "全部照片", rows.size(), newest.id(), photoTime(newest)));
+        ArrayList<Album> result = new ArrayList<>(buckets.values());
+        result.sort(Comparator.comparingLong(Album::coverTime).thenComparingLong(Album::coverId).reversed());
+        if (newest != null) {
+            result.add(0, new Album(ALL_BUCKET, "全部照片", rows.size(), newest.id(), photoTime(newest)));
         }
-        result.addAll(buckets.values());
         return result;
+    }
+
+    private static boolean isNewer(long time, long id, long otherTime, long otherId) {
+        return time > otherTime || (time == otherTime && id > otherId);
     }
 
     /** 相册名缺失或空白时显示占位名。 */
