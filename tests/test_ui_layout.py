@@ -759,6 +759,72 @@ def test_grade_settings_expose_and_save_raw_highlight_recovery(root, monkeypatch
     assert ('基础设置', 'RAW高光恢复', '否') in saved_items
 
 
+def test_main_window_drags_preview_watermark_and_saves_quick_grade(display, tmp_path, monkeypatch):
+    import tkinter as tk
+    from tkinter import ttk
+    from PIL import Image
+    import photo_watermark as pw
+    from quick_grade_panel import QuickGradePanel
+
+    source = tmp_path / '预览.png'
+    Image.new('RGB', (640, 420), '#264876').save(source)
+    writes, templates = [], []
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: str(source))
+    monkeypatch.setattr(pw, 'read_exif', lambda _: {})
+    monkeypatch.setattr(pw, 'DEFAULT_STYLE', 'transparent')
+    monkeypatch.setattr(pw, 'DEFAULT_TEXT', 'Photo')
+    monkeypatch.setattr(pw, 'TRANSPARENT_POSITION', 'bottom-right')
+    monkeypatch.setattr(pw, 'GRADE_TEMPLATE', pw.color_grade.OFF_TEMPLATE)
+    monkeypatch.setattr(pw, 'GRADE_TEMPLATES', {})
+    monkeypatch.setattr(pw, 'update_ini_value', lambda *value: writes.append(value) or True)
+    monkeypatch.setattr(pw.color_grade, 'save_template',
+                        lambda _, name, params: templates.append((name, dict(params))))
+    layers = {}
+    pw.render_preview(str(source), ['transparent'], custom_text='Photo', _preview_layers=layers)
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+
+    def inspect(win):
+        try:
+            canvas = next(w for w in walk(win) if isinstance(w, tk.Canvas)
+                          and '_move_watermark_drag' in w.bind('<B1-Motion>'))
+            reset = next(w for w in walk(win) if isinstance(w, ttk.Button) and w.cget('text') == '恢复右下')
+            deadline = time.monotonic() + 5
+            while not reset.winfo_ismapped() and time.monotonic() < deadline:
+                win.update()
+                time.sleep(.02)
+            assert reset.winfo_ismapped()
+            left, top, right, bottom = canvas.bbox(canvas.find_all()[0])
+            x0, y0, x1, y1 = layers['bounds']
+            x = round(left + (x0 + x1) / 2 * (right - left) / 640)
+            y = min(bottom - 2, round(top + (y0 + y1) / 2 * (bottom - top) / 420))
+            canvas.event_generate('<ButtonPress-1>', x=x, y=y)
+            canvas.event_generate('<B1-Motion>', x=x - 60, y=y - 40)
+            canvas.event_generate('<ButtonRelease-1>', x=x - 60, y=y - 40)
+            assert isinstance(pw.TRANSPARENT_POSITION, tuple)
+            assert pw.TRANSPARENT_POSITION[0] < 1 and pw.TRANSPARENT_POSITION[1] < 1
+            assert ('半透明水印', '位置', pw.watermark_position_setting(pw.TRANSPARENT_POSITION)) in writes
+
+            next(w for w in walk(win) if isinstance(w, ttk.Button) and w.cget('text') == '快捷调色').invoke()
+            win.update_idletasks()
+            panel = next(w for w in walk(win) if isinstance(w, QuickGradePanel))
+            assert panel.winfo_ismapped()
+            exposure = next(w for w in walk(panel) if isinstance(w, ttk.Scale))
+            exposure.set(-.75)
+            assert pw.GRADE_TEMPLATES[pw.GRADE_TEMPLATE]['exposure'] == -.75
+            exposure.event_generate('<ButtonRelease-1>')
+            assert templates == [('当前调色', {'exposure': -.75})]
+            assert ('基础设置', '调色模板', '当前调色') in writes
+        finally:
+            win.destroy()
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
+    pw.select_paths_gui()
+
+
 # ---------- 预览照片选择与提示（选 RAW 不再静默回退示例图） ----------
 
 def test_pick_preview_photo_prefers_supported_files(tmp_path):
