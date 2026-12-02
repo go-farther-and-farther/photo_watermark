@@ -2,6 +2,7 @@ package org.photowatermark.android;
 
 import android.content.ContentResolver;
 import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
@@ -11,6 +12,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 
 final class NativeRaw {
@@ -73,6 +75,30 @@ final class NativeRaw {
         }
     }
 
+    static Bitmap thumbnail(ContentResolver resolver, Uri uri, int edge, CancellationSignal signal)
+            throws IOException {
+        if (!AVAILABLE) return null;
+        byte[] jpeg;
+        try (ParcelFileDescriptor descriptor = resolver.openFileDescriptor(uri, "r", signal)) {
+            if (descriptor == null || descriptor.getStatSize() <= 0) return null;
+            long handle = open(descriptor.getFd(), new int[2]);
+            if (handle == 0) return null;
+            try {
+                signal.throwIfCanceled();
+                jpeg = embeddedJpeg(handle);
+            } finally {
+                close(handle);
+            }
+        }
+        if (jpeg == null) return null;
+        signal.throwIfCanceled();
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(jpeg)),
+                (decoder, info, source) -> {
+                    int[] size = WatermarkRules.fitInside(info.getSize().getWidth(), info.getSize().getHeight(), edge);
+                    decoder.setTargetSize(size[0], size[1]);
+                });
+    }
+
     private static Developed readDescriptor(ParcelFileDescriptor descriptor, TargetSize selector,
                                             RawDevelop develop) throws IOException {
         int[] source = new int[2];
@@ -121,6 +147,7 @@ final class NativeRaw {
     }
 
     private static native long open(int fd, int[] dimensions) throws IOException;
+    private static native byte[] embeddedJpeg(long handle) throws IOException;
     private static native boolean multipliers(long handle, float[] out);
     private static native void develop(long handle, Bitmap output, boolean halfSize, float exposure,
                                        float[] userMul, boolean recoverHighlights) throws IOException;

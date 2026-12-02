@@ -21,6 +21,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -54,9 +55,11 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -80,6 +83,7 @@ public final class MainActivity extends Activity {
     private static final int PICK_PHOTOS = 1;
     private static final int REPLACE_PHOTO = 2;
     static final int APPEND_PHOTOS = 3;
+    private static final int PICK_FOLDER_ROOT = 4;
     private static final int MAX_SELECTION = 50;
     private static final int PREVIEW_EDGE = 1440;
     static final int INK = 0xff23212a;
@@ -176,6 +180,8 @@ public final class MainActivity extends Activity {
     private LinearLayout editorPage;
     private LinearLayout editorDock;
     private SettingsPage settingsPage;
+    private FolderBrowserPage folderBrowser;
+    private int folderImportRequest;
     private LinearLayout fullscreenTonePage;
     private LinearLayout fullscreenToneHost;
     private ImageView fullscreenTonePreview;
@@ -252,6 +258,12 @@ public final class MainActivity extends Activity {
         updateSelectionControls();
         setExportStatus(importStatus != null ? importStatus : "");
         schedulePreview(true);
+        if (saved != null) {
+            int request = saved.getInt("folder_request");
+            if (request == PICK_PHOTOS || request == APPEND_PHOTOS) {
+                openFolderBrowser(request, saved.getBundle("folder_state"));
+            }
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -288,6 +300,10 @@ public final class MainActivity extends Activity {
         out.putParcelableArrayList("selected", new ArrayList<>(selected));
         out.putInt("index", photoIndex);
         out.putString("replace_tile", replaceTile);
+        if (folderImportRequest != 0) {
+            out.putInt("folder_request", folderImportRequest);
+            out.putBundle("folder_state", folderBrowser.save());
+        }
         float[] crops = new float[selected.size() * 4];
         for (int i = 0; i < selected.size(); i++) {
             CollageLayout.Crop crop = tileCrops.get(selected.get(i));
@@ -518,6 +534,10 @@ public final class MainActivity extends Activity {
                 this::closeSettings, this::changeToneMode, this::changeExportOptions);
         settingsPage.setVisibility(View.GONE);
         screen.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
+        folderBrowser = new FolderBrowserPage(this, this::goBackInFolderBrowser,
+                this::requestFolderRoot, this::importFromFolderBrowser);
+        folderBrowser.setVisibility(View.GONE);
+        screen.addView(folderBrowser, new FrameLayout.LayoutParams(-1, -1));
         mountTonePanel();
         page.requestFocus();
     }
@@ -1118,7 +1138,9 @@ public final class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
-        if (settingsPage.getVisibility() == View.VISIBLE) {
+        if (folderImportRequest != 0) {
+            goBackInFolderBrowser();
+        } else if (settingsPage.getVisibility() == View.VISIBLE) {
             closeSettings();
         } else if (fullscreenToneOpen()) {
             closeFullscreenTone();
@@ -1255,14 +1277,57 @@ public final class MainActivity extends Activity {
     private void pickPhotos(int request) {
         new AlertDialog.Builder(this)
                 .setTitle("选择照片")
-                .setItems(new String[]{"相册 · JPEG / PNG", "文件 · RAW / JPEG / PNG"}, (dialog, item) -> {
-                    if (item == 0) {
-                        pickFromGallery(request);
-                    } else {
-                        pickFromFiles(true, request);
-                    }
-                })
+                .setItems(new String[]{"照片浏览 · 文件夹 / RAW", "相册 · JPEG / PNG", "文件 · RAW / JPEG / PNG"},
+                        (dialog, item) -> {
+                            switch (item) {
+                                case 0 -> openFolderBrowser(request, null);
+                                case 1 -> pickFromGallery(request);
+                                default -> pickFromFiles(true, request);
+                            }
+                        })
                 .show();
+    }
+
+    private void openFolderBrowser(int request, Bundle state) {
+        if (exportCancellation != null) return;
+        dismissSignatureKeyboard();
+        setOriginalPreview(false);
+        int maxPhotos = collageMode ? CollageLayout.MAX_PHOTOS : MAX_SELECTION;
+        boolean append = request == APPEND_PHOTOS;
+        int limit = append ? Math.max(0, maxPhotos - selected.size()) : maxPhotos;
+        String saved = getPreferences(MODE_PRIVATE).getString("photo_folder_tree", "");
+        Uri tree = saved.isEmpty() ? null : Uri.parse(saved);
+        folderImportRequest = request;
+        editorPage.setVisibility(View.INVISIBLE);
+        folderBrowser.open(tree, limit, append ? selected : List.of(), state);
+    }
+
+    private void goBackInFolderBrowser() {
+        if (!folderBrowser.goUp()) closeFolderBrowser();
+    }
+
+    private void closeFolderBrowser() {
+        folderImportRequest = 0;
+        folderBrowser.hide();
+        editorPage.setVisibility(View.VISIBLE);
+    }
+
+    private void importFromFolderBrowser(List<Uri> photos) {
+        int request = folderImportRequest;
+        closeFolderBrowser();
+        if (request != 0) importPhotos(request, photos);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void requestFolderRoot() {
+        Intent request = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        try {
+            startActivityForResult(request, PICK_FOLDER_ROOT);
+        } catch (ActivityNotFoundException missing) {
+            Toast.makeText(this, "这台设备没有可用的文件夹选择器", Toast.LENGTH_SHORT).show();
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -1306,6 +1371,21 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_FOLDER_ROOT) {
+            if (folderImportRequest != 0 && result == RESULT_OK && data != null) {
+                Uri tree = data.getData();
+                if (tree != null && "content".equals(tree.getScheme()) && DocumentsContract.isTreeUri(tree)) {
+                    try {
+                        getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        getPreferences(MODE_PRIVATE).edit().putString("photo_folder_tree", tree.toString()).apply();
+                    } catch (SecurityException ignored) {
+                        // 提供方可能只给临时授权，本次仍尝试打开。
+                    }
+                    folderBrowser.choose(tree);
+                }
+            }
+            return;
+        }
         if (request == REPLACE_PHOTO) {
             String target = replaceTile;
             replaceTile = null;
@@ -1343,9 +1423,11 @@ public final class MainActivity extends Activity {
         } else if (data.getData() != null) {
             photos.add(data.getData());
         }
-        if (photos.isEmpty()) {
-            return;
-        }
+        importPhotos(request, photos);
+    }
+
+    private void importPhotos(int request, Collection<Uri> photos) {
+        if (photos.isEmpty()) return;
         CollageUndo.State<Uri> snapshot = request == APPEND_PHOTOS ? collageState() : null;
         if (request == PICK_PHOTOS) {
             collageUndo.clear();
@@ -2042,6 +2124,7 @@ public final class MainActivity extends Activity {
         invalidatePreview();
         preview.removeCallbacks(developTask);
         thumbnailStrip.close();
+        folderBrowser.close();
         if (exportCancellation != null) {
             exportCancellation.set(true);
         }
