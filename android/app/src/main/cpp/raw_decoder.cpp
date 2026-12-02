@@ -196,3 +196,28 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_photowatermark_android_NativeRaw_close(JNIEnv*, jclass, jlong handle) {
     delete reinterpret_cast<RawFile*>(handle);
 }
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_org_photowatermark_android_NativeRaw_embeddedJpeg(JNIEnv* env, jclass, jlong handle) {
+    try {
+        auto& raw = reinterpret_cast<RawFile*>(handle)->raw;
+        if (raw.unpack_thumb() != LIBRAW_SUCCESS) return nullptr;
+        int result = LIBRAW_SUCCESS;
+        std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)>
+                image(raw.dcraw_make_mem_thumb(&result), &LibRaw::dcraw_clear_mem);
+        // 缩略图只取相机内嵌的 JPEG，不启动传感器解包与显影。
+        if (result != LIBRAW_SUCCESS || !image || image->type != LIBRAW_IMAGE_JPEG
+                || image->data_size == 0 || image->data_size > 16U * 1024 * 1024) return nullptr;
+        const auto length = static_cast<jsize>(image->data_size);
+        jbyteArray jpeg = env->NewByteArray(length);
+        if (jpeg != nullptr) {
+            env->SetByteArrayRegion(jpeg, 0, length, reinterpret_cast<const jbyte*>(image->data));
+        }
+        return jpeg;
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    } catch (...) {
+        fail(env, "java/io/IOException", "无法读取 RAW 内嵌预览");
+        return nullptr;
+    }
+}

@@ -1,10 +1,11 @@
-# 照片水印安卓版 1.0.0
+# 照片水印安卓版 1.0.1
 
 开发预览，支持 Android 10 及以上。一次可选最多 50 张照片，逐张预览并批量导出。选图时可选择相册，或从文件导入 JPEG、PNG 和系统可读取的相机 RAW。成品保存到系统相册的「照片水印」，保存后可以打开系统分享面板。签名和编辑、导出设置保存在设备本机。
 
 ## 编辑
 
 - 可以从空画布直接选图。顶部切换水印、拼图和执行保存，底部「设置」打开独立页面，修改即时保存，返回后继续当前工具。拼图布局和水印样式可横滑查看示意卡片。
+- 选图菜单中的「照片浏览」可以在授权目录及其子目录中浏览照片，支持 RAW、JPEG / PNG 筛选，按时间、名称或大小排序，并跨目录多选。系统允许长期授权时会记住最近一次选择的文件夹。相册和系统文件选择器也可直接使用。
 - 逐张导出有白底参数条、品牌字标、模糊边框、半透明文字、纯色边框、艺术字体、自定义文字和无水印。半透明文字、艺术字体和自定义文字支持九个位置、字号、颜色、不透明度、字体和内容选择。自定义文字默认只显示自己输入的文字，纯色边框可切换深浅。
 - 「取色参数卡」从照片下缘取色，将已有的焦距、光圈、快门和 ISO 分开显示，并可同时排入机身名与签名。
 - 「徕卡参数卡」使用浅色底板和红色圆标，拍摄参数可使用 LG1056 字体。两端使用同一份可选本地素材。
@@ -33,7 +34,7 @@
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_1.0.0.apk`。首次构建需要访问 Gradle、Maven 和 LibRaw 下载站。CMake 会校验 LibRaw 下载的 SHA‑256，也可读取 `android/build/raw-deps/LibRaw-0.22.3.tar.gz` 中的同一份归档。SDK 自带的 NDK 不完整时，用项目属性 `rawNdkPath` 指向完整的一份（如 `build/raw-deps/android-ndk-r28c`）；路径含空格时不要写成 `-DrawNdkPath=...`，改用环境变量 `ORG_GRADLE_PROJECT_rawNdkPath` 传入。
+调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_1.0.1.apk`。首次构建需要访问 Gradle、Maven 和 LibRaw 下载站。CMake 会校验 LibRaw 下载的 SHA‑256，也可读取 `android/build/raw-deps/LibRaw-0.22.3.tar.gz` 中的同一份归档。SDK 自带的 NDK 不完整时，用项目属性 `rawNdkPath` 指向完整的一份（如 `build/raw-deps/android-ndk-r28c`）；路径含空格时不要写成 `-DrawNdkPath=...`，改用环境变量 `ORG_GRADLE_PROJECT_rawNdkPath` 传入。
 
 APK 内置 LibRaw 0.22.3，采用 CDDL 1.0，许可与归属见 `assets/licenses/libraw/`。对应源码为 [LibRaw 0.22.3 原始发布包](https://www.libraw.org/data/LibRaw-0.22.3.tar.gz)，本项目用 JNI 接入该版本。
 

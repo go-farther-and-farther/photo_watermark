@@ -61,7 +61,7 @@ public class EditorScreenTest {
                 assertFalse(control(root, "照片水印预览").isShown());
                 assertTrue(control(root, "调色面板样式").performClick());
             });
-            chooseToneMode(instrumentation, "钉住加高");
+            chooseDialogItem(instrumentation, "钉住加高");
             instrumentation.runOnMainSync(() -> {
                 editor.onBackPressed();
                 assertOnlyPanel(root, EditorTool.FILTER);
@@ -69,7 +69,7 @@ public class EditorScreenTest {
                 assertTrue(control(root, "导出设置").performClick());
                 assertTrue(control(root, "调色面板样式").performClick());
             });
-            chooseToneMode(instrumentation, "全屏调色页");
+            chooseDialogItem(instrumentation, "全屏调色页");
             instrumentation.runOnMainSync(() -> {
                 editor.onBackPressed();
                 assertTrue(control(root, "调色预览").isShown());
@@ -85,7 +85,7 @@ public class EditorScreenTest {
         }
     }
 
-    private static void chooseToneMode(Instrumentation instrumentation, String label) {
+    private static void chooseDialogItem(Instrumentation instrumentation, String label) {
         instrumentation.waitForIdleSync();
         AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
         assertNotNull(root);
@@ -159,6 +159,32 @@ public class EditorScreenTest {
         } finally {
             if (output != null && output != source) output.recycle();
             source.recycle();
+        }
+    }
+
+    @Test
+    public void photoBrowserWithoutGrantShowsFolderPromptAndReturnsToEditor() {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        String previous = prefs.getString("photo_folder_tree", null);
+        prefs.edit().remove("photo_folder_tree").commit();
+        MainActivity editor = (MainActivity) instrumentation.startActivitySync(new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            View root = editor.findViewById(android.R.id.content);
+            instrumentation.runOnMainSync(() -> assertTrue(control(root, "从画布选择照片").performClick()));
+            chooseDialogItem(instrumentation, "照片浏览 · 文件夹 / RAW");
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(control(root, "选择文件夹").isShown());
+                assertFalse(control(root, "照片水印预览").isShown());
+                editor.onBackPressed();
+                assertTrue(control(root, "照片水印预览").isShown());
+            });
+        } finally {
+            instrumentation.runOnMainSync(editor::finish);
+            instrumentation.waitForIdleSync();
+            prefs.edit().putString("photo_folder_tree", previous).commit();
         }
     }
 

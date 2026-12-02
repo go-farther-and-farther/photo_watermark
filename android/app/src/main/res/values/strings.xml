@@ -28,5 +28,9 @@
     <string name="watermark_text_size">文字大小 %1$d%%</string>
     <string name="settings_quality_percent">%1$d%%</string>
     <string name="settings_back_glyph">‹</string>
+    <string name="browser_selected">已选 %1$d 张</string>
+    <string name="browser_import">导入 %1$d 张</string>
+    <string name="browser_limit">本次最多可选 %1$d 张</string>
+    <string name="browser_file_detail">%1$s · %2$s</string>
     <string name="app_version">版本 %1$s</string>
 </resources>
