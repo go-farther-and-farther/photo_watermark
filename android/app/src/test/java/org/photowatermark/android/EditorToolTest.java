@@ -32,4 +32,11 @@ public class EditorToolTest {
         assertEquals(92, EditorTool.panelHeight(840, 92));
         assertEquals(0, EditorTool.panelHeight(840, 0));
     }
+
+    @Test
+    public void textToolsFitTheApprovedPhoneLayoutAndLeaveRoomOnShortScreens() {
+        assertEquals(216, EditorTool.textPanelHeight(744, 320));
+        assertEquals(120, EditorTool.textPanelHeight(360, 260));
+        assertEquals(92, EditorTool.textPanelHeight(744, 92));
+    }
 }

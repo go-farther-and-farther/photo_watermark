@@ -4,7 +4,9 @@ import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.os.CancellationSignal;
 
@@ -23,6 +25,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -277,6 +280,54 @@ public class GalleryExportTest {
                     assertEquals(Color.BLACK, result.getPixel(320, 240));
                 } finally {
                     result.recycle();
+                }
+            }
+        }
+    }
+
+    @Test
+    public void chineseSignaturePreviewMatchesExportForLandscapeAndPortrait() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        WatermarkRenderer renderer = new WatermarkRenderer(context.getAssets());
+        WatermarkText.Point point = new WatermarkText.Point(.32f, .72f);
+        for (int[] size : new int[][]{{640, 480}, {960, 1280}}) {
+            Bitmap input = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888);
+            input.eraseColor(Color.BLACK);
+            PhotoLibrary.Metadata metadata = new PhotoLibrary.Metadata("", "", "", Collections.emptyMap());
+            try (PhotoLibrary.Photo photo = new PhotoLibrary.Photo(input, metadata, (long) size[0] * size[1])) {
+                Bitmap previous = null;
+                try {
+                    for (WatermarkText.Font font : new WatermarkText.Font[]{
+                            WatermarkText.Font.MA_SHAN_ZHENG, WatermarkText.Font.LONG_CANG}) {
+                        WatermarkRenderer.TextOptions options = new WatermarkRenderer.TextOptions(
+                                WatermarkText.Position.CUSTOM, 100, false, 130,
+                                WatermarkText.Content.SIGNATURE, font, WatermarkText.Ink.WHITE,
+                                CardOptions.DEFAULT, point);
+                        WatermarkRenderer.Preview preview = renderer.renderPreview(photo, WatermarkRenderer.Style.ART,
+                                "风景如画", ColorAdjustments.DEFAULT, options);
+                        Bitmap output = renderer.render(photo, WatermarkRenderer.Style.ART,
+                                "风景如画", ColorAdjustments.DEFAULT, options);
+                        try {
+                            assertNotNull(preview.overlay());
+                            RectF bounds = new RectF();
+                            preview.overlay().customBounds(bounds, point);
+                            assertTrue(bounds.left > .2f * size[0] && bounds.right < .6f * size[0]);
+                            assertTrue(bounds.top > .55f * size[1] && bounds.bottom < .85f * size[1]);
+                            assertFalse(preview.bitmap().sameAs(output));
+                            preview.overlay().draw(new Canvas(preview.bitmap()), options.position(), point);
+                            assertTrue(preview.bitmap().sameAs(output));
+                            if (previous != null) assertFalse(previous.sameAs(output));
+                        } catch (AssertionError | RuntimeException failure) {
+                            output.recycle();
+                            throw failure;
+                        } finally {
+                            preview.bitmap().recycle();
+                        }
+                        if (previous != null) previous.recycle();
+                        previous = output;
+                    }
+                } finally {
+                    if (previous != null) previous.recycle();
                 }
             }
         }

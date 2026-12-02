@@ -4,7 +4,8 @@ final class WatermarkText {
     enum Position {
         TOP_LEFT("左上", 0f, 0f), TOP_CENTER("上方居中", .5f, 0f), TOP_RIGHT("右上", 1f, 0f),
         CENTER_LEFT("左侧居中", 0f, .5f), CENTER("正中央", .5f, .5f), CENTER_RIGHT("右侧居中", 1f, .5f),
-        BOTTOM_LEFT("左下", 0f, 1f), BOTTOM_CENTER("下方居中", .5f, 1f), BOTTOM_RIGHT("右下", 1f, 1f);
+        BOTTOM_LEFT("左下", 0f, 1f), BOTTOM_CENTER("下方居中", .5f, 1f), BOTTOM_RIGHT("右下", 1f, 1f),
+        CUSTOM("自定义", 1f, 1f);
 
         final String label;
         final float x;
@@ -14,6 +15,10 @@ final class WatermarkText {
             this.label = label;
             this.x = x;
             this.y = y;
+        }
+
+        Point point() {
+            return new Point(x, y);
         }
     }
 
@@ -31,7 +36,9 @@ final class WatermarkText {
     enum Font {
         DEFAULT("随样式", null), SANS("系统无衬线", null),
         PLAYFAIR("Playfair 斜体", "PlayfairDisplay-Italic.ttf"),
-        MONTSERRAT("Montserrat 斜体", "Montserrat-Italic.ttf");
+        MONTSERRAT("Montserrat 斜体", "Montserrat-Italic.ttf"),
+        MA_SHAN_ZHENG("马善政楷书", "signature-fonts/MaShanZheng-Regular.ttf"),
+        LONG_CANG("龙藏手写", "signature-fonts/LongCang-Regular.ttf");
 
         final String label;
         final String asset;
@@ -57,8 +64,30 @@ final class WatermarkText {
 
     record Lines(String title, String detail) {}
     record Anchor(float x, float firstLineY) {}
+    record Point(float x, float y) {}
+
+    // 相对坐标以扣除安全边距和文字尺寸后的可移动范围为基准。
+    record Travel(float inset, float width, float height) {
+        Point origin(Point point) {
+            Point p = bounded(point);
+            return new Point(inset + width * p.x(), inset + height * p.y());
+        }
+
+        Point move(Point start, float dx, float dy) {
+            return bounded(new Point(width > 0 ? start.x() + dx / width : start.x(),
+                    height > 0 ? start.y() + dy / height : start.y()));
+        }
+    }
 
     private WatermarkText() {}
+
+    static Point bounded(Point point) {
+        return new Point(unit(point.x()), unit(point.y()));
+    }
+
+    private static float unit(float value) {
+        return Float.isFinite(value) ? Math.max(0f, Math.min(1f, value)) : 1f;
+    }
 
     static Lines lines(Content content, boolean showCameraByDefault, String signature,
                        String camera, String parameters) {

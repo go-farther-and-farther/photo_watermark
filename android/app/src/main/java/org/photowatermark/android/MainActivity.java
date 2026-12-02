@@ -10,7 +10,9 @@ import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -39,8 +41,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -54,12 +54,12 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -126,6 +126,7 @@ public final class MainActivity extends Activity {
     private CollageLayout.Paper collagePaper = CollageLayout.Paper.LIGHT;
     private boolean fillTiles;
     private WatermarkText.Position textPosition = WatermarkText.Position.BOTTOM_RIGHT;
+    private WatermarkText.Point customTextPoint;
     private int textOpacity = 80;
     private int textScale = 100;
     private WatermarkText.Content textContent = WatermarkText.Content.DEFAULT;
@@ -187,7 +188,7 @@ public final class MainActivity extends Activity {
     private boolean requestingMediaPermission;
     private LinearLayout fullscreenTonePage;
     private LinearLayout fullscreenToneHost;
-    private ImageView fullscreenTonePreview;
+    private OverlayPreviewImage fullscreenTonePreview;
     private TextView fullscreenToneMessage;
     private Button fullscreenOriginal;
     private Button expandedOriginal;
@@ -199,13 +200,25 @@ public final class MainActivity extends Activity {
     private HorizontalScrollView styleStrip;
     private HorizontalScrollView templateStrip;
     private LinearLayout textOptions;
-    private Spinner positionPicker;
-    private Spinner textContentPicker;
-    private Spinner textFontPicker;
-    private Spinner textInkPicker;
+    private enum TextTab {
+        POSITION("位置"), FONT("字体"), APPEARANCE("外观");
+
+        private final String label;
+
+        TextTab(String label) {
+            this.label = label;
+        }
+    }
+    private TextTab textTab = TextTab.POSITION;
+    private final EnumMap<TextTab, Button> textTabs = new EnumMap<>(TextTab.class);
+    private final EnumMap<TextTab, View> textPages = new EnumMap<>(TextTab.class);
+    private final EnumMap<WatermarkText.Position, Button> textPositions = new EnumMap<>(WatermarkText.Position.class);
+    private final EnumMap<WatermarkText.Font, LinearLayout> fontCards = new EnumMap<>(WatermarkText.Font.class);
+    private final EnumMap<WatermarkText.Font, TextView> fontSamples = new EnumMap<>(WatermarkText.Font.class);
+    private Button textContentPicker;
+    private Button textInkPicker;
     private SeekBar opacitySlider;
     private SeekBar textSizeSlider;
-    private TextView opacityLabel;
     private CheckBox darkFrameOption;
     private LinearLayout orderActions;
     private Button moveEarlier;
@@ -349,6 +362,10 @@ public final class MainActivity extends Activity {
         collagePaper = readChoice(prefs, "paper", CollageLayout.Paper.values(), collagePaper);
         fillTiles = prefs.getBoolean("fill", false);
         textPosition = readChoice(prefs, "position", WatermarkText.Position.values(), textPosition);
+        if (prefs.contains("custom_text_x") && prefs.contains("custom_text_y")) {
+            customTextPoint = WatermarkText.bounded(new WatermarkText.Point(
+                    prefs.getFloat("custom_text_x", 1f), prefs.getFloat("custom_text_y", 1f)));
+        }
         textOpacity = prefs.getInt("opacity", textOpacity);
         textScale = Math.max(50, Math.min(160, prefs.getInt("text_scale", textScale)));
         textContent = readChoice(prefs, "text_content", WatermarkText.Content.values(), textContent);
@@ -410,6 +427,9 @@ public final class MainActivity extends Activity {
                 .putString("performance", performance.name()).putString("resolution", resolution.name())
                 .putString("format", format.name()).putInt("jpeg_quality", jpegQuality)
                 .putBoolean("keep_exif", keepExif);
+        if (customTextPoint != null) {
+            preferences.putFloat("custom_text_x", customTextPoint.x()).putFloat("custom_text_y", customTextPoint.y());
+        }
         Map<String, Integer> savedTone = tone.save();
         for (ToneControl control : ToneControl.values()) {
             if (!savedTone.containsKey(control.key)) preferences.remove(control.key);
@@ -608,12 +628,249 @@ public final class MainActivity extends Activity {
         signature.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                updateFontSamples();
                 updateExportButton();
                 schedulePreview(false);
             }
             @Override public void afterTextChanged(Editable text) {}
         });
-        panel.addView(signature, spaced(dp(48), 8));
+        panel.addView(signature, spaced(dp(42), 1));
+    }
+
+    private void addTextOptions(LinearLayout panel) {
+        textOptions = new LinearLayout(this);
+        textOptions.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(textOptions, spaced(-2, 2));
+        LinearLayout tabs = row();
+        FrameLayout pages = new FrameLayout(this);
+        textOptions.addView(tabs, spaced(dp(38), 0));
+        View divider = new View(this);
+        divider.setBackgroundColor(BORDER);
+        textOptions.addView(divider, spaced(dp(1), 0));
+        textOptions.addView(pages, spaced(-2, 8));
+        for (TextTab tab : TextTab.values()) {
+            Button button = chipButton(tab.label, 14);
+            button.setBackground(ripple(SURFACE, SURFACE, 8));
+            button.setOnClickListener(v -> {
+                dismissSignatureKeyboard();
+                showTextTab(tab);
+                toolScroll.scrollTo(0, 0);
+            });
+            textTabs.put(tab, button);
+            tabs.addView(button, new LinearLayout.LayoutParams(0, -1, 1));
+            View page = switch (tab) {
+                case POSITION -> textPositionPage();
+                case FONT -> textFontPage();
+                case APPEARANCE -> textAppearancePage();
+            };
+            textPages.put(tab, page);
+            pages.addView(page, new FrameLayout.LayoutParams(-1, -2));
+        }
+        showTextTab(textTab);
+        updateTextPositions();
+    }
+
+    private void showTextTab(TextTab tab) {
+        textTab = tab;
+        textTabs.forEach((key, button) -> {
+            button.setSelected(key == tab);
+            GradientDrawable underline = new GradientDrawable();
+            underline.setColor(key == tab ? ACCENT : SURFACE);
+            underline.setCornerRadius(dp(1));
+            underline.setBounds(0, 0, dp(48), dp(2));
+            button.setCompoundDrawables(null, null, null, underline);
+            button.setCompoundDrawablePadding(dp(4));
+        });
+        textPages.forEach((key, view) -> view.setVisibility(key == tab ? View.VISIBLE : View.GONE));
+        if (tab == TextTab.FONT) updateFontSamples();
+        preview.invalidate();
+    }
+
+    private View textPositionPage() {
+        LinearLayout positions = row();
+        positions.setGravity(Gravity.TOP);
+        LinearLayout grid = new LinearLayout(this);
+        grid.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        positions.addView(grid, new LinearLayout.LayoutParams(0, -2, 1));
+        for (int y = 0; y < 3; y++) {
+            LinearLayout line = row();
+            grid.addView(line, spaced(dp(32), y == 0 ? 0 : 3));
+            for (int x = 0; x < 3; x++) {
+                WatermarkText.Position position = WatermarkText.Position.values()[y * 3 + x];
+                Button button = textPositionButton(position, "•", 17);
+                button.setIncludeFontPadding(false);
+                button.setPadding(dp(6), dp(1), dp(6), dp(1));
+                int horizontal = x == 0 ? Gravity.START : x == 1 ? Gravity.CENTER_HORIZONTAL : Gravity.END;
+                int vertical = y == 0 ? Gravity.TOP : y == 1 ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM;
+                button.setGravity(horizontal | vertical);
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
+                size.rightMargin = x == 2 ? 0 : dp(4);
+                line.addView(button, size);
+            }
+        }
+        LinearLayout freeDrag = new LinearLayout(this);
+        freeDrag.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams dragSize = new LinearLayout.LayoutParams(0, -2, 1.12f);
+        dragSize.leftMargin = dp(16);
+        positions.addView(freeDrag, dragSize);
+        freeDrag.addView(textPositionButton(WatermarkText.Position.CUSTOM, "自定义", 14), spaced(dp(44), 0));
+        TextView help = text("拖动照片上的签名", 13, MUTED);
+        help.setGravity(Gravity.CENTER);
+        freeDrag.addView(help, spaced(-2, 10));
+        return positions;
+    }
+
+    private Button textPositionButton(WatermarkText.Position position, String title, int size) {
+        Button button = chipButton(title, size);
+        button.setBackground(chipBackground(8, true));
+        button.setContentDescription("文字位置：" + position.label);
+        button.setOnClickListener(v -> {
+            dismissSignatureKeyboard();
+            if (position == WatermarkText.Position.CUSTOM && customTextPoint == null) {
+                customTextPoint = textPosition.point();
+            }
+            textPosition = position;
+            updateTextPositions();
+            refreshOverlayPosition();
+            savePreferences();
+        });
+        textPositions.put(position, button);
+        return button;
+    }
+
+    private void updateTextPositions() {
+        textPositions.forEach((position, button) -> button.setSelected(position == textPosition));
+    }
+
+    private View textFontPage() {
+        HorizontalScrollView strip = horizontalStrip();
+        LinearLayout cards = row();
+        strip.addView(cards, new HorizontalScrollView.LayoutParams(-2, -2));
+        WatermarkText.Font[] fonts = {WatermarkText.Font.MA_SHAN_ZHENG, WatermarkText.Font.LONG_CANG,
+                WatermarkText.Font.SANS, WatermarkText.Font.DEFAULT, WatermarkText.Font.PLAYFAIR,
+                WatermarkText.Font.MONTSERRAT};
+        for (WatermarkText.Font font : fonts) {
+            LinearLayout card = new LinearLayout(this) {
+                @Override public CharSequence getAccessibilityClassName() {
+                    return Button.class.getName();
+                }
+            };
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER);
+            card.setPadding(dp(6), 0, dp(6), 0);
+            card.setBackground(chipBackground(10, true));
+            card.setFocusable(true);
+            card.setContentDescription("字体：" + font.label);
+            TextView sample = text("", 19, INK);
+            sample.setGravity(Gravity.CENTER);
+            sample.setSingleLine();
+            sample.setEllipsize(TextUtils.TruncateAt.END);
+            sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            card.addView(sample, spaced(dp(41), 0));
+            TextView label = text(font.label, 11, MUTED);
+            label.setGravity(Gravity.CENTER);
+            label.setSingleLine();
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            card.addView(label, spaced(-2, 4));
+            card.setOnClickListener(v -> {
+                textFont = font;
+                updateFontSamples();
+                schedulePreview(false, 0);
+                savePreferences();
+            });
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(104), dp(86));
+            if (cards.getChildCount() > 0) size.leftMargin = dp(7);
+            cards.addView(card, size);
+            fontCards.put(font, card);
+            fontSamples.put(font, sample);
+        }
+        return strip;
+    }
+
+    private void updateFontSamples() {
+        if (textTab != TextTab.FONT || textOptions == null || textOptions.getVisibility() != View.VISIBLE) return;
+        String sample = signature.getText().toString().trim();
+        if (sample.isEmpty()) sample = "风景如画";
+        for (Map.Entry<WatermarkText.Font, TextView> entry : fontSamples.entrySet()) {
+            WatermarkText.Font font = entry.getKey();
+            TextView view = entry.getValue();
+            view.setTypeface(renderer.textTypeface(font, style));
+            view.setText(sample);
+            fontCards.get(font).setSelected(font == textFont);
+        }
+    }
+
+    private View textAppearancePage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout choices = row();
+        page.addView(choices, spaced(dp(38), 0));
+        textInkPicker = textOption("颜色", "文字颜色", WatermarkText.Ink.values(),
+                textInk, option -> option.label, option -> textInk = option);
+        textContentPicker = textOption("内容", "文字内容", WatermarkText.Content.values(),
+                textContent, option -> option.label, option -> textContent = option);
+        choices.addView(textInkPicker, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout.LayoutParams contentSize = new LinearLayout.LayoutParams(0, -1, 1);
+        contentSize.leftMargin = dp(6);
+        choices.addView(textContentPicker, contentSize);
+        textSizeSlider = addTextSlider(page, "字号", "文字大小", 110, textScale - 50, 50, value -> textScale = value);
+        opacitySlider = addTextSlider(page, "不透明度", "文字不透明度", 100, textOpacity, 0, value -> textOpacity = value);
+        return page;
+    }
+
+    private <T extends Enum<T>> Button textOption(String label, String description, T[] values, T selected,
+                                                  Function<T, String> labels, Consumer<T> onSelect) {
+        Button button = chipButton("", 12);
+        button.setBackground(chipBackground(8, true));
+        button.setPadding(dp(6), 0, dp(6), 0);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        int[] current = {selected.ordinal()};
+        String[] titles = Arrays.stream(values).map(labels).toArray(String[]::new);
+        Runnable update = () -> {
+            button.setText(getString(R.string.watermark_option_value, label, titles[current[0]]));
+            button.setContentDescription(description + "：" + titles[current[0]]);
+        };
+        update.run();
+        button.setOnClickListener(v -> {
+            dismissSignatureKeyboard();
+            new AlertDialog.Builder(this).setTitle(description)
+                    .setSingleChoiceItems(titles, current[0], (dialog, index) -> {
+                        current[0] = index;
+                        onSelect.accept(values[index]);
+                        update.run();
+                        schedulePreview(false);
+                        dialog.dismiss();
+                    }).setNegativeButton("取消", null).show();
+        });
+        return button;
+    }
+
+    private SeekBar addTextSlider(LinearLayout parent, String label, String description, int max,
+                                  int progress, int offset, IntConsumer onChange) {
+        LinearLayout line = row();
+        parent.addView(line, spaced(dp(32), 0));
+        line.addView(text(label, 12, INK), new LinearLayout.LayoutParams(dp(62), -2));
+        TextView valueText = text(getString(R.string.watermark_percentage_value, progress + offset), 12, MUTED);
+        valueText.setGravity(Gravity.END);
+        SeekBar slider = new SeekBar(this);
+        slider.setContentDescription(description);
+        slider.setMax(max);
+        slider.setProgress(progress);
+        slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        slider.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                onChange.accept(value + offset);
+                valueText.setText(getString(R.string.watermark_percentage_value, value + offset));
+                schedulePreview(false);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        line.addView(slider, new LinearLayout.LayoutParams(0, -1, 1));
+        line.addView(valueText, new LinearLayout.LayoutParams(dp(40), -2));
+        return slider;
     }
 
     private void buildEditorDock(LinearLayout page, String savedSignature) {
@@ -697,6 +954,7 @@ public final class MainActivity extends Activity {
         }
         updateDock();
         updateToneLayout();
+        preview.invalidate();
         if (changed) {
             revealActiveCard();
         }
@@ -787,43 +1045,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout textPanel = toolPanel(panels, EditorTool.TEXT);
         addSignature(textPanel, savedSignature);
-        textOptions = new LinearLayout(this);
-        textOptions.setOrientation(LinearLayout.VERTICAL);
-        positionPicker = addOption(textOptions, "文字位置", WatermarkText.Position.values(),
-                textPosition, option -> option.label, option -> {
-                    textPosition = option;
-                    schedulePreview(false);
-                });
-        textContentPicker = addOption(textOptions, "文字内容", WatermarkText.Content.values(),
-                textContent, option -> option.label, option -> {
-                    textContent = option;
-                    schedulePreview(false);
-                });
-        textFontPicker = addOption(textOptions, "字体", WatermarkText.Font.values(),
-                textFont, option -> option.label, option -> {
-                    textFont = option;
-                    schedulePreview(false);
-                });
-        textInkPicker = addOption(textOptions, "文字颜色", WatermarkText.Ink.values(),
-                textInk, option -> option.label, option -> {
-                    textInk = option;
-                    schedulePreview(false);
-                });
-        TextView textSizeLabel = text(getString(R.string.watermark_text_size, textScale), 13, MUTED);
-        textOptions.addView(textSizeLabel, spaced(-2, 8));
-        textSizeSlider = addSlider(textOptions, "文字大小", 110, textScale - 50, value -> {
-            textScale = value + 50;
-            textSizeLabel.setText(getString(R.string.watermark_text_size, textScale));
-            schedulePreview(false);
-        });
-        opacityLabel = text("", 13, MUTED);
-        textOptions.addView(opacityLabel);
-        opacitySlider = addSlider(textOptions, "文字不透明度", 100, textOpacity, value -> {
-            textOpacity = value;
-            opacityLabel.setText(getString(R.string.opacity_value, textOpacity));
-            schedulePreview(false);
-        });
-        textPanel.addView(textOptions);
+        addTextOptions(textPanel);
         darkFrameOption = new CheckBox(this);
         darkFrameOption.setText("深色边框");
         darkFrameOption.setChecked(darkFrame);
@@ -1042,7 +1264,7 @@ public final class MainActivity extends Activity {
 
         FrameLayout viewfinder = new FrameLayout(this);
         viewfinder.setBackgroundColor(VIEWFINDER);
-        fullscreenTonePreview = new ImageView(this);
+        fullscreenTonePreview = new OverlayPreviewImage();
         fullscreenTonePreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
         fullscreenTonePreview.setContentDescription("调色预览");
         viewfinder.addView(fullscreenTonePreview, new FrameLayout.LayoutParams(-1, -1));
@@ -1134,7 +1356,7 @@ public final class MainActivity extends Activity {
     private void closeFullscreenTone() {
         setOriginalPreview(false);
         fullscreenTonePage.setVisibility(View.GONE);
-        fullscreenTonePreview.setImageDrawable(null);
+        fullscreenTonePreview.show(null, null);
         editorPage.setVisibility(View.VISIBLE);
         toolButtons.get(EditorTool.FILTER).requestFocus();
     }
@@ -1142,7 +1364,7 @@ public final class MainActivity extends Activity {
     private void syncFullscreenPreview() {
         if (!fullscreenToneOpen()) return;
         Bitmap bitmap = preview.getDrawable() instanceof BitmapDrawable drawable ? drawable.getBitmap() : null;
-        fullscreenTonePreview.setImageBitmap(bitmap);
+        fullscreenTonePreview.show(bitmap, preview.overlay);
         fullscreenToneMessage.setVisibility(bitmap == null ? View.VISIBLE : View.GONE);
     }
 
@@ -1188,55 +1410,6 @@ public final class MainActivity extends Activity {
         keepExif = options.keepExif();
         savePreferences();
     }
-    private <T extends Enum<T>> Spinner addOption(LinearLayout parent, String label, T[] values, T selected,
-                                                  Function<T, String> labels, Consumer<T> onSelect) {
-        LinearLayout optionRow = row();
-        optionRow.setPadding(dp(12), 0, dp(8), 0);
-        optionRow.setBackground(shape(SURFACE, BORDER, 10));
-        optionRow.addView(text(label, 14, MUTED), new LinearLayout.LayoutParams(dp(104), -2));
-        Spinner spinner = new Spinner(this, Spinner.MODE_DROPDOWN);
-        spinner.setContentDescription(label);
-        ArrayList<String> titles = new ArrayList<>(values.length);
-        for (T value : values) {
-            titles.add(labels.apply(value));
-        }
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, titles);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        int[] current = {selected.ordinal()};
-        spinner.setSelection(current[0]);
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> view, View item, int index, long id) {
-                if (current[0] != index) {
-                    current[0] = index;
-                    onSelect.accept(values[index]);
-                }
-            }
-            @Override public void onNothingSelected(AdapterView<?> view) {}
-        });
-        optionRow.addView(spinner, new LinearLayout.LayoutParams(0, dp(48), 1));
-        parent.addView(optionRow, spaced(dp(48), 6));
-        return spinner;
-    }
-
-    private SeekBar addSlider(LinearLayout parent, String label, int max, int progressValue, IntConsumer onChange) {
-        SeekBar slider = new SeekBar(this);
-        slider.setContentDescription(label);
-        slider.setMax(max);
-        slider.setProgress(progressValue);
-        slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
-        slider.setThumbTintList(ColorStateList.valueOf(ACCENT));
-        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
-                onChange.accept(value);
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
-        });
-        parent.addView(slider, spaced(dp(48), 0));
-        return slider;
-    }
-
     private void scheduleDevelop() {
         preview.removeCallbacks(developTask);
         if (!collageMode && cachedPhoto != null && !cachedPhoto.raw()) {
@@ -1555,13 +1728,15 @@ public final class MainActivity extends Activity {
         textOptions.setVisibility(!collageMode && style.supportsTextOptions() ? View.VISIBLE : View.GONE);
         cardTemplates.setVisibility(!collageMode && style.isParameterCard() ? View.VISIBLE : View.GONE);
         cardTemplates.setEnabled(editing);
-        positionPicker.setEnabled(editing);
+        for (Button tab : textTabs.values()) tab.setEnabled(editing);
+        for (Button position : textPositions.values()) position.setEnabled(editing);
+        for (View card : fontCards.values()) card.setEnabled(editing);
         textContentPicker.setEnabled(editing);
-        textFontPicker.setEnabled(editing);
         textInkPicker.setEnabled(editing);
         textSizeSlider.setEnabled(editing);
         opacitySlider.setEnabled(editing);
-        opacityLabel.setText(getString(R.string.opacity_value, textOpacity));
+        updateFontSamples();
+        preview.invalidate();
         darkFrameOption.setVisibility(style == WatermarkRenderer.Style.BORDER ? View.VISIBLE : View.GONE);
         darkFrameOption.setEnabled(editing);
         signature.setHint(collageMode ? "拼图签名（可选）"
@@ -1668,7 +1843,7 @@ public final class MainActivity extends Activity {
             photoCaption = "";
         }
         if (!canPreview()) {
-            preview.setImageDrawable(null);
+            preview.show(null, null, null);
             syncFullscreenPreview();
             emptyIcon.setImageDrawable(new EditorGlyph(EditorTool.defaultFor(collageMode), ACCENT, dp(36)));
             emptyTitle.setText(collageMode ? "开始拼图" : "给照片加水印");
@@ -1683,7 +1858,7 @@ public final class MainActivity extends Activity {
         }
         emptyCanvas.setVisibility(View.GONE);
         if (photoChanged) {
-            preview.setImageDrawable(null);
+            preview.show(null, null, null);
             syncFullscreenPreview();
             previewMessage.setText(collageMode ? "正在生成拼图预览…" : "正在读取照片…");
             previewMessage.setVisibility(View.VISIBLE);
@@ -1696,8 +1871,9 @@ public final class MainActivity extends Activity {
 
     private void submitPreview() {
         int revision = previewRevision;
-        String userText = originalPreview ? "" : signature.getText().toString().trim();
-        ColorAdjustments color = originalPreview ? ColorAdjustments.DEFAULT : currentColor();
+        boolean original = originalPreview;
+        String userText = original ? "" : signature.getText().toString().trim();
+        ColorAdjustments color = original ? ColorAdjustments.DEFAULT : currentColor();
         if (collageMode) {
             submitCollagePreview(revision, collageEdit(PREVIEW_EDGE, userText, color), new ArrayList<>(selected));
             return;
@@ -1709,7 +1885,7 @@ public final class MainActivity extends Activity {
         Uri uri = selected.get(photoIndex);
         boolean refreshStyleCards = !uri.equals(stylePreviewUri) || redevelop;
         String position = photoPosition();
-        WatermarkRenderer.Style currentStyle = originalPreview ? WatermarkRenderer.Style.NONE : style;
+        WatermarkRenderer.Style currentStyle = original ? WatermarkRenderer.Style.NONE : style;
         WatermarkRenderer.TextOptions text = currentTextOptions();
         previewTask = new FutureTask<>(() -> {
             retainCollageTiles(Collections.emptyList());
@@ -1725,7 +1901,7 @@ public final class MainActivity extends Activity {
                 }
                 // 按住「原图」时展示未经显影调整的解码结果，同一张只解一次；详情仍取自已显影的照片。
                 PhotoLibrary.Photo shownPhoto = cachedPhoto;
-                if (originalPreview && !cachedPhoto.develop().equals(RawDevelop.NONE)) {
+                if (original && !cachedPhoto.develop().equals(RawDevelop.NONE)) {
                     try {
                         if (cachedOriginal == null || !uri.equals(originalUri)) {
                             if (cachedOriginal != null) {
@@ -1740,7 +1916,7 @@ public final class MainActivity extends Activity {
                         // 原图解码失败时退回已显影的结果，正常预览不受影响。
                     }
                 }
-                Bitmap image = renderer.render(shownPhoto, currentStyle, userText, color, text);
+                WatermarkRenderer.Preview image = renderer.renderPreview(shownPhoto, currentStyle, userText, color, text);
                 String caption = getString(R.string.photo_label, position, cachedName);
                 String summary = caption;
                 String details = PhotoExif.previewNote(cachedPhoto.metadata().model(), cachedPhoto.metadata().parameters());
@@ -1751,7 +1927,7 @@ public final class MainActivity extends Activity {
                     details = details.isEmpty() ? rawInfo : rawInfo + "\n" + details;
                 }
                 publishPreview(revision, image, new PreviewDetails(caption, summary, details), null);
-                if (refreshStyleCards && !originalPreview && revision == previewRevision) {
+                if (refreshStyleCards && !original && revision == previewRevision) {
                     publishStyleCards(uri, revision, text);
                 }
             } catch (OutOfMemoryError error) {
@@ -1813,7 +1989,16 @@ public final class MainActivity extends Activity {
 
     private WatermarkRenderer.TextOptions currentTextOptions() {
         return new WatermarkRenderer.TextOptions(textPosition, textOpacity, darkFrame, textScale,
-                textContent, textFont, textInk, cardOptions);
+                textContent, textFont, textInk, cardOptions, customTextPoint());
+    }
+
+    private WatermarkText.Point customTextPoint() {
+        return customTextPoint == null ? WatermarkText.Position.BOTTOM_RIGHT.point() : customTextPoint;
+    }
+
+    private void refreshOverlayPosition() {
+        preview.invalidate();
+        fullscreenTonePreview.invalidate();
     }
     private void submitCollagePreview(int revision, CollageRenderer.Edit edit, List<Uri> photos) {
         boolean redevelop = developDirty;
@@ -1828,7 +2013,7 @@ public final class MainActivity extends Activity {
             try {
                 Bitmap image = CollageRenderer.render(getContentResolver(), photos, edit, collagePreviewTiles,
                         () -> revision != previewRevision);
-                publishPreview(revision, image, null, edit.layout());
+                publishPreview(revision, new WatermarkRenderer.Preview(image, null), null, edit.layout());
             } catch (CancellationException ignored) {
                 // 用户已更换照片、签名、模式或顺序，等最新的预览任务。
             } catch (IOException error) {
@@ -1844,13 +2029,14 @@ public final class MainActivity extends Activity {
 
     private record PreviewDetails(String caption, String summary, String details) {}
 
-    private void publishPreview(int revision, Bitmap image, PreviewDetails info, CollageLayout collageLayout) {
+    private void publishPreview(int revision, WatermarkRenderer.Preview image, PreviewDetails info,
+                                CollageLayout collageLayout) {
         runOnUiThread(() -> {
             if (isDestroyed() || isFinishing() || revision != previewRevision) {
-                image.recycle();
+                image.bitmap().recycle();
                 return;
             }
-            preview.show(image, collageLayout);
+            preview.show(image.bitmap(), image.overlay(), collageLayout);
             syncFullscreenPreview();
             previewMessage.setVisibility(View.GONE);
             if (info != null) {
@@ -1864,7 +2050,7 @@ public final class MainActivity extends Activity {
     private void showPreviewError(int revision, String message) {
         runOnUiThread(() -> {
             if (!isDestroyed() && !isFinishing() && revision == previewRevision) {
-                preview.setImageDrawable(null);
+                preview.show(null, null, null);
                 syncFullscreenPreview();
                 photoDetails = "";
                 previewMessage.setText(message);
@@ -2174,8 +2360,54 @@ public final class MainActivity extends Activity {
         return getString(R.string.photo_position, photoIndex + 1, selected.size());
     }
 
-    private final class PreviewImage extends ImageView {
+    private class OverlayPreviewImage extends ImageView {
+        protected final RectF photoBox = new RectF();
+        protected WatermarkRenderer.Overlay overlay;
+        protected Bitmap bitmap;
+
+        OverlayPreviewImage() {
+            super(MainActivity.this);
+        }
+
+        void show(Bitmap image, WatermarkRenderer.Overlay textOverlay) {
+            overlay = textOverlay;
+            bitmap = image;
+            if (image == null) setImageDrawable(null);
+            else setImageBitmap(image);
+            invalidate();
+        }
+
+        boolean locatePhoto() {
+            if (bitmap == null || getDrawable() == null || getWidth() == 0 || getHeight() == 0) return false;
+            photoBox.set(getDrawable().getBounds());
+            getImageMatrix().mapRect(photoBox);
+            photoBox.offset(getPaddingLeft(), getPaddingTop());
+            return !photoBox.isEmpty();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (overlay == null || originalPreview || collageMode || !style.supportsTextOptions() || !locatePhoto()) {
+                return;
+            }
+            canvas.save();
+            canvas.clipRect(photoBox);
+            canvas.translate(photoBox.left, photoBox.top);
+            canvas.scale(photoBox.width() / bitmap.getWidth(), photoBox.height() / bitmap.getHeight());
+            overlay.draw(canvas, textPosition, customTextPoint());
+            canvas.restore();
+        }
+    }
+
+    private final class PreviewImage extends OverlayPreviewImage {
         private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dragOutline = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dragHandle = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF dragBox = new RectF();
+        private int signaturePointer = -1;
+        private float signatureLastX;
+        private float signatureLastY;
+        private boolean signatureMoved;
         private final int touchSlop;
         private final ScaleGestureDetector pinch;
         private CollageLayout layout;
@@ -2188,10 +2420,15 @@ public final class MainActivity extends Activity {
         private long lastInteractiveFrame;
 
         PreviewImage() {
-            super(MainActivity.this);
             outline.setStyle(Paint.Style.STROKE);
             outline.setStrokeWidth(dp(2.5f));
             outline.setColor(ACCENT);
+            dragOutline.setStyle(Paint.Style.STROKE);
+            dragOutline.setStrokeWidth(dp(1));
+            dragOutline.setColor(WHITE);
+            dragOutline.setShadowLayer(dp(2), 0f, 0f, VIEWFINDER);
+            dragOutline.setPathEffect(new DashPathEffect(new float[]{dp(4), dp(3)}, 0));
+            dragHandle.setColor(ACCENT);
             touchSlop = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
             pinch = new ScaleGestureDetector(MainActivity.this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override public boolean onScale(ScaleGestureDetector detector) {
@@ -2211,13 +2448,15 @@ public final class MainActivity extends Activity {
             invalidate();
         }
 
-        void show(Bitmap bitmap, CollageLayout collageLayout) {
+        void show(Bitmap bitmap, WatermarkRenderer.Overlay textOverlay, CollageLayout collageLayout) {
+            if (signaturePointer != -1) endSignatureDrag();
             layout = collageLayout;
-            setImageBitmap(bitmap);
+            super.show(bitmap, textOverlay);
         }
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
+            if (handleSignatureDrag(event)) return true;
             if (!collageMode || exportCancellation != null || layout == null || getDrawable() == null) {
                 return super.onTouchEvent(event);
             }
@@ -2273,6 +2512,71 @@ public final class MainActivity extends Activity {
             return true;
         }
 
+        private boolean canDragSignature() {
+            return !collageMode && !originalPreview && exportCancellation == null && style.supportsTextOptions()
+                    && activeTool == EditorTool.TEXT && textTab == TextTab.POSITION
+                    && textPosition == WatermarkText.Position.CUSTOM && overlay != null && locatePhoto();
+        }
+
+        private void locateSignature() {
+            overlay.customBounds(dragBox, customTextPoint());
+            float xScale = photoBox.width() / bitmap.getWidth();
+            float yScale = photoBox.height() / bitmap.getHeight();
+            dragBox.set(photoBox.left + dragBox.left * xScale, photoBox.top + dragBox.top * yScale,
+                    photoBox.left + dragBox.right * xScale, photoBox.top + dragBox.bottom * yScale);
+        }
+
+        private boolean handleSignatureDrag(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (!canDragSignature() || !photoBox.contains(event.getX(), event.getY())) return false;
+                locateSignature();
+                dragBox.inset(-Math.max(dp(8), (dp(48) - dragBox.width()) / 2),
+                        -Math.max(dp(8), (dp(48) - dragBox.height()) / 2));
+                if (!dragBox.contains(event.getX(), event.getY())) return false;
+                signaturePointer = event.getPointerId(0);
+                signatureLastX = event.getX();
+                signatureLastY = event.getY();
+                signatureMoved = false;
+                getParent().requestDisallowInterceptTouchEvent(true);
+                dismissSignatureKeyboard();
+                return true;
+            }
+            if (signaturePointer == -1) return false;
+            int index = event.findPointerIndex(signaturePointer);
+            if (!canDragSignature() || index < 0 || action == MotionEvent.ACTION_CANCEL) {
+                endSignatureDrag();
+                return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+                float x = event.getX(index);
+                float y = event.getY(index);
+                float dx = x - signatureLastX;
+                float dy = y - signatureLastY;
+                if (signatureMoved || Math.abs(dx) + Math.abs(dy) >= touchSlop) {
+                    customTextPoint = overlay.travel().move(customTextPoint(),
+                            dx * bitmap.getWidth() / photoBox.width(),
+                            dy * bitmap.getHeight() / photoBox.height());
+                    signatureLastX = x;
+                    signatureLastY = y;
+                    signatureMoved = true;
+                    refreshOverlayPosition();
+                }
+            }
+            if (action == MotionEvent.ACTION_UP
+                    || action == MotionEvent.ACTION_POINTER_UP && event.getActionIndex() == index) {
+                if (!signatureMoved) performClick();
+                endSignatureDrag();
+            }
+            return true;
+        }
+
+        private void endSignatureDrag() {
+            signaturePointer = -1;
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+            if (signatureMoved) savePreferences();
+        }
+
         private void saveCrop(CollageLayout.Crop crop) {
             tileCrops.put(gesturePhoto, crop);
             resetCrop.setEnabled(true);
@@ -2295,6 +2599,15 @@ public final class MainActivity extends Activity {
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
+            if (canDragSignature()) {
+                locateSignature();
+                dragBox.inset(-dp(3), -dp(3));
+                canvas.save();
+                canvas.clipRect(photoBox);
+                canvas.drawRoundRect(dragBox, dp(3), dp(3), dragOutline);
+                canvas.drawCircle(dragBox.right, dragBox.bottom, dp(3), dragHandle);
+                canvas.restore();
+            }
             if (tile < 0 || layout == null || getDrawable() == null) {
                 return;
             }
@@ -2458,7 +2771,10 @@ public final class MainActivity extends Activity {
             float density = getResources().getDisplayMetrics().density;
             int available = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
                     ? Integer.MAX_VALUE : (int) (MeasureSpec.getSize(heightSpec) / density);
-            int limit = dp(EditorTool.panelHeight(activeTool, toneMode, toneExpanded, viewportHeight, available));
+            int height = activeTool == EditorTool.TEXT && textOptions.getVisibility() == View.VISIBLE
+                    ? EditorTool.textPanelHeight(viewportHeight, available)
+                    : EditorTool.panelHeight(activeTool, toneMode, toneExpanded, viewportHeight, available);
+            int limit = dp(height);
             if (activeTool == EditorTool.FILTER) {
                 toolPanels.get(EditorTool.FILTER).getLayoutParams().height = limit;
                 super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.EXACTLY));

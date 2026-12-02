@@ -6,6 +6,30 @@ import static org.junit.Assert.assertEquals;
 
 public class WatermarkTextTest {
     @Test
+    public void customPositionKeepsTheSameRelativePlacementAtAnyResolution() {
+        WatermarkText.Point point = new WatermarkText.Point(.25f, .75f);
+        assertEquals(new WatermarkText.Point(180f, 430f),
+                new WatermarkText.Travel(30f, 600f, 1600f / 3).origin(point));
+        assertEquals(new WatermarkText.Point(360f, 860f),
+                new WatermarkText.Travel(60f, 1200f, 3200f / 3).origin(point));
+        assertEquals(new WatermarkText.Point(130f, 630f),
+                new WatermarkText.Travel(30f, 400f, 800f).origin(point));
+    }
+
+    @Test
+    public void draggingClampsAtThePhotoEdgesAndPreservesCoordinatesWithoutRoom() {
+        WatermarkText.Point start = new WatermarkText.Point(.5f, .5f);
+        WatermarkText.Travel travel = new WatermarkText.Travel(10f, 200f, 400f);
+        assertEquals(new WatermarkText.Point(.75f, .25f), travel.move(start, 50f, -100f));
+        assertEquals(new WatermarkText.Point(0f, 1f), travel.move(start, -900f, 900f));
+        assertEquals(start, new WatermarkText.Travel(10f, 0f, 0f).move(start, 50f, -50f));
+        assertEquals(new WatermarkText.Point(1f, 1f),
+                WatermarkText.Position.BOTTOM_RIGHT.point());
+        assertEquals(WatermarkText.Position.BOTTOM_RIGHT.point(),
+                WatermarkText.bounded(new WatermarkText.Point(Float.NaN, Float.POSITIVE_INFINITY)));
+    }
+
+    @Test
     public void signatureOnlyDoesNotExposeShootingParametersOrCamera() {
         assertEquals(new WatermarkText.Lines("小林", ""), WatermarkText.lines(
                 WatermarkText.Content.SIGNATURE, true, "小林", "Nikon Z9", "ISO 100"));

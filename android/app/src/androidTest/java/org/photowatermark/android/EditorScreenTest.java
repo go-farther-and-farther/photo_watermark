@@ -26,6 +26,7 @@ import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.RadioButton;
 import android.widget.Button;
+import android.widget.ImageView;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -38,6 +39,85 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class EditorScreenTest {
+    @Test
+    public void draggingSignatureSavesRelativePositionAcrossToolChanges() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        Map<String, ?> previous = prefs.getAll();
+        prefs.edit().putBoolean("collage", false).putString("style", "CUSTOM")
+                .putString("signature", "风景如画").putString("text_content", "SIGNATURE")
+                .putString("position", "CENTER").remove("custom_text_x").remove("custom_text_y").commit();
+        ContentResolver resolver = context.getContentResolver();
+        Bitmap input = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888);
+        Uri source = PhotoLibrary.saveImage(resolver, input, "自动测试_签名_" + UUID.randomUUID(),
+                ExportOptions.DEFAULT, Map.of());
+        input.recycle();
+        Intent intent = new Intent(Intent.ACTION_SEND).setClass(context, MainActivity.class)
+                .setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, source).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity editor = (MainActivity) instrumentation.startActivitySync(intent);
+        try {
+            View root = editor.findViewById(android.R.id.content);
+            ImageView canvas = (ImageView) control(root, "照片水印预览");
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(control(root, "文字工具").performClick());
+                assertTrue(control(root, "文字位置：自定义").performClick());
+            });
+            long deadline = SystemClock.uptimeMillis() + 10000;
+            AtomicBoolean ready = new AtomicBoolean();
+            while (!ready.get() && SystemClock.uptimeMillis() < deadline) {
+                instrumentation.runOnMainSync(() -> ready.set(canvas.getDrawable() != null));
+                if (!ready.get()) SystemClock.sleep(25);
+            }
+            assertTrue("照片预览应已解码", ready.get());
+
+            instrumentation.runOnMainSync(() -> {
+                float x = canvas.getWidth() * .5f;
+                float y = canvas.getHeight() * .5f;
+                long time = SystemClock.uptimeMillis();
+                signatureTouch(canvas, time, MotionEvent.ACTION_DOWN, x, y);
+                signatureTouch(canvas, time, MotionEvent.ACTION_MOVE, x * 1.3f, y * .8f);
+                signatureTouch(canvas, time, MotionEvent.ACTION_UP, x * 1.3f, y * .8f);
+                float savedX = prefs.getFloat("custom_text_x", -1f);
+                float savedY = prefs.getFloat("custom_text_y", -1f);
+                assertTrue(savedX > .5f && savedX <= 1f);
+                assertTrue(savedY >= 0f && savedY < .5f);
+                assertTrue(control(root, "文字位置：右下").performClick());
+                assertTrue(option(root, "字体").performClick());
+                assertTrue(control(root, "字体：马善政楷书").isShown());
+                assertTrue(option(root, "位置").performClick());
+                assertTrue(control(root, "文字位置：自定义").performClick());
+                assertEquals("CUSTOM", prefs.getString("position", ""));
+                assertEquals(savedX, prefs.getFloat("custom_text_x", -1f), 0f);
+                assertEquals(savedY, prefs.getFloat("custom_text_y", -1f), 0f);
+            });
+        } finally {
+            instrumentation.runOnMainSync(editor::finish);
+            instrumentation.waitForIdleSync();
+            SharedPreferences.Editor restore = prefs.edit();
+            for (String key : new String[]{"style", "signature", "text_content", "position"}) {
+                restore.putString(key, (String) previous.get(key));
+            }
+            for (String key : new String[]{"custom_text_x", "custom_text_y"}) {
+                if (previous.get(key) instanceof Float value) restore.putFloat(key, value);
+                else restore.remove(key);
+            }
+            if (previous.get("collage") instanceof Boolean collage) restore.putBoolean("collage", collage);
+            else restore.remove("collage");
+            restore.commit();
+            resolver.delete(source, null, null);
+        }
+    }
+
+    private static void signatureTouch(ImageView canvas, long time, int action, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(time, time, action, x, y, 0);
+        try {
+            assertTrue(canvas.dispatchTouchEvent(event));
+        } finally {
+            event.recycle();
+        }
+    }
+
     @Test
     public void tonePanelMovesBetweenModesAndReturnsToPreviousTool() {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
