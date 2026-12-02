@@ -15,7 +15,34 @@ public class FolderPhotosTest {
         assertEquals(JPEG, FolderPhotos.kind("p.JpEg", null));
         assertEquals(PNG, FolderPhotos.kind("photo", "image/png"));
         assertEquals(DIRECTORY, FolderPhotos.kind("dir.RW2", "vnd.android.document/directory"));
-        assertEquals(OTHER, FolderPhotos.kind("photo.heic", "image/heic"));
+        assertEquals(HEIF, FolderPhotos.kind("photo.heic", "image/heic"));
+    }
+
+    @Test public void classifiesCommonNonRawFormatsIncludingImageMimeFallback() {
+        assertEquals(HEIF, FolderPhotos.kind("IMG_001.heif", null));
+        assertEquals(WEBP, FolderPhotos.kind("img.webp", "image/webp"));
+        assertEquals(GIF, FolderPhotos.kind("emoji.GIF", null));
+        assertEquals(BMP, FolderPhotos.kind("paint.bmp", "image/x-ms-bmp"));
+        assertEquals(AVIF, FolderPhotos.kind("modern.avif", "image/avif"));
+        assertEquals(TIFF, FolderPhotos.kind("scan.tiff", null));
+        assertEquals(JPEG, FolderPhotos.kind("chat.jfif", "application/octet-stream"));
+        // mime 是 image/* 但扩展名不认识时兜底显示，避免再漏格式。
+        assertEquals(IMAGE, FolderPhotos.kind("weird", "image/x-fancy"));
+        assertEquals(OTHER, FolderPhotos.kind("report.pdf", "application/pdf"));
+    }
+
+    @Test public void imagesFilterCoversNewFormatsWhileRawFilterStaysExclusive() {
+        var raw = new FolderPhotos.Entry("1", "a.NEF", RAW, 1, 30);
+        var heif = new FolderPhotos.Entry("2", "b.heic", HEIF, 1, 20);
+        var webp = new FolderPhotos.Entry("3", "c.webp", WEBP, 1, 10);
+        var fallback = new FolderPhotos.Entry("4", "d", IMAGE, 1, 5);
+        var entries = List.of(raw, heif, webp, fallback);
+        assertEquals(List.of(heif, webp, fallback),
+                FolderPhotos.visible(entries, FolderPhotos.Filter.IMAGES, FolderPhotos.Order.NEWEST));
+        assertEquals(List.of(raw),
+                FolderPhotos.visible(entries, FolderPhotos.Filter.RAW, FolderPhotos.Order.NEWEST));
+        assertEquals(List.of(raw, heif, webp, fallback),
+                FolderPhotos.visible(entries, FolderPhotos.Filter.ALL, FolderPhotos.Order.NEWEST));
     }
 
     @Test public void rawFilterKeepsFoldersAndSortsPhotosByModificationTime() {

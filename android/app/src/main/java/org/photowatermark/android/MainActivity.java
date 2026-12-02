@@ -84,6 +84,7 @@ public final class MainActivity extends Activity {
     private static final int REPLACE_PHOTO = 2;
     static final int APPEND_PHOTOS = 3;
     private static final int PICK_FOLDER_ROOT = 4;
+    private static final int REQUEST_MEDIA_PERMISSION = 5;
     private static final int MAX_SELECTION = 50;
     private static final int PREVIEW_EDGE = 1440;
     static final int INK = 0xff23212a;
@@ -535,7 +536,8 @@ public final class MainActivity extends Activity {
         settingsPage.setVisibility(View.GONE);
         screen.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
         folderBrowser = new FolderBrowserPage(this, this::goBackInFolderBrowser,
-                this::requestFolderRoot, this::importFromFolderBrowser);
+                this::requestFolderRoot, this::requestMediaPermissionForBrowser,
+                this::importFromFolderBrowser);
         folderBrowser.setVisibility(View.GONE);
         screen.addView(folderBrowser, new FrameLayout.LayoutParams(-1, -1));
         mountTonePanel();
@@ -1303,7 +1305,17 @@ public final class MainActivity extends Activity {
     }
 
     private void goBackInFolderBrowser() {
-        if (!folderBrowser.goUp()) closeFolderBrowser();
+        if (!folderBrowser.handleBack()) closeFolderBrowser();
+    }
+
+    /** 相册页需要读系统媒体库；弹窗结果由 onRequestPermissionsResult 交回页面。 */
+    private void requestMediaPermissionForBrowser() {
+        requestPermissions(FolderBrowserPage.mediaPermissions(), REQUEST_MEDIA_PERMISSION);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == REQUEST_MEDIA_PERMISSION) folderBrowser.onMediaPermissionResult();
     }
 
     private void closeFolderBrowser() {
