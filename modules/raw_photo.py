@@ -74,32 +74,34 @@ def _warn_fallback(error):
         print(f'  [警告] RAW 高光恢复不可用，已退回原管线：{type(error).__name__}: {error}')
 
 
-def develop_raw(path, max_edge=0, *, preview=False, recover_highlights=True):
+def develop_raw(path, max_edge=0, *, preview=False, recover_highlights=True, exposure_ev=0.0):
     """使用相机白平衡显影到 16 位 sRGB；预览缓存有限尺寸的像素。
 
-    recover_highlights=True（默认）时用 highlight=3 做高光恢复（过曝区不削顶、
-    保留颜色），并按白平衡系数比用 bright 补回亮度；显影参数同步记入预览缓存键。
+    高光恢复时，将曝光乘在补偿亮度上，在生成 sRGB 时一并生效。
+    普通显影使用 LibRaw 的曝光偏移；两个显影参数均记入预览缓存键。
     """
+    ev = float(exposure_ev)
+    exposure = 2.0 ** max(-2.0, min(2.0, ev)) if math.isfinite(ev) else 1.0
     if preview:
         path = Path(path).resolve()
         stat = path.stat()
         return _cached_preview(path, stat.st_mtime_ns, stat.st_size, max_edge,
-                               recover_highlights)
-    return _develop(path, max_edge, recover_highlights)
+                               recover_highlights, exposure)
+    return _develop(path, max_edge, recover_highlights, exposure)
 
 
 @lru_cache(maxsize=2)
-def _cached_preview(path, modified, file_size, max_edge, recover_highlights):
-    return _develop(path, max_edge, recover_highlights)
+def _cached_preview(path, modified, file_size, max_edge, recover_highlights, exposure):
+    return _develop(path, max_edge, recover_highlights, exposure)
 
 
-def _develop(path, max_edge, recover_highlights=True):
+def _develop(path, max_edge, recover_highlights, exposure):
     import rawpy
 
     with Path(path).open('rb') as stream, rawpy.imread(stream) as raw:
         size = raw.sizes
         half_size = bool(max_edge and max_edge <= max(size.width, size.height) // 2)
-        # 公共参数与原管线一致；高光恢复只追加 highlight 和 bright
+        # 高光恢复与普通显影使用同一组解码参数，曝光分别在各自环节应用。
         common = dict(use_camera_wb=True, no_auto_bright=True,
                       output_color=rawpy.ColorSpace.sRGB, output_bps=16,
                       half_size=half_size, gamma=(2.4, 12.92))
@@ -110,12 +112,14 @@ def _develop(path, max_edge, recover_highlights=True):
                 # 相机白平衡无效时 LibRaw 会另择白平衡，补偿系数无从得知，保持原管线。
                 if usable_whitebalance(cam_mul):
                     # rawpy 的参数名是 highlight_mode（不是 highlight），对应 LibRaw 的 highlight。
-                    pixels = raw.postprocess(highlight_mode=3, bright=highlight_compensation(cam_mul),
-                                             **common)
+                    bright = highlight_compensation(cam_mul) * exposure
+                    pixels = raw.postprocess(highlight_mode=3, bright=bright, **common)
             except Exception as e:  # noqa: BLE001 白平衡读不到或参数不被支持：退回原管线
                 _warn_fallback(e)
                 pixels = None
         if pixels is None:
+            if exposure != 1.0:
+                common['exp_shift'] = exposure
             pixels = raw.postprocess(**common)
     height, width = pixels.shape[:2]
     if max_edge and max(width, height) > max_edge:

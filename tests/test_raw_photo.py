@@ -141,6 +141,36 @@ def test_develop_highlight_off(stub_imread):
     assert kwargs['output_bps'] == 16
 
 
+def test_exposure_multiplies_recovery_compensation_before_output_clips(stub_imread):
+    stub = stub_imread(StubRaw())
+    raw_photo.develop_raw(stub_imread.fake_path, recover_highlights=True, exposure_ev=-1)
+    assert len(stub.calls) == 1
+    kwargs = stub.calls[0]
+    assert kwargs['highlight_mode'] == 3
+    assert kwargs['bright'] == pytest.approx(PANASONIC_COMP / 2)
+    assert 'exp_shift' not in kwargs
+
+
+@pytest.mark.parametrize('recover, fail_highlight', [(False, False), (True, True)])
+def test_exposure_still_applies_without_highlight_recovery(stub_imread, recover, fail_highlight):
+    stub = stub_imread(StubRaw(fail_highlight=fail_highlight))
+    raw_photo.develop_raw(stub_imread.fake_path, recover_highlights=recover, exposure_ev=-1)
+    assert stub.calls[0]['exp_shift'] == pytest.approx(.5)
+    assert 'bright' not in stub.calls[0]
+
+
+def test_preview_cache_separates_exposure_values(stub_imread):
+    raw_photo._cached_preview.cache_clear()
+    try:
+        stub = stub_imread(StubRaw())
+        for exposure in (-1, -.5, -.5):
+            raw_photo.develop_raw(stub_imread.fake_path, preview=True, exposure_ev=exposure,
+                                  recover_highlights=False)
+        assert [kwargs['exp_shift'] for kwargs in stub.calls] == pytest.approx([.5, 2 ** -.5])
+    finally:
+        raw_photo._cached_preview.cache_clear()
+
+
 def test_develop_original_pipeline_when_wb_unusable(stub_imread, capsys):
     """相机白平衡全是 0：补偿系数无从得知，保持原管线，且不算失败、不告警。"""
     stub = stub_imread(StubRaw(wb=[0.0, 0.0, 0.0, 0.0]))

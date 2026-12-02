@@ -36,6 +36,14 @@ DEFAULT_PREVIEW_PHOTO = 'input/demo_photo.jpg'
 # 示例：'©我的签名'  'Photographer Name'
 DEFAULT_TEXT = ''
 
+# 签名字体（上面自定义文字用的字体，exe 内置，SIL OFL 许可）：
+# default = 跟随全局字体（和参数文字一样）
+# 其余可选：montserrat（Montserrat 斜体）/ playfair（Playfair 斜体）/ mashanzheng（马善政楷书）/
+# longcang（龙藏手写）/ smileysans（得意黑）/ zcool_kuaile（站酷快乐体）/
+# lxgw_wenkai（文楷 GB2312）/ noto_serif_sc（思源宋体）
+# 字体没收录的字自动用全局字体补上。可在设置窗口里选择
+SIGNATURE_FONT = 'default'
+
 # 默认输入路径（留空则弹出图形界面选择照片/文件夹，推荐；设置路径则不弹窗直接处理）
 DEFAULT_INPUT = ''
 
@@ -182,6 +190,9 @@ AUTO_OPEN_OUTPUT = False
 
 # 带水印的成品保留拍摄参数（相机、镜头、曝光、拍摄时间等），同时去掉定位和机身/镜头序列号
 KEEP_SHOOTING_EXIF = True
+
+# 单张 RAW 显影时恢复高光；作用于预览和导出。
+RAW_RECOVER_HIGHLIGHTS = True
 
 # ==================== 压缩/转换设置（无水印样式 none） ====================
 

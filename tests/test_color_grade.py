@@ -380,6 +380,37 @@ def wm(monkeypatch):
 
 
 class TestPipeline:
+    def test_raw_exposure_is_applied_once_at_template_strength(self, wm, monkeypatch):
+        pw, _ = wm
+        params = dict(cg.IDENTITY, exposure=-1.6, brightness=.2)
+        monkeypatch.setattr(pw, 'GRADE_TEMPLATES', {'实测': params})
+        monkeypatch.setattr(pw, 'GRADE_TEMPLATE', '实测')
+        monkeypatch.setattr(pw, 'GRADE_STRENGTH', 50)
+        monkeypatch.setattr(pw, 'RAW_RECOVER_HIGHLIGHTS', True, raising=False)
+        passed = []
+        pixels = np.zeros((2, 2, 3), np.uint16)
+
+        def develop(path, edge, **kwargs):
+            passed.append(('显影', kwargs))
+            return pixels
+
+        def grade(source, grading, strength):
+            assert source is pixels
+            passed.append(('调色', dict(grading), strength))
+            return pixels
+
+        monkeypatch.setattr(pw, 'develop_raw', develop)
+        monkeypatch.setattr(cg, 'grade_rgb_to_image', grade)
+        for preview in (False, True):
+            pw._render_raw('示例.RW2', 1440, preview=preview)
+            assert passed[-2] == ('显影', dict(preview=preview, recover_highlights=True, exposure_ev=-.8))
+            assert passed[-1] == ('调色', dict(params, exposure=0), .5)
+
+        pw._render_raw('示例.RW2', 1440, preview=True, original=True)
+        assert passed[-2] == ('显影', dict(preview=True, recover_highlights=False, exposure_ev=0))
+        assert passed[-1] == ('调色', {}, 0)
+        assert params['exposure'] == -1.6
+
     def test_raw_main_editor_in_place_source_safe(self, wm, monkeypatch):
         import tifffile
         from PIL import Image

@@ -3,6 +3,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+import signature_fonts
+
 
 def _load_logo(paths):
     for path in paths:
@@ -32,8 +34,11 @@ def _model_beside_logo(camera, brand, logo_path):
 
 
 def render_parameter_card(image, exif_data, signature, *, leica, options, logo_paths,
-                          brand, get_font, leica_font):
-    """从照片下缘取色，用独立胶囊显示实际读取到的参数。"""
+                          brand, get_font, leica_font, signature_font=None):
+    """从照片下缘取色，用独立胶囊显示实际读取到的参数。
+
+    signature_font(reference_font) 按参考字体的字号返回签名字体和兜底字体
+    (font, fallback)；返回 (None, None) 或不传时签名沿用 get_font。"""
     fields = options.fields
     mark, mark_path = _load_logo(logo_paths) if 'logo' in fields else (None, None)
     camera = options.camera(exif_data)
@@ -76,30 +81,46 @@ def render_parameter_card(image, exif_data, signature, *, leica, options, logo_p
     inset = short * .04
     inner = width - 2 * inset
 
-    def draw_label(text, x, y, max_width, size, bold, anchor, *, parameter=False):
+    def draw_label(text, x, y, max_width, size, bold, anchor, *, parameter=False, is_signature=False):
         if not text or max_width <= 0:
             return
         font_size = max(1, round(size))
         font = get_font(font_size, bold)
+        fallback = None
+        if is_signature and signature_font is not None:
+            # 参考字体决定签名字号，也是缺字时的兜底
+            font, fallback = signature_font(font)
+            if font is None:
+                font = get_font(font_size, bold)
         if leica and parameter:
             try:
                 font = ImageFont.truetype(str(leica_font), font_size)
             except OSError:
                 pass
-        measured = font.getlength(text)
+        # 混排签名（签名字体缺的字落到 fallback）按墨迹并集量宽，其余按整段推进宽度
+        def length(value):
+            if fallback is None:
+                return font.getlength(value)
+            return signature_fonts.measure_text_with_fallback(value, font, fallback)
+        measured = length(text)
         if measured > max_width:
             font_size = max(1, round(size * max(.74, max_width / measured)))
             font = font.font_variant(size=font_size) if isinstance(font, ImageFont.FreeTypeFont) else get_font(font_size, bold)
-            if font.getlength(text) > max_width:
+            if fallback is not None:
+                fallback = fallback.font_variant(size=font_size)   # 兜底字体跟着缩小
+            if length(text) > max_width:
                 left, right = 0, len(text)
                 while left < right:
                     middle = (left + right + 1) // 2
-                    if font.getlength(text[:middle] + '…') <= max_width:
+                    if length(text[:middle] + '…') <= max_width:
                         left = middle
                     else:
                         right = middle - 1
                 text = text[:left] + '…' if left else ''
-        draw.text((x, y), text, font=font, fill=ink, anchor=anchor)
+        if fallback is None:
+            draw.text((x, y), text, font=font, fill=ink, anchor=anchor)
+        else:
+            signature_fonts.draw_text_with_fallback(draw, (x, y), text, font, fallback, ink, anchor)
 
     positions = iter({1: (.5,), 2: (.29, .71), 3: (.21, .50, .78)}[row_count])
     if has_heading:
@@ -112,7 +133,8 @@ def render_parameter_card(image, exif_data, signature, *, leica, options, logo_p
             start += mark.width + footer * .15
         room = width - inset - start
         draw_label(camera, start, y, room * .56 if signature else room, footer * .23, True, 'lm')
-        draw_label(signature, width - inset, y, room * .40 if camera else room, footer * .20, False, 'rm')
+        draw_label(signature, width - inset, y, room * .40 if camera else room, footer * .20, False, 'rm',
+                   is_signature=True)
     if details:
         draw_label(details, inset, height + footer * next(positions), inner, footer * .185, False, 'lm')
     if badges:

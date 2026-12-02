@@ -722,6 +722,43 @@ def test_settings_small_screen_keeps_save_visible_without_changing_main_font(
         default_font.configure(size=old_size)
 
 
+def test_grade_settings_expose_and_save_raw_highlight_recovery(root, monkeypatch):
+    from tkinter import ttk
+    import photo_watermark as pw
+
+    saved_items = []
+    observed = {}
+    monkeypatch.setattr(pw, 'RAW_RECOVER_HIGHLIGHTS', True)
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    monkeypatch.setattr(pw, 'update_ini_value', lambda *item: saved_items.append(item) or True)
+    monkeypatch.setattr(pw, 'refresh_globals_from_ini', lambda: None)
+    root.deiconify()
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+
+    def inspect():
+        win = next(w for w in root.winfo_children() if w.title() == 'Photo Watermark - 设置')
+        try:
+            win.update_idletasks()
+            toggle = next(w for w in walk(win) if isinstance(w, ttk.Checkbutton)
+                          and w.cget('text') == '高光恢复（仅 RAW）')
+            observed['visible'] = toggle.winfo_viewable()
+            observed['default'] = toggle.instate(['selected'])
+            toggle.invoke()
+            next(w for w in walk(win) if isinstance(w, ttk.Button) and w.cget('text') == '保存').invoke()
+        finally:
+            if win.winfo_exists():
+                win.destroy()
+
+    root.after(100, inspect)
+    assert pw.open_settings_window(root, show_grade=True)
+    assert observed == {'visible': 1, 'default': True}
+    assert ('基础设置', 'RAW高光恢复', '否') in saved_items
+
+
 # ---------- 预览照片选择与提示（选 RAW 不再静默回退示例图） ----------
 
 def test_pick_preview_photo_prefers_supported_files(tmp_path):
