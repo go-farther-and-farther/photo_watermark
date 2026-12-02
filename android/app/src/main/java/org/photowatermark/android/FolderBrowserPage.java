@@ -1,16 +1,20 @@
 package org.photowatermark.android;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
@@ -26,6 +30,7 @@ import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.GridView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ProgressBar;
@@ -47,21 +52,34 @@ import static org.photowatermark.android.MainActivity.INK;
 import static org.photowatermark.android.MainActivity.MUTED;
 import static org.photowatermark.android.MainActivity.SURFACE;
 
-// 文件浏览页只列出用户授权目录中的文档。导入时把 URI 交回编辑器。
+// 照片浏览页：相册（系统媒体库）与文件夹（授权目录）两个标签页。
+// 相册 tab 两级：先列相册，点进平铺；文件夹 tab 沿用授权目录逐层浏览。
+// 导入时把 URI 交回编辑器，media URI 与 SAF URI 走同一条解码管线。
 @SuppressLint("ViewConstructor")
 final class FolderBrowserPage extends LinearLayout {
     private static final int SELECTED = 0xffebe6fb;
     private static final int WHITE = 0xffffffff;
+    // 与 Activity.getPreferences 同一个文件，记住上次停留的标签页。
+    private static final String PREFS = "MainActivity";
     private record Folder(String id, String label) {}
+    private enum Mode { ALBUM, FOLDER }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final FolderPreviewLoader previews = new FolderPreviewLoader();
     private final ArrayList<Folder> trail = new ArrayList<>();
     private final EnumMap<FolderPhotos.Filter, Button> filters = new EnumMap<>(FolderPhotos.Filter.class);
+    private final Runnable requestMediaPermission;
     private final LinearLayout welcome;
+    private final LinearLayout permissionCard;
+    private final FrameLayout albumWrap;
+    private final GridView albumGrid;
+    private final AlbumAdapter albumAdapter = new AlbumAdapter();
+    private final TextView albumMessage;
+    private final ProgressBar albumLoading;
     private final LinearLayout contents;
     private final TextView path;
+    private final Button change;
     private final Button sort;
     private final GridView grid;
     private final GridAdapter adapter = new GridAdapter();
@@ -69,18 +87,27 @@ final class FolderBrowserPage extends LinearLayout {
     private final ProgressBar loading;
     private final TextView count;
     private final Button importButton;
+    private final Button albumTab;
+    private final Button folderTab;
     private List<FolderPhotos.Entry> entries = List.of();
     private List<FolderPhotos.Entry> displayed = List.of();
+    private List<AlbumPhotos.Album> albums = List.of();
     private FolderPhotos.Selection<Uri> selection;
     private FolderPhotos.Filter filter = FolderPhotos.Filter.ALL;
     private FolderPhotos.Order order = FolderPhotos.Order.NEWEST;
+    private Mode mode = Mode.ALBUM;
+    private boolean inAlbum;
+    private String albumId;
+    private String albumName = "";
     private Uri tree;
     private CancellationSignal listing;
     private int tileHeightDp = 132;
     private int selectionLimit;
 
-    FolderBrowserPage(Context context, Runnable back, Runnable chooseFolder, Consumer<List<Uri>> imported) {
+    FolderBrowserPage(Context context, Runnable back, Runnable chooseFolder,
+                      Runnable requestMediaPermission, Consumer<List<Uri>> imported) {
         super(context);
+        this.requestMediaPermission = requestMediaPermission;
         setOrientation(VERTICAL);
         setBackgroundColor(CANVAS);
         setAccessibilityPaneTitle("照片浏览");
@@ -96,6 +123,19 @@ final class FolderBrowserPage extends LinearLayout {
         header.addView(new View(context), new LayoutParams(dp(52), 1));
         addView(header, new LayoutParams(-1, dp(52)));
         addRule(this);
+
+        // 相册/文件夹 切换胶囊，样式沿用筛选 chip。
+        LinearLayout tabs = row();
+        tabs.setPadding(dp(16), 0, dp(16), 0);
+        albumTab = pill("相册", () -> switchTab(Mode.ALBUM));
+        folderTab = pill("文件夹", () -> switchTab(Mode.FOLDER));
+        tabs.addView(albumTab, new LayoutParams(dp(84), dp(36)));
+        LayoutParams folderTabParams = new LayoutParams(dp(84), dp(36));
+        folderTabParams.leftMargin = dp(8);
+        tabs.addView(folderTab, folderTabParams);
+        addView(tabs, new LayoutParams(-1, -2));
+
+        FrameLayout body = new FrameLayout(context);
 
         welcome = column();
         welcome.setGravity(Gravity.CENTER);
@@ -116,10 +156,54 @@ final class FolderBrowserPage extends LinearLayout {
         LayoutParams chooseParams = new LayoutParams(dp(144), dp(48));
         chooseParams.topMargin = dp(16);
         welcome.addView(choose, chooseParams);
-        addView(welcome, new LayoutParams(-1, 0, 1));
+        body.addView(welcome, matchParent());
 
+        // 相册页无权限时的引导卡片，文件夹页不受影响。
+        permissionCard = column();
+        permissionCard.setGravity(Gravity.CENTER);
+        permissionCard.setPadding(dp(24), 0, dp(24), 0);
+        PhotoIcon photoIcon = new PhotoIcon(context, ACCENT);
+        permissionCard.addView(photoIcon, new LayoutParams(dp(88), dp(88)));
+        TextView deniedTitle = text("无法读取系统相册", 19, INK);
+        deniedTitle.setGravity(Gravity.CENTER);
+        deniedTitle.setTypeface(null, Typeface.BOLD);
+        permissionCard.addView(deniedTitle, spaced(-1, 24));
+        TextView deniedHint = text("需要「照片和视频」权限，才能在这里看到手机里的全部照片。\n也可以切到「文件夹」页浏览已授权目录。", 13, MUTED);
+        deniedHint.setGravity(Gravity.CENTER);
+        permissionCard.addView(deniedHint, spaced(-2, 12));
+        Button grant = button("去授权", 14, WHITE, requestMediaPermission);
+        grant.setContentDescription("去授权");
+        grant.setBackground(shape(ACCENT, ACCENT, 22));
+        LayoutParams grantParams = new LayoutParams(dp(144), dp(48));
+        grantParams.topMargin = dp(20);
+        permissionCard.addView(grant, grantParams);
+        body.addView(permissionCard, matchParent());
+
+        // 相册一级：相册卡片列表（封面 + 名称 + 张数）。
+        albumWrap = new FrameLayout(context);
+        albumGrid = new GridView(context);
+        albumGrid.setNumColumns(2);
+        albumGrid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        albumGrid.setHorizontalSpacing(dp(8));
+        albumGrid.setVerticalSpacing(dp(8));
+        albumGrid.setPadding(dp(16), dp(10), dp(16), dp(8));
+        albumGrid.setClipToPadding(false);
+        albumGrid.setContentDescription("相册列表");
+        albumGrid.setAdapter(albumAdapter);
+        albumGrid.setOnItemClickListener((parent, view, position, id) ->
+                openAlbum(albumAdapter.getItem(position)));
+        albumWrap.addView(albumGrid, new FrameLayout.LayoutParams(-1, -1));
+        albumMessage = text("", 14, MUTED);
+        albumMessage.setGravity(Gravity.CENTER);
+        albumMessage.setPadding(dp(16), dp(12), dp(16), dp(12));
+        albumWrap.addView(albumMessage, new FrameLayout.LayoutParams(-1, -1));
+        albumLoading = new ProgressBar(context);
+        albumLoading.setContentDescription("正在读取相册");
+        albumWrap.addView(albumLoading, new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER));
+        body.addView(albumWrap, matchParent());
+
+        // 共用列表区：文件夹逐层浏览和相册二级平铺都用这一套网格与筛选行。
         contents = column();
-        addView(contents, new LayoutParams(-1, 0, 1));
         LinearLayout location = row();
         location.setBackground(shape(SURFACE, BORDER, 13));
         location.setPadding(dp(12), 0, dp(4), 0);
@@ -128,11 +212,25 @@ final class FolderBrowserPage extends LinearLayout {
         path.setSingleLine();
         path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         location.addView(path, new LayoutParams(0, -1, 1));
-        Button change = button("换文件夹", 13, ACCENT, chooseFolder);
+        change = button("换文件夹", 13, ACCENT, () -> {
+            if (mode == Mode.ALBUM) showAlbumList();
+            else chooseFolder.run();
+        });
         location.addView(change, new LayoutParams(dp(88), dp(48)));
         contents.addView(location, inset(dp(52), 10));
 
+        // 筛选 chip 的回调会用到 grid，先于工具行创建。
         grid = new GridView(context);
+        grid.setNumColumns(3);
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setHorizontalSpacing(dp(8));
+        grid.setVerticalSpacing(dp(8));
+        grid.setPadding(dp(16), dp(4), dp(16), dp(8));
+        grid.setClipToPadding(false);
+        grid.setContentDescription("照片和文件夹");
+        grid.setAdapter(adapter);
+        grid.setOnItemClickListener((parent, view, position, id) -> select(adapter.getItem(position)));
+
         LinearLayout tools = row();
         for (FolderPhotos.Filter value : FolderPhotos.Filter.values()) {
             Button chip = button(value.label, 12, INK, () -> {
@@ -151,15 +249,6 @@ final class FolderBrowserPage extends LinearLayout {
         contents.addView(tools, inset(dp(44), 8));
 
         FrameLayout listingFrame = new FrameLayout(context);
-        grid.setNumColumns(3);
-        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        grid.setHorizontalSpacing(dp(8));
-        grid.setVerticalSpacing(dp(8));
-        grid.setPadding(dp(16), dp(4), dp(16), dp(8));
-        grid.setClipToPadding(false);
-        grid.setContentDescription("照片和文件夹");
-        grid.setAdapter(adapter);
-        grid.setOnItemClickListener((parent, view, position, id) -> select(adapter.getItem(position)));
         listingFrame.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         message = text("", 14, MUTED);
         message.setGravity(Gravity.CENTER);
@@ -169,8 +258,12 @@ final class FolderBrowserPage extends LinearLayout {
         loading.setContentDescription("正在读取文件夹");
         listingFrame.addView(loading, new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER));
         contents.addView(listingFrame, new LayoutParams(-1, 0, 1));
+        body.addView(contents, matchParent());
 
-        addRule(contents);
+        addView(body, new LayoutParams(-1, 0, 1));
+        addRule(this);
+
+        // 底部已选/导入栏提到页面级，两个标签页共用一套已选照片。
         LinearLayout footer = row();
         footer.setBackgroundColor(SURFACE);
         footer.setPadding(dp(16), 0, dp(16), 0);
@@ -181,7 +274,7 @@ final class FolderBrowserPage extends LinearLayout {
             if (selection.size() > 0) imported.accept(selection.picked());
         });
         footer.addView(importButton, new LayoutParams(dp(112), dp(44)));
-        contents.addView(footer, new LayoutParams(-1, dp(60)));
+        addView(footer, new LayoutParams(-1, dp(60)));
     }
 
     void open(Uri defaultTree, int limit, List<Uri> exclude, Bundle saved) {
@@ -191,30 +284,49 @@ final class FolderBrowserPage extends LinearLayout {
         order = FolderPhotos.Order.NEWEST;
         tree = defaultTree;
         trail.clear();
+        albums = List.of();
         if (saved != null) restore(saved);
+        else {
+            String last = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("browser_tab", "album");
+            mode = "folder".equals(last) ? Mode.FOLDER : Mode.ALBUM;
+            inAlbum = false;
+            albumId = null;
+            albumName = "";
+        }
         setVisibility(VISIBLE);
-        showDirectory();
+        showCurrent();
     }
 
     void choose(Uri uri) {
+        mode = Mode.FOLDER;
+        inAlbum = false;
         tree = uri;
         trail.clear();
         filter = FolderPhotos.Filter.ALL;
-        showDirectory();
+        saveLastTab();
+        showCurrent();
     }
 
     void hide() {
         cancelListing();
         displayed = List.of();
         entries = List.of();
+        albums = List.of();
         adapter.notifyDataSetChanged();
+        albumAdapter.notifyDataSetChanged();
         setVisibility(GONE);
     }
 
-    boolean goUp() {
+    /** 逐级回退：相册二级→列表；文件夹子目录→上级；已到顶层返回 false 由页面退出。 */
+    boolean handleBack() {
+        if (mode == Mode.ALBUM) {
+            if (!inAlbum) return false;
+            showAlbumList();
+            return true;
+        }
         if (trail.size() <= 1) return false;
         trail.remove(trail.size() - 1);
-        showDirectory();
+        showFolder();
         return true;
     }
 
@@ -223,6 +335,10 @@ final class FolderBrowserPage extends LinearLayout {
         if (tree != null) state.putString("tree", tree.toString());
         state.putInt("filter", filter.ordinal());
         state.putInt("order", order.ordinal());
+        state.putString("mode", mode == Mode.FOLDER ? "folder" : "album");
+        state.putBoolean("in_album", inAlbum);
+        state.putString("album_id", albumId);
+        state.putString("album_name", albumName);
         ArrayList<String> ids = new ArrayList<>();
         ArrayList<String> labels = new ArrayList<>();
         for (Folder folder : trail) {
@@ -248,25 +364,177 @@ final class FolderBrowserPage extends LinearLayout {
         }
         filter = FolderPhotos.Filter.values()[saved.getInt("filter")];
         order = FolderPhotos.Order.values()[saved.getInt("order")];
+        mode = "folder".equals(saved.getString("mode")) ? Mode.FOLDER : Mode.ALBUM;
+        albumId = saved.getString("album_id");
+        albumName = saved.getString("album_name") == null ? "" : saved.getString("album_name");
+        inAlbum = saved.getBoolean("in_album") && albumId != null;
         ArrayList<Uri> picked = saved.getParcelableArrayList("picked");
         if (picked != null) for (Uri item : picked) selection.toggle(item);
     }
 
-    private void showDirectory() {
+    /** 系统权限弹窗回来后重新评估相册页。 */
+    void onMediaPermissionResult() {
+        if (getVisibility() == VISIBLE && mode == Mode.ALBUM) showCurrent();
+    }
+
+    /** 按系统版本给出要申请的权限；34+ 带上部分授权（用户只选部分照片）。 */
+    static String[] mediaPermissions() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            return new String[]{Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED};
+        }
+        if (Build.VERSION.SDK_INT >= 33) return new String[]{Manifest.permission.READ_MEDIA_IMAGES};
+        return new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
+    }
+
+    /** 完整或部分授权都算可读；部分授权时查询只返回被选中的照片。 */
+    private boolean mediaGranted() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (granted(Manifest.permission.READ_MEDIA_IMAGES)) return true;
+            return Build.VERSION.SDK_INT >= 34
+                    && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+        }
+        return granted(Manifest.permission.READ_EXTERNAL_STORAGE);
+    }
+
+    private boolean granted(String permission) {
+        return getContext().checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void showCurrent() {
+        cancelListing();
+        updateTabs();
+        if (mode == Mode.ALBUM) {
+            if (!mediaGranted()) {
+                showPermissionCard();
+                return;
+            }
+            if (inAlbum) listAlbumPhotos();
+            else showAlbumList();
+        } else {
+            showFolder();
+        }
+    }
+
+    private void showPermissionCard() {
+        welcome.setVisibility(GONE);
+        albumWrap.setVisibility(GONE);
+        contents.setVisibility(GONE);
+        permissionCard.setVisibility(VISIBLE);
+        albumLoading.setVisibility(GONE);
+        loading.setVisibility(GONE);
+    }
+
+    private void showAlbumList() {
+        inAlbum = false;
+        welcome.setVisibility(GONE);
+        permissionCard.setVisibility(GONE);
+        contents.setVisibility(GONE);
+        albumWrap.setVisibility(VISIBLE);
+        albumLoading.setVisibility(VISIBLE);
+        albumMessage.setVisibility(GONE);
+        albumGrid.setSelection(0);
+        updateLocationBar();
+        ContentResolver resolver = getContext().getContentResolver();
+        CancellationSignal pending = new CancellationSignal();
+        listing = pending;
+        worker.execute(() -> {
+            try {
+                List<AlbumPhotos.Album> found = AlbumPhotos.albums(
+                        AlbumMediaSource.photos(resolver, null, pending));
+                main.post(() -> {
+                    if (listing != pending) return;
+                    albums = found;
+                    albumLoading.setVisibility(GONE);
+                    albumMessage.setText(found.isEmpty() ? "系统相册还没有照片" : "");
+                    albumMessage.setVisibility(found.isEmpty() ? VISIBLE : GONE);
+                    albumAdapter.notifyDataSetChanged();
+                });
+            } catch (SecurityException revoked) {
+                // 授权在浏览中途被收回时退回引导卡片。
+                main.post(() -> {
+                    if (listing != pending) return;
+                    albumLoading.setVisibility(GONE);
+                    showPermissionCard();
+                });
+            } catch (IOException | RuntimeException error) {
+                main.post(() -> {
+                    if (listing != pending) return;
+                    albumLoading.setVisibility(GONE);
+                    albumMessage.setText("无法读取系统相册，可稍后重试");
+                    albumMessage.setVisibility(VISIBLE);
+                });
+            }
+        });
+    }
+
+    private void openAlbum(AlbumPhotos.Album album) {
+        inAlbum = true;
+        albumId = album.bucketId();
+        albumName = album.name();
+        listAlbumPhotos();
+    }
+
+    private void listAlbumPhotos() {
+        welcome.setVisibility(GONE);
+        permissionCard.setVisibility(GONE);
+        albumWrap.setVisibility(GONE);
+        contents.setVisibility(VISIBLE);
+        updateLocationBar();
+        entries = List.of();
+        displayed = List.of();
+        adapter.notifyDataSetChanged();
+        message.setText("");
+        loading.setVisibility(VISIBLE);
+        refresh();
+        String bucket = albumId == null || albumId.isEmpty() ? null : albumId;
+        ContentResolver resolver = getContext().getContentResolver();
+        CancellationSignal pending = new CancellationSignal();
+        listing = pending;
+        worker.execute(() -> {
+            try {
+                List<AlbumPhotos.Row> rows = AlbumMediaSource.photos(resolver, bucket, pending);
+                ArrayList<FolderPhotos.Entry> found = new ArrayList<>();
+                for (AlbumPhotos.Row item : rows) found.add(AlbumPhotos.entry(item));
+                main.post(() -> {
+                    if (listing != pending) return;
+                    entries = found;
+                    loading.setVisibility(GONE);
+                    message.setText(found.isEmpty() ? "这个相册没有照片" : "");
+                    refresh();
+                });
+            } catch (SecurityException revoked) {
+                main.post(() -> {
+                    if (listing != pending) return;
+                    loading.setVisibility(GONE);
+                    showPermissionCard();
+                });
+            } catch (IOException | RuntimeException error) {
+                main.post(() -> {
+                    if (listing != pending) return;
+                    loading.setVisibility(GONE);
+                    message.setText("无法读取这个相册");
+                    refresh();
+                });
+            }
+        });
+    }
+
+    private void showFolder() {
         cancelListing();
         entries = List.of();
         message.setText("");
         boolean authorized = tree != null && DocumentsContract.isTreeUri(tree);
         welcome.setVisibility(authorized ? GONE : VISIBLE);
         contents.setVisibility(authorized ? VISIBLE : GONE);
-        if (authorized) {
-            if (trail.isEmpty()) trail.add(new Folder(DocumentsContract.getTreeDocumentId(tree), "已授权文件夹"));
-            updatePath();
-        }
-        loading.setVisibility(authorized ? VISIBLE : GONE);
+        permissionCard.setVisibility(GONE);
+        albumWrap.setVisibility(GONE);
+        if (!authorized) return;
+        if (trail.isEmpty()) trail.add(new Folder(DocumentsContract.getTreeDocumentId(tree), "已授权文件夹"));
+        updateLocationBar();
+        loading.setVisibility(VISIBLE);
         refresh();
         grid.setSelection(0);
-        if (!authorized) return;
 
         Uri root = tree;
         Folder current = trail.get(trail.size() - 1);
@@ -283,7 +551,7 @@ final class FolderBrowserPage extends LinearLayout {
                     entries = listed;
                     if (name != null) {
                         trail.set(0, new Folder(current.id(), name));
-                        updatePath();
+                        updateLocationBar();
                     }
                     loading.setVisibility(GONE);
                     message.setText(listed.isEmpty() ? "这个文件夹没有可导入的照片" : "");
@@ -300,10 +568,40 @@ final class FolderBrowserPage extends LinearLayout {
         });
     }
 
-    private void updatePath() {
+    private void updateLocationBar() {
+        if (mode == Mode.ALBUM) {
+            path.setText(albumName);
+            change.setText("换相册");
+            return;
+        }
         ArrayList<String> names = new ArrayList<>();
         for (Folder folder : trail) names.add(folder.label());
         path.setText(String.join(" / ", names));
+        change.setText("换文件夹");
+    }
+
+    private void updateTabs() {
+        styleTab(albumTab, mode == Mode.ALBUM);
+        styleTab(folderTab, mode == Mode.FOLDER);
+    }
+
+    private void styleTab(Button tab, boolean selected) {
+        tab.setTextColor(selected ? ACCENT : INK);
+        tab.setBackground(shape(selected ? SELECTED : CANVAS, selected ? ACCENT : BORDER, 13));
+    }
+
+    private void switchTab(Mode next) {
+        if (mode == next) return;
+        cancelListing();
+        mode = next;
+        inAlbum = false;
+        saveLastTab();
+        showCurrent();
+    }
+
+    private void saveLastTab() {
+        getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString("browser_tab", mode == Mode.FOLDER ? "folder" : "album").apply();
     }
 
     private void cancelListing() {
@@ -327,10 +625,10 @@ final class FolderBrowserPage extends LinearLayout {
     private void select(FolderPhotos.Entry item) {
         if (item.kind() == FolderPhotos.Kind.DIRECTORY) {
             trail.add(new Folder(item.id(), item.name()));
-            showDirectory();
+            showFolder();
             return;
         }
-        Uri uri = DocumentsContract.buildDocumentUriUsingTree(tree, item.id());
+        Uri uri = uriFor(item);
         switch (selection.toggle(uri)) {
             case LIMIT -> Toast.makeText(getContext(), getResources().getString(R.string.browser_limit,
                     selectionLimit), Toast.LENGTH_SHORT).show();
@@ -342,8 +640,16 @@ final class FolderBrowserPage extends LinearLayout {
         }
     }
 
+    /** 文件夹页用 SAF 文档 URI，相册页用媒体库 URI。 */
+    private Uri uriFor(FolderPhotos.Entry entry) {
+        return mode == Mode.FOLDER
+                ? DocumentsContract.buildDocumentUriUsingTree(tree, entry.id())
+                : AlbumMediaSource.photoUri(Long.parseLong(entry.id()));
+    }
+
     private void refresh() {
-        displayed = FolderPhotos.visible(entries, filter, order);
+        displayed = FolderPhotos.visible(entries, filter,
+                mode == Mode.FOLDER ? order : FolderPhotos.Order.NEWEST);
         adapter.notifyDataSetChanged();
         filters.forEach((item, button) -> {
             boolean selected = item == filter;
@@ -351,7 +657,11 @@ final class FolderBrowserPage extends LinearLayout {
             button.setTextColor(selected ? ACCENT : INK);
             button.setBackground(shape(selected ? SELECTED : CANVAS, selected ? ACCENT : BORDER, 13));
         });
-        sort.setText(order.label);
+        // 相册页排序固定时间降序（查询里排好），只有文件夹页提供排序菜单。
+        boolean folderMode = mode == Mode.FOLDER;
+        sort.setText(folderMode ? order.label : "时间 ↓");
+        sort.setEnabled(folderMode);
+        sort.setAlpha(folderMode ? 1f : 0.4f);
         updateFooter();
         if (displayed.isEmpty() && !entries.isEmpty()) {
             message.setText("当前筛选没有匹配的照片");
@@ -403,6 +713,18 @@ final class FolderBrowserPage extends LinearLayout {
         }
     }
 
+    private final class AlbumAdapter extends BaseAdapter {
+        @Override public int getCount() { return albums.size(); }
+        @Override public AlbumPhotos.Album getItem(int position) { return albums.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        @Override public View getView(int position, View recycled, ViewGroup parent) {
+            AlbumCell cell = recycled instanceof AlbumCell existing ? existing : new AlbumCell();
+            cell.bind(getItem(position));
+            return cell;
+        }
+    }
+
     private final class Tile extends LinearLayout {
         private final FolderPreviewLoader.Preview image;
         private final FolderIcon folder;
@@ -444,7 +766,7 @@ final class FolderBrowserPage extends LinearLayout {
                 setLayoutParams(new AbsListView.LayoutParams(-1, height));
             }
             boolean directory = entry.kind() == FolderPhotos.Kind.DIRECTORY;
-            Uri uri = DocumentsContract.buildDocumentUriUsingTree(tree, entry.id());
+            Uri uri = uriFor(entry);
             boolean checked = !directory && selection.contains(uri);
             setSelected(checked);
             setBackground(shape(checked ? SELECTED : SURFACE, checked ? ACCENT : BORDER, 12));
@@ -456,6 +778,43 @@ final class FolderBrowserPage extends LinearLayout {
             detail.setVisibility(directory ? INVISIBLE : VISIBLE);
             detail.setText(entry.size() > 0 ? getResources().getString(R.string.browser_file_detail,
                     entry.kind().label, Formatter.formatShortFileSize(getContext(), entry.size())) : entry.kind().label);
+        }
+    }
+
+    /** 相册卡片：封面居中裁切 + 相册名 + 张数。 */
+    private final class AlbumCell extends LinearLayout {
+        private final FolderPreviewLoader.Preview cover;
+        private final TextView name;
+        private final TextView count;
+
+        AlbumCell() {
+            super(FolderBrowserPage.this.getContext());
+            setOrientation(VERTICAL);
+            setPadding(dp(4), dp(4), dp(4), dp(4));
+            setBackground(shape(SURFACE, BORDER, 12));
+            FrameLayout preview = new FrameLayout(getContext());
+            cover = previews.new Preview(getContext());
+            cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            preview.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+            addView(preview, new LayoutParams(-1, dp(140)));
+            name = text("", 12, INK);
+            name.setGravity(Gravity.CENTER);
+            name.setSingleLine();
+            name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            addView(name, new LayoutParams(-1, dp(24)));
+            count = text("", 10, MUTED);
+            count.setGravity(Gravity.CENTER);
+            addView(count, new LayoutParams(-1, dp(17)));
+        }
+
+        void bind(AlbumPhotos.Album album) {
+            int height = dp(190);
+            if (getLayoutParams() == null || getLayoutParams().height != height) {
+                setLayoutParams(new AbsListView.LayoutParams(-1, height));
+            }
+            cover.show(AlbumMediaSource.photoUri(album.coverId()), false);
+            name.setText(album.name());
+            count.setText(getResources().getString(R.string.browser_album_count, album.count()));
         }
     }
 
@@ -485,6 +844,37 @@ final class FolderBrowserPage extends LinearLayout {
             outline.close();
             outline.moveTo(x, y + dp(7));
             outline.lineTo(x + dp(18), y + dp(7));
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            canvas.drawPath(outline, paint);
+        }
+    }
+
+    /** 无权限引导卡片的照片图标：外框 + 太阳 + 山。 */
+    private final class PhotoIcon extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path outline = new Path();
+
+        PhotoIcon(Context context, int color) {
+            super(context);
+            paint.setColor(color);
+            paint.setStrokeWidth(dp(2));
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStyle(Paint.Style.STROKE);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            float x = (w - dp(56)) / 2f, y = (h - dp(42)) / 2f;
+            outline.reset();
+            outline.addRoundRect(new RectF(x, y, x + dp(56), y + dp(42)), dp(6), dp(6), Path.Direction.CW);
+            outline.addCircle(x + dp(16), y + dp(13), dp(4), Path.Direction.CW);
+            outline.moveTo(x + dp(8), y + dp(33));
+            outline.lineTo(x + dp(20), y + dp(20));
+            outline.lineTo(x + dp(28), y + dp(27));
+            outline.lineTo(x + dp(38), y + dp(16));
+            outline.lineTo(x + dp(48), y + dp(33));
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -526,6 +916,24 @@ final class FolderBrowserPage extends LinearLayout {
         return button;
     }
 
+    private Button pill(String label, Runnable click) {
+        Button pill = new Button(getContext());
+        pill.setAllCaps(false);
+        pill.setSingleLine();
+        pill.setText(label);
+        pill.setTextSize(12);
+        pill.setTextColor(INK);
+        pill.setMinWidth(0);
+        pill.setMinimumWidth(0);
+        pill.setMinHeight(0);
+        pill.setMinimumHeight(0);
+        pill.setPadding(0, 0, 0, 0);
+        pill.setStateListAnimator(null);
+        pill.setBackground(shape(CANVAS, BORDER, 13));
+        pill.setOnClickListener(v -> click.run());
+        return pill;
+    }
+
     private GradientDrawable shape(int fill, int border, int radius) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(fill);
@@ -544,6 +952,10 @@ final class FolderBrowserPage extends LinearLayout {
         LinearLayout column = new LinearLayout(getContext());
         column.setOrientation(VERTICAL);
         return column;
+    }
+
+    private FrameLayout.LayoutParams matchParent() {
+        return new FrameLayout.LayoutParams(-1, -1);
     }
 
     private LayoutParams inset(int height, int top) {

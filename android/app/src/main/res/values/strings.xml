@@ -32,5 +32,6 @@
     <string name="browser_import">导入 %1$d 张</string>
     <string name="browser_limit">本次最多可选 %1$d 张</string>
     <string name="browser_file_detail">%1$s · %2$s</string>
+    <string name="browser_album_count">%1$d 张</string>
     <string name="app_version">版本 %1$s</string>
 </resources>

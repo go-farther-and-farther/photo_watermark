@@ -12,14 +12,16 @@ final class FolderPhotos {
     private FolderPhotos() {}
 
     enum Kind {
-        DIRECTORY("文件夹"), RAW("RAW"), JPEG("JPEG"), PNG("PNG"), OTHER("");
+        DIRECTORY("文件夹"), RAW("RAW"), JPEG("JPEG"), PNG("PNG"), HEIF("HEIC"),
+        WEBP("WEBP"), GIF("GIF"), BMP("BMP"), AVIF("AVIF"), TIFF("TIFF"),
+        IMAGE("图片"), OTHER("");
 
         final String label;
         Kind(String label) { this.label = label; }
     }
 
     enum Filter {
-        ALL("全部"), RAW("RAW"), IMAGES("JPEG / PNG");
+        ALL("全部"), RAW("RAW"), IMAGES("图片");
 
         final String label;
         Filter(String label) { this.label = label; }
@@ -36,13 +38,23 @@ final class FolderPhotos {
 
     enum Toggle { ADDED, REMOVED, LIMIT, ALREADY_IMPORTED }
 
+    /** 扩展名和 mime 双通道判断；未认识的 image/* 兜底成 IMAGE，避免再漏掉常见图片格式。 */
     static Kind kind(String name, String type) {
         String mime = type == null ? "" : type.toLowerCase(Locale.ROOT);
         if ("vnd.android.document/directory".equals(mime)) return Kind.DIRECTORY;
         if (RawFormat.matches(name, mime)) return Kind.RAW;
         String filename = name.toLowerCase(Locale.ROOT);
         if ("image/png".equals(mime) || filename.endsWith(".png")) return Kind.PNG;
-        if ("image/jpeg".equals(mime) || filename.endsWith(".jpeg") || filename.endsWith(".jpg")) return Kind.JPEG;
+        if ("image/jpeg".equals(mime) || filename.endsWith(".jpeg") || filename.endsWith(".jpg")
+                || filename.endsWith(".jpe") || filename.endsWith(".jfif")) return Kind.JPEG;
+        if ("image/heic".equals(mime) || "image/heif".equals(mime)
+                || filename.endsWith(".heic") || filename.endsWith(".heif")) return Kind.HEIF;
+        if ("image/webp".equals(mime) || filename.endsWith(".webp")) return Kind.WEBP;
+        if ("image/gif".equals(mime) || filename.endsWith(".gif")) return Kind.GIF;
+        if ("image/bmp".equals(mime) || "image/x-ms-bmp".equals(mime) || filename.endsWith(".bmp")) return Kind.BMP;
+        if ("image/avif".equals(mime) || filename.endsWith(".avif")) return Kind.AVIF;
+        if ("image/tiff".equals(mime) || filename.endsWith(".tif") || filename.endsWith(".tiff")) return Kind.TIFF;
+        if (mime.startsWith("image/")) return Kind.IMAGE;
         return Kind.OTHER;
     }
 
@@ -62,7 +74,7 @@ final class FolderPhotos {
                 case RAW -> {
                     if (filter != Filter.IMAGES) photos.add(entry);
                 }
-                case JPEG, PNG -> {
+                case JPEG, PNG, HEIF, WEBP, GIF, BMP, AVIF, TIFF, IMAGE -> {
                     if (filter != Filter.RAW) photos.add(entry);
                 }
                 case OTHER -> {}
