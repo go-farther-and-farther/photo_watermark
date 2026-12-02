@@ -69,7 +69,7 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 
 # ========== 版本与项目信息 ==========
-VERSION = 'v2.3.0'
+VERSION = 'v2.4.0'
 PROJECT_URL = 'https://github.com/go-farther-and-farther/photo_watermark'
 
 
