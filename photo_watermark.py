@@ -55,6 +55,8 @@ from compressor import (
 import color_grade
 # 带水印成品的 EXIF：保留拍摄参数，去掉定位和机身序列号
 import output_exif
+# 签名（自定义文字）专用字体：内置字体登记、缺字回退、多段混排
+import signature_fonts
 from card_options import CARD_FIELDS, THEMES, CardOptions, load_card_settings
 from parameter_card import render_parameter_card
 from raw_photo import RAW_FORMATS, develop_raw, is_raw, raw_dimensions
@@ -255,6 +257,8 @@ BORDER_BACKGROUND_IMAGE = get_config_value('基础设置', '边框背景图', BO
 BORDER_BACKGROUND_OPACITY = get_config_value('基础设置', '边框背景图透明度', BORDER_BACKGROUND_OPACITY if 'BORDER_BACKGROUND_OPACITY' in dir() else 128, 'int')
 DEFAULT_BRAND = get_config_value('基础设置', '默认品牌', DEFAULT_BRAND if 'DEFAULT_BRAND' in dir() else '')
 DEFAULT_TEXT = get_config_value('基础设置', '自定义文字', DEFAULT_TEXT if 'DEFAULT_TEXT' in dir() else '')
+# 签名字体（自定义文字专用）：default = 跟随全局字体，其余为 signature_fonts 里的 key
+SIGNATURE_FONT = get_config_value('基础设置', '签名字体', SIGNATURE_FONT if 'SIGNATURE_FONT' in dir() else signature_fonts.DEFAULT_KEY)
 DEFAULT_PREVIEW_PHOTO = get_config_value('基础设置', '默认预览照片', DEFAULT_PREVIEW_PHOTO if 'DEFAULT_PREVIEW_PHOTO' in dir() else '')
 
 # 文字模板
@@ -335,6 +339,7 @@ SQUARE_STYLE = get_config_value('智能样式', '方形样式', SQUARE_STYLE if 
 # 调色模板（作用于照片本体；「原图」=关闭，强度 0-100）
 GRADE_TEMPLATE = get_config_value('基础设置', '调色模板', GRADE_TEMPLATE if 'GRADE_TEMPLATE' in dir() else '原图')
 GRADE_STRENGTH = get_config_value('基础设置', '调色强度', GRADE_STRENGTH if 'GRADE_STRENGTH' in dir() else 100, 'int')
+RAW_RECOVER_HIGHLIGHTS = get_config_value('基础设置', 'RAW高光恢复', RAW_RECOVER_HIGHLIGHTS, 'bool')
 GRADE_TEMPLATES = color_grade.load_templates(_ini_config)
 CARD_OPTIONS, CARD_TEMPLATES = load_card_settings(_ini_config.get('参数卡', '预设', fallback=''))
 
@@ -645,6 +650,73 @@ def get_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     default_font = ImageFont.load_default()
     _font_cache[cache_key] = default_font
     return default_font
+
+
+# ========== 签名字体（自定义文字/签名专用，缺字回退全局字体）==========
+
+_sig_warned = False
+
+
+def _warn_signature_font(reason):
+    """签名字体用不上时在控制台提示一次；出图不受影响（签名沿用全局字体）。"""
+    global _sig_warned
+    if not _sig_warned:
+        _sig_warned = True
+        print(f'  [警告] {reason}')
+
+
+def _signature_font(reference_font):
+    """签名/自定义文字用的字体，字号与 reference_font 相同。
+
+    返回 (签名字体, 兜底字体)。设置为「跟随全局字体」，或选中的内置字体文件缺失/
+    损坏（控制台提示一次）时返回 (None, None)——调用方沿用原画法，所以默认设置下
+    出图与旧版逐像素相同。内置字体没收录的字（生僻字、emoji）由兜底字体（就是
+    reference_font）补上，不会显示成方框。
+    """
+    path, reason = signature_fonts.resolve(SIGNATURE_FONT)
+    if not path:
+        if SIGNATURE_FONT and SIGNATURE_FONT != signature_fonts.DEFAULT_KEY:
+            _warn_signature_font(reason)
+        return None, None
+    try:
+        return signature_fonts.load(path, getattr(reference_font, 'size', 12)), reference_font
+    except signature_fonts.SignatureFontError as e:
+        _warn_signature_font(e)
+        return None, None
+
+
+def _signature_runs(text, sep, signature, font):
+    """把正文 text 和签名 signature 排成一行，返回 [(文字, 字体), ...]。
+
+    签名字体为「跟随全局字体」时用 sep 连成一段，与旧版写法完全一致；选了签名
+    字体时签名单独成段（缺字再拆给兜底字体），正文和分隔符仍是全局字体 font。
+    只画签名时 text 传空即可。
+    """
+    sig_font, sig_fb = _signature_font(font)
+    if not signature or sig_font is None:
+        joined = sep.join(part for part in (text, signature) if part)
+        return [(joined, font)] if joined else []
+    return ([(text, font), (sep, font)] if text else []) + \
+        signature_fonts.expand_runs(signature, sig_font, sig_fb)
+
+
+def _measure_line(draw, runs):
+    """一行 runs 的墨迹框（行首在原点）：(x0, y0, x1, y1)；空行返回 (0, 0, 0, 0)。"""
+    if not runs:
+        return (0, 0, 0, 0)
+    if len(runs) == 1:
+        return draw.textbbox((0, 0), runs[0][0], font=runs[0][1])
+    return signature_fonts.measure_runs(runs)
+
+
+def _draw_line(draw, runs, xy, fill):
+    """在 xy（左上锚点）画一行 runs。只有一段时就是原来的 draw.text，逐像素不变。"""
+    if not runs:
+        return None
+    if len(runs) == 1:
+        draw.text(xy, runs[0][0], fill=fill, font=runs[0][1])
+        return None
+    return signature_fonts.draw_runs(draw, xy, runs, fill)
 
 
 def get_logo_by_brand(brand: str, logo_dir: str = '') -> str:
@@ -1026,29 +1098,14 @@ def apply_white_border(
             font=font_bold,
         )
 
-    # 绘制日期时间 + 自定义文字（第二行右侧）
-    if datetime_text:
-        # format_template 已把 {日期} 规范为 YYYY-MM-DD，这里不再二次替换/截断；
-        # 否则自定义模板里日期以外的文字（含冒号或超 10 字）会被误伤
-        date_line = f"{datetime_text}  {custom_text}" if custom_text else datetime_text
-        bbox = draw.textbbox((0, 0), date_line, font=font)
-        text_width = bbox[2] - bbox[0]
-        date_x = right_x - text_width
-        draw.text(
-            (date_x, margin_top + font_size + LINE_SPACING),
-            date_line,
-            fill=COLOR_DATE,
-            font=font,
-        )
-    elif custom_text:
-        bbox = draw.textbbox((0, 0), custom_text, font=font)
-        text_width = bbox[2] - bbox[0]
-        draw.text(
-            (right_x - text_width, margin_top + font_size + LINE_SPACING),
-            custom_text,
-            fill=COLOR_DATE,
-            font=font,
-        )
+    # 绘制日期时间 + 自定义文字（第二行右侧，整行右对齐；签名可换字体）
+    # format_template 已把 {日期} 规范为 YYYY-MM-DD，这里不再二次替换/截断；
+    # 否则自定义模板里日期以外的文字（含冒号或超 10 字）会被误伤
+    date_runs = _signature_runs(datetime_text, '  ', custom_text, font)
+    if date_runs:
+        bbox = _measure_line(draw, date_runs)
+        date_x = right_x - (bbox[2] - bbox[0])
+        _draw_line(draw, date_runs, (date_x, margin_top + font_size + LINE_SPACING), COLOR_DATE)
 
     return new_image
 
@@ -1061,6 +1118,7 @@ def apply_transparent_watermark(
     font_ratio: float = 0.0,
     text_color: Tuple[int, int, int] = None,
     margin_ratio: float = 0.0,
+    signature: str = '',
 ) -> Image.Image:
     """
     应用半透明水印样式
@@ -1073,6 +1131,7 @@ def apply_transparent_watermark(
         font_ratio: 字体大小比例（相对于图片宽度）
         text_color: 文字颜色 (R, G, B)，None则使用配置默认值
         margin_ratio: 边距比例（相对于图片宽度）
+        signature: 签名，追加在 text 后面（空格隔开）；选了签名字体时单独成段
 
     Returns:
         添加水印后的图片
@@ -1097,8 +1156,11 @@ def apply_transparent_watermark(
     font_size = max(16, int(width * font_ratio))
     font = get_font(font_size)
 
+    # 签名追加在文字后面：跟随全局字体时并成一段（与旧版一致），否则签名单独成段
+    runs = _signature_runs(text, ' ', signature, font)
+
     # 计算文字尺寸
-    bbox = draw.textbbox((0, 0), text, font=font)
+    bbox = _measure_line(draw, runs)
     text_width = bbox[2] - bbox[0]
     text_height = bbox[3] - bbox[1]
 
@@ -1115,16 +1177,11 @@ def apply_transparent_watermark(
     # 绘制阴影（透明度钳制在 0-255，防止输入超范围值时报错）
     opacity = max(0, min(255, int(opacity)))
     shadow_offset = max(1, font_size // 20)
-    draw.text(
-        (x + shadow_offset, y + shadow_offset),
-        text,
-        fill=(0, 0, 0, opacity // 2),
-        font=font,
-    )
+    _draw_line(draw, runs, (x + shadow_offset, y + shadow_offset), (0, 0, 0, opacity // 2))
 
     # 绘制文字
     r, g, b = text_color
-    draw.text((x, y), text, fill=(r, g, b, opacity), font=font)
+    _draw_line(draw, runs, (x, y), (r, g, b, opacity))
 
     # 合并图层
     if image.mode != 'RGBA':
@@ -1188,18 +1245,15 @@ def apply_color_border(
     font_size = max(12, bottom_border // 3)
     font = get_font(font_size)
 
-    # 组合显示文本（使用模板）
-    display_text = format_template(TEMPLATE_BORDER, exif_data)
-    if custom_text:
-        display_text = f"{display_text} | {custom_text}" if display_text else custom_text
+    # 组合显示文本（使用模板）；签名跟在参数后面，选了签名字体时单独成段
+    display_runs = _signature_runs(format_template(TEMPLATE_BORDER, exif_data), ' | ', custom_text, font)
 
-    if display_text:
+    if display_runs:
         # 居中显示
-        bbox = draw.textbbox((0, 0), display_text, font=font)
-        text_width = bbox[2] - bbox[0]
-        x = (new_width - text_width) // 2
+        bbox = _measure_line(draw, display_runs)
+        x = (new_width - (bbox[2] - bbox[0])) // 2
         y = height + border_size + (bottom_border - font_size) // 2
-        draw.text((x, y), display_text, fill=text_color, font=font)
+        _draw_line(draw, display_runs, (x, y), text_color)
 
     return new_image
 
@@ -1307,48 +1361,51 @@ def apply_blur_border(
     else:
         shadow_draw = None
 
-    def _shadow(text, x, y, fnt):
+    def _shadow(runs, x, y):
         if shadow_draw:
             offset = max(1, font_size // 15)
-            shadow_draw.text((x + offset, y + offset), text,
-                             fill=(0, 0, 0, 170), font=fnt)
+            _draw_line(shadow_draw, runs, (x + offset, y + offset), (0, 0, 0, 170))
 
-    # 居中 x 只依赖 (text, font)，算一次存进行里，避免合成时重复 textbbox
-    def _center_x(text, fnt):
-        bbox = draw.textbbox((0, 0), text, font=fnt)
+    # 居中 x 只依赖这一行的内容，算一次存进行里，避免合成时重复 textbbox
+    def _center_x(runs):
+        bbox = _measure_line(draw, runs)
         return (new_width - (bbox[2] - bbox[0])) // 2
 
     rows = []
     if line1_text:
-        x1 = _center_x(line1_text, font)
-        _shadow(line1_text, x1, y_start, font)
-        rows.append((line1_text, x1, y_start, font))
+        runs = [(line1_text, font)]
+        x1 = _center_x(runs)
+        _shadow(runs, x1, y_start)
+        rows.append((runs, x1, y_start))
     if line2_text:
         y2 = y_start + font_size + 6
-        x2 = _center_x(line2_text, font)
-        _shadow(line2_text, x2, y2, font)
-        rows.append((line2_text, x2, y2, font))
+        runs = [(line2_text, font)]
+        x2 = _center_x(runs)
+        _shadow(runs, x2, y2)
+        rows.append((runs, x2, y2))
     if custom_text:
+        # 第三行签名：比参数行小一号，可换签名字体
         custom_font = get_font(max(12, font_size - 2))
+        runs = _signature_runs('', '', custom_text, custom_font)
         y3 = y_start + (font_size + 6) * 2
-        x3 = _center_x(custom_text, custom_font)
-        _shadow(custom_text, x3, y3, custom_font)
-        rows.append((custom_text, x3, y3, custom_font))
+        x3 = _center_x(runs)
+        _shadow(runs, x3, y3)
+        rows.append((runs, x3, y3))
 
     if rows:
         # 阴影/文字墨迹只存在于底部文字条：只对该条带做 RGBA 转换、模糊与合成，
         # 避免整幅图 3 次全图遍历 + 全图高斯模糊（大图上每张可省 1-2 秒）
         blur_radius = max(1.5, font_size * 0.04)
         pad = int(blur_radius * 3) + max(4, font_size // 15) + 2  # 模糊扩散 + 阴影偏移余量
-        strip_top = max(0, min(y for _, _, y, _ in rows) - pad)
+        strip_top = max(0, min(y for _, _, y in rows) - pad)
 
         strip = new_image.crop((0, strip_top, new_width, new_height)).convert('RGBA')
         if shadow_draw:
             shadow_strip = shadow_layer.crop((0, strip_top, new_width, new_height))
             strip.alpha_composite(shadow_strip.filter(ImageFilter.GaussianBlur(radius=blur_radius)))
         text_draw = ImageDraw.Draw(strip)
-        for text, x, y, fnt in rows:
-            text_draw.text((x, y - strip_top), text, fill=text_color, font=fnt)
+        for runs, x, y in rows:
+            _draw_line(text_draw, runs, (x, y - strip_top), text_color)
         new_image.paste(strip.convert('RGB'), (0, strip_top))
 
     return new_image
@@ -1373,8 +1430,7 @@ def get_art_font(size: int, weight: float = 700.0):
     size = int(max(10, size))
     candidates = []
     if ART_FONT_PATH:
-        p = Path(ART_FONT_PATH)
-        candidates.append(str(p if p.is_absolute() else get_base_dir() / p))
+        candidates.append(resource_path(ART_FONT_PATH))
     candidates.append(resource_path(ART_BUNDLED_FONT))
     key = (size, weight, tuple(candidates))
     if key in _art_font_cache:
@@ -1399,19 +1455,55 @@ def get_art_font(size: int, weight: float = 700.0):
     return font
 
 
-def _draw_text_with_soft_shadow(img, text, xy, font, text_color, text_shadow):
+# 艺术字体下拉：显示文字 <-> 路径。内置 Montserrat 是留空时的默认，单列一项；
+# 其余内置字体存相对程序目录的路径（assets/fonts/…），自定义路径原样显示和保存。
+ART_BUNDLED_LABEL = '内置 Montserrat Italic'
+
+
+def art_font_choices():
+    """艺术字体下拉的选项：内置 Montserrat 在最前，之后是其余内置字体（按登记表顺序）"""
+    return [ART_BUNDLED_LABEL] + [entry.label for entry in signature_fonts.SIGNATURE_FONTS
+                                  # Montserrat 就是留空时的内置默认，不再重复列出
+                                  if entry.filename and entry.key != 'montserrat']
+
+
+def art_font_label(path):
+    """艺术字体路径 -> 下拉显示文字：内置字体显示名字，自定义路径原样显示"""
+    if not path:
+        return ART_BUNDLED_LABEL
+    target = os.path.normcase(os.path.abspath(get_base_dir() / path))
+    for entry in signature_fonts.SIGNATURE_FONTS:
+        if entry.filename and target == os.path.normcase(str(get_base_dir() / 'assets' / 'fonts' / entry.filename)):
+            return entry.label
+    return path
+
+
+def art_font_path(label):
+    """艺术字体下拉显示文字 -> 路径：内置 Montserrat 存空，其余内置字体存相对路径，自定义路径原样"""
+    if label == ART_BUNDLED_LABEL:
+        return ''
+    for entry in signature_fonts.SIGNATURE_FONTS:
+        if entry.filename and entry.label == label:
+            return f'assets/fonts/{entry.filename}'
+    return label
+
+
+def _draw_text_with_soft_shadow(img, runs, xy, text_color, text_shadow):
     """在 RGBA 图上画一行带柔和阴影的文字（art/wordmark 样式共用）：
     黑色文字单独成层、高斯模糊后偏移合成，再画彩色文字。
+    runs 是 [(文字, 字体), ...]，签名行可以由多段不同字体组成。
     注意 img 必须是 RGBA 模式（直接在 RGB 上画带 alpha 的颜色会丢 alpha）。"""
     from PIL import ImageFilter  # 阴影模糊用
-    fs = getattr(font, 'size', None) or 20
+    if not runs:
+        return
+    size = max(getattr(font, 'size', 0) or 20 for _, font in runs)
     if text_shadow:
         sh = Image.new('RGBA', img.size, (0, 0, 0, 0))
-        ImageDraw.Draw(sh).text(xy, text, font=font, fill=(0, 0, 0, 200))
-        sh = sh.filter(ImageFilter.GaussianBlur(radius=max(1.5, fs * 0.03)))
-        off = max(1, fs // 25)
+        _draw_line(ImageDraw.Draw(sh), runs, xy, (0, 0, 0, 200))
+        sh = sh.filter(ImageFilter.GaussianBlur(radius=max(1.5, size * 0.03)))
+        off = max(1, size // 25)
         img.alpha_composite(sh, (off, off))
-    ImageDraw.Draw(img).text(xy, text, font=font, fill=tuple(text_color) + (255,))
+    _draw_line(ImageDraw.Draw(img), runs, xy, tuple(text_color) + (255,))
 
 
 def apply_art_style(
@@ -1471,15 +1563,16 @@ def apply_art_style(
     font1 = get_art_font(max(16, int(width * font_ratio)))
     font2 = get_font(max(12, int(width * params_ratio)))
 
-    def _draw_with_shadow(text: str, xy: tuple, font):
+    def _draw_with_shadow(runs, xy: tuple):
         """柔和阴影：黑色文字单独层模糊后偏移合成，再画彩色文字（共用实现）"""
-        _draw_text_with_soft_shadow(img, text, xy, font, text_color, text_shadow)
+        _draw_text_with_soft_shadow(img, runs, xy, text_color, text_shadow)
 
     # 布局：底部中央（参考图版式：品牌大字在上，参数小字在下）
     gap = max(4, int(width * 0.006))
+    sig_runs = _signature_runs('', '', custom_text, font2)
     b1 = draw.textbbox((0, 0), line1_text, font=font1) if line1_text else (0, 0, 0, 0)
     b2 = draw.textbbox((0, 0), line2_text, font=font2) if line2_text else (0, 0, 0, 0)
-    b3 = draw.textbbox((0, 0), custom_text, font=font2) if custom_text else (0, 0, 0, 0)
+    b3 = _measure_line(draw, sig_runs)
     h1, h2, h3 = b1[3] - b1[1], b2[3] - b2[1], b3[3] - b3[1]
     block_h = h1 + (gap + h2 if line2_text else 0) + (gap + h3 if custom_text else 0)
     bottom_margin = int(height * 0.045)
@@ -1487,15 +1580,15 @@ def apply_art_style(
     y_cur = height - bottom_margin - block_h
     if line1_text:
         x1 = (width - (b1[2] - b1[0])) // 2 - b1[0]
-        _draw_with_shadow(line1_text, (x1, y_cur - b1[1]), font1)
+        _draw_with_shadow([(line1_text, font1)], (x1, y_cur - b1[1]))
         y_cur += h1 + gap
     if line2_text:
         x2 = (width - (b2[2] - b2[0])) // 2 - b2[0]
-        _draw_with_shadow(line2_text, (x2, y_cur - b2[1]), font2)
+        _draw_with_shadow([(line2_text, font2)], (x2, y_cur - b2[1]))
         y_cur += h2 + gap
     if custom_text:
         x3 = (width - (b3[2] - b3[0])) // 2 - b3[0]
-        _draw_with_shadow(custom_text, (x3, y_cur - b3[1]), font2)
+        _draw_with_shadow(sig_runs, (x3, y_cur - b3[1]))
 
     return img.convert('RGB')
 
@@ -1586,15 +1679,16 @@ def apply_wordmark_style(
         if hh > 0:
             font_model = get_art_font(int(round(target_h * target_h / hh)))
 
-    def _draw_with_shadow(text: str, xy: tuple, font):
+    def _draw_with_shadow(runs, xy: tuple):
         """柔和阴影：黑色文字单独层模糊后偏移合成，再画彩色文字（共用实现）"""
-        _draw_text_with_soft_shadow(img, text, xy, font, text_color, text_shadow)
+        _draw_text_with_soft_shadow(img, runs, xy, text_color, text_shadow)
 
     # 布局：底部中央（字标+机型 在上，参数在下，自定义文字最后）
     gap = max(4, int(width * 0.006))
+    sig_runs = _signature_runs('', '', custom_text, font2)
     b_m = draw.textbbox((0, 0), model_part, font=font_model) if model_part else (0, 0, 0, 0)
     b2 = draw.textbbox((0, 0), line2_text, font=font2) if line2_text else (0, 0, 0, 0)
-    b3 = draw.textbbox((0, 0), custom_text, font=font2) if custom_text else (0, 0, 0, 0)
+    b3 = _measure_line(draw, sig_runs)
     row1_w = line1_image.width + (gap + (b_m[2] - b_m[0]) if model_part else 0)
     h1, h2, h3 = line1_image.height, b2[3] - b2[1], b3[3] - b3[1]
     block_h = h1 + (gap + h2 if line2_text else 0) + (gap + h3 if custom_text else 0)
@@ -1616,15 +1710,15 @@ def apply_wordmark_style(
     if model_part:
         x_m = x1 + line1_image.width + gap
         y_m = y_cur + h1 - b_m[3]
-        _draw_with_shadow(model_part, (x_m, y_m), font_model)
+        _draw_with_shadow([(model_part, font_model)], (x_m, y_m))
     y_cur += h1 + gap
     if line2_text:
         x2 = (width - (b2[2] - b2[0])) // 2 - b2[0]
-        _draw_with_shadow(line2_text, (x2, y_cur - b2[1]), font2)
+        _draw_with_shadow([(line2_text, font2)], (x2, y_cur - b2[1]))
         y_cur += h2 + gap
     if custom_text:
         x3 = (width - (b3[2] - b3[0])) // 2 - b3[0]
-        _draw_with_shadow(custom_text, (x3, y_cur - b3[1]), font2)
+        _draw_with_shadow(sig_runs, (x3, y_cur - b3[1]))
 
     return img.convert('RGB')
 
@@ -1637,6 +1731,7 @@ def apply_parameter_card(image, exif_data, signature, *, leica=False, options=No
         image, exif_data, signature, leica=leica, options=CARD_OPTIONS if options is None else options,
         logo_paths=logo_paths, brand=_strip_company_suffixes((exif_data.get('brand') or '').upper()),
         get_font=get_font, leica_font=local_pack / 'parameters.ttf',
+        signature_font=_signature_font,
     )
 
 
@@ -1661,19 +1756,17 @@ def apply_single_style(image, style, exif_data, custom_text, logo_path, **kwargs
             logo_path=logo_path,
         )
     elif style == 'transparent':
-        # 模板参数 + 自定义签名（签名追加在参数后面，不替换参数）
         text = format_template(TEMPLATE_TRANSPARENT, exif_data)
-        if custom_text:
-            text = f"{text} {custom_text}" if text else custom_text
-        if not text:
+        if not text and not custom_text:
             # 兜底：签名 → 相机 → 拍摄日期（日期始终存在）
             text = DEFAULT_TEXT or exif_data.get('camera') or ''
             if not text and exif_data.get('datetime'):
                 text = exif_data['datetime'].replace(':', '-', 2)[:10]
             if not text:
                 print("  [警告] 没有可显示的水印文字")
+        # 模板参数 + 自定义签名（签名追加在参数后面，不替换参数；签名字体在函数内处理）
         return apply_transparent_watermark(
-            image, text,
+            image, text, signature=custom_text,
             position=kwargs.get('position', ''),
             opacity=kwargs.get('opacity', 0),
             font_ratio=kwargs.get('font_ratio', 0.0),
@@ -1756,10 +1849,15 @@ def _apply_grade(image):
 
 
 def _render_raw(path, max_edge=0, *, preview=False, original=False):
-    """显影后在量化前调色，方向由 LibRaw 处理。"""
-    pixels = develop_raw(path, max_edge, preview=preview)
-    params = GRADE_TEMPLATES.get(GRADE_TEMPLATE, {}) if GRADE_TEMPLATE != color_grade.OFF_TEMPLATE else {}
-    return color_grade.grade_rgb_to_image(pixels, params, 0 if original else GRADE_STRENGTH / 100.0)
+    """RAW 的曝光在显影时应用，其余调色在量化前处理。"""
+    strength = 0 if original else max(0, min(100, GRADE_STRENGTH)) / 100.0
+    params = GRADE_TEMPLATES.get(GRADE_TEMPLATE, {}) if strength and GRADE_TEMPLATE != color_grade.OFF_TEMPLATE else {}
+    exposure_ev = params.get('exposure', 0.0) * strength
+    if exposure_ev:
+        params = dict(params, exposure=0)
+    pixels = develop_raw(path, max_edge, preview=preview, exposure_ev=exposure_ev,
+                         recover_highlights=RAW_RECOVER_HIGHLIGHTS and not original)
+    return color_grade.grade_rgb_to_image(pixels, params, strength)
 
 
 @dataclass
@@ -2194,10 +2292,11 @@ def refresh_globals_from_ini():
         ART_FONT_PATH, ART_FONT_RATIO, ART_PARAMS_RATIO, ART_TEXT_COLOR, ART_TEXT_SHADOW, \
         WORDMARK_RATIO, WORDMARK_TEXT_COLOR, WORDMARK_TEXT_SHADOW, \
         BORDER_HEIGHT_RATIO, COMPRESS_MAX_EDGE, COMPRESS_TARGET_MB, COMPRESS_SUBFOLDER, \
-        GRADE_TEMPLATE, GRADE_STRENGTH, GRADE_TEMPLATES, KEEP_SHOOTING_EXIF
+        GRADE_TEMPLATE, GRADE_STRENGTH, GRADE_TEMPLATES, KEEP_SHOOTING_EXIF, SIGNATURE_FONT, RAW_RECOVER_HIGHLIGHTS
     _ini_config = load_ini_config()
     DEFAULT_STYLE = get_config_value('基础设置', '默认样式', DEFAULT_STYLE)
     DEFAULT_TEXT = get_config_value('基础设置', '自定义文字', DEFAULT_TEXT)
+    SIGNATURE_FONT = get_config_value('基础设置', '签名字体', SIGNATURE_FONT)
     DEFAULT_BRAND = get_config_value('基础设置', '默认品牌', DEFAULT_BRAND)
     # 兜底用当前全局值（与模块加载的 config.py 继承口径一致），
     # 而不是硬编码 False——否则两份 ini 均缺该键时，保存一次设置就会
@@ -2235,6 +2334,7 @@ def refresh_globals_from_ini():
     COMPRESS_SUBFOLDER = get_config_value('压缩设置', '压缩输出子文件夹', COMPRESS_SUBFOLDER)
     GRADE_TEMPLATE = get_config_value('基础设置', '调色模板', GRADE_TEMPLATE)
     GRADE_STRENGTH = get_config_value('基础设置', '调色强度', GRADE_STRENGTH, 'int')
+    RAW_RECOVER_HIGHLIGHTS = get_config_value('基础设置', 'RAW高光恢复', RAW_RECOVER_HIGHLIGHTS, 'bool')
     GRADE_TEMPLATES = color_grade.load_templates(_ini_config)
     CARD_OPTIONS, CARD_TEMPLATES = load_card_settings(_ini_config.get('参数卡', '预设', fallback=''))
     _art_font_cache.clear()  # 字体可能变了，清缓存
@@ -2252,7 +2352,7 @@ PREVIEW_OVERRIDABLE = (
     'ART_FONT_PATH', 'ART_FONT_RATIO', 'ART_PARAMS_RATIO',
     'ART_TEXT_COLOR', 'ART_TEXT_SHADOW',
     'WORDMARK_RATIO', 'WORDMARK_TEXT_COLOR', 'WORDMARK_TEXT_SHADOW',
-    'GRADE_TEMPLATE', 'GRADE_STRENGTH',
+    'GRADE_TEMPLATE', 'GRADE_STRENGTH', 'SIGNATURE_FONT', 'RAW_RECOVER_HIGHLIGHTS',
 )
 
 # 预览渲染互斥锁：防止后台线程并发改全局配置导致渲染错乱
@@ -2622,6 +2722,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     _brand_name = {c: n for n, c in BRAND_OPTIONS}
     v_brand = tk.StringVar(value=_brand_name.get(DEFAULT_BRAND.upper(), '自动'))
     v_text = tk.StringVar(value=DEFAULT_TEXT)
+    # 签名字体：下拉显示中文名，存 ini 和预览用 key
+    _sig_key = {label: key for key, label in signature_fonts.font_choices()}
+    v_sig_font = tk.StringVar(value=signature_fonts.label_of(SIGNATURE_FONT) or '跟随全局字体')
     # 样式用中文显示，保存时映射回代码
     _style_name = {k: lbl for k, lbl, _ in STYLE_OPTIONS}
     _style_code = {lbl: k for k, lbl, _ in STYLE_OPTIONS}
@@ -2655,7 +2758,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     v_art_params = tk.IntVar(value=int(ART_PARAMS_RATIO * 10000))     # 万分比
     v_art_shadow = tk.BooleanVar(value=bool(ART_TEXT_SHADOW))
     v_art_color = tk.StringVar(value=color_to_name(ART_TEXT_COLOR))
-    v_art_path = tk.StringVar(value=ART_FONT_PATH)
+    v_art_pick = tk.StringVar(value=art_font_label(ART_FONT_PATH))   # 显示文字，保存时转路径
     v_wm_ratio = tk.IntVar(value=int(WORDMARK_RATIO * 1000))           # 千分比
     v_wm_color = tk.StringVar(value=color_to_name(WORDMARK_TEXT_COLOR))
     v_wm_shadow = tk.BooleanVar(value=bool(WORDMARK_TEXT_SHADOW))
@@ -2672,6 +2775,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     v_grade = tk.StringVar(value=GRADE_TEMPLATE if GRADE_TEMPLATE in GRADE_TEMPLATES
                            else _grade_off)
     v_grade_strength = tk.IntVar(value=max(0, min(100, int(GRADE_STRENGTH))))
+    v_raw_highlights = tk.BooleanVar(value=RAW_RECOVER_HIGHLIGHTS)
     v_grade_preview = tk.StringVar(value=v_grade.get())   # 预览用（编辑时指向临时模板）
     v_grade_name = tk.StringVar(value='我的模板')
     v_g_expo = tk.IntVar(value=0)
@@ -2684,6 +2788,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     v_g_black = tk.IntVar(value=0)
     v_g_mid = tk.IntVar(value=0)
     v_g_vibrance = tk.IntVar(value=0)
+    v_g_whites = tk.IntVar(value=0)      # 白色色阶（滑杆 −100..100，内部 −1..1）
+    v_g_blacks = tk.IntVar(value=0)      # 黑色色阶
+    v_g_bright = tk.IntVar(value=0)      # 亮度
     v_color_mix = {f'{band}_{axis}': tk.IntVar(value=0)
                    for band, *_ in color_grade.COLOR_BANDS for axis, _ in color_grade.COLOR_AXES}
     v_original = tk.BooleanVar(value=False)
@@ -2744,7 +2851,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             'BORDER_FRAME_COLOR': parse_color(v_border_color.get()),
             'BORDER_TEXT_COLOR': parse_color(v_border_text.get()),
             'SMART_STYLE': 'auto' if v_smart.get() else 'off',
-            'ART_FONT_PATH': v_art_path.get(),
+            'ART_FONT_PATH': art_font_path(v_art_pick.get()),
             'ART_FONT_RATIO': v_art_font.get() / 1000.0,
             'ART_PARAMS_RATIO': v_art_params.get() / 10000.0,
             'ART_TEXT_COLOR': parse_color(v_art_color.get()),
@@ -2754,6 +2861,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             'WORDMARK_TEXT_SHADOW': v_wm_shadow.get(),
             'GRADE_TEMPLATE': v_grade_preview.get(),
             'GRADE_STRENGTH': v_grade_strength.get(),
+            'RAW_RECOVER_HIGHLIGHTS': v_raw_highlights.get(),
+            'SIGNATURE_FONT': _sig_key.get(v_sig_font.get(), signature_fonts.DEFAULT_KEY),
             'CARD_OPTIONS': current_card(),
         }
 
@@ -2906,7 +3015,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             parent=win,
         )
         if path:
-            v_art_path.set(path)
+            v_art_pick.set(path)
 
     def on_restore_defaults():
         """把所有设置重置为默认值（读 水印设置.ini 默认配置），预览立即更新"""
@@ -2936,6 +3045,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
                 return fallback
 
             v_text.set(gd('基础设置', '自定义文字', ''))
+            v_sig_font.set(signature_fonts.label_of(gd('基础设置', '签名字体', 'default')) or '跟随全局字体')
+            v_raw_highlights.set(str(gd('基础设置', 'RAW高光恢复', '是')).lower() in ('是', 'yes', 'true', '1'))
             v_style.set(_style_name.get(gd('基础设置', '默认样式', 'strip'), '白底条形'))
             v_brand.set(_brand_name.get(str(gd('基础设置', '默认品牌', '')).upper(), '自动'))
             v_bg.set(gd('基础设置', '边框背景图', ''))
@@ -2947,6 +3058,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             v_target_mb.set('%g' % gd('压缩设置', '目标体积MB', 0, float))
             v_subfolder.set(gd('压缩设置', '压缩输出子文件夹', 'JPEG'))
             v_auto.set(str(gd('基础设置', '自动打开输出', '否')).lower() in ('是', 'yes', 'true', '1'))
+            v_keep_exif.set(str(gd('基础设置', '保留拍摄参数', '是')).lower() in ('是', 'yes', 'true', '1'))
             v_console.set(str(gd('基础设置', '显示控制台窗口', '否')).lower() in ('是', 'yes', 'true', '1'))
             v_smart.set(str(gd('智能样式', '启用智能样式', '是')).lower() in ('是', 'yes', 'true', '1'))
             v_strip_h.set(int(round(gd('白条边框', '边框高度', 0.08, float) * 1000)))
@@ -2961,7 +3073,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             v_font.set(int(round(gd('半透明水印', '字体大小', 0.02, float) * 1000)))
             v_border_color.set(color_to_name(parse_color(gd('颜色设置', '边框颜色', '黑色'))))
             v_border_text.set(color_to_name(parse_color(gd('颜色设置', '边框文字颜色', '白色'))))
-            v_art_path.set(gd('艺术字体', '艺术字体路径', ''))
+            v_art_pick.set(art_font_label(gd('艺术字体', '艺术字体路径', '')))
             v_art_font.set(int(round(gd('艺术字体', '字体大小', 0.028, float) * 1000)))
             v_art_params.set(int(round(gd('艺术字体', '参数字体大小', 0.015, float) * 10000)))
             v_art_shadow.set(str(gd('艺术字体', '文字阴影', '是')).lower() in ('是', 'yes', 'true', '1'))
@@ -2985,6 +3097,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
                 return
         save_items = [
             ('基础设置', '自定义文字', v_text.get()),
+            ('基础设置', '签名字体', _sig_key.get(v_sig_font.get(), signature_fonts.DEFAULT_KEY)),
             ('基础设置', '默认样式', _style_code.get(v_style.get(), v_style.get())),
             ('基础设置', '默认品牌', _brand_code.get(v_brand.get(), '')),
             ('基础设置', '边框背景图', v_bg.get()),
@@ -3009,7 +3122,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             ('半透明水印', '字体大小', fmt_float(v_font.get() / 1000)),
             ('颜色设置', '边框颜色', v_border_color.get()),
             ('颜色设置', '边框文字颜色', v_border_text.get()),
-            ('艺术字体', '艺术字体路径', v_art_path.get()),
+            ('艺术字体', '艺术字体路径', art_font_path(v_art_pick.get())),
             ('艺术字体', '字体大小', fmt_float(v_art_font.get() / 1000)),
             ('艺术字体', '参数字体大小', fmt_float(v_art_params.get() / 10000, 4)),
             ('艺术字体', '文字颜色', v_art_color.get()),
@@ -3019,6 +3132,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             ('官方字标', '文字阴影', '是' if v_wm_shadow.get() else '否'),
             ('基础设置', '调色模板', selected_grade),
             ('基础设置', '调色强度', str(v_grade_strength.get())),
+            ('基础设置', 'RAW高光恢复', '是' if v_raw_highlights.get() else '否'),
             ('参数卡', '预设', json.dumps({'current': current_card().to_dict(), 'templates': card_templates},
                                        ensure_ascii=False)),
         ]
@@ -3032,7 +3146,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
                         'art': {'艺术字体'}, 'wordmark': {'官方字标'},
                         'parameter_card': {'参数卡'}, 'leica_card': {'参数卡'}}
             save_items = [item for item in save_items if item[0] in sections[focus]
-                          or item[:2] == ('基础设置', '自定义文字')]
+                          or item[:2] in (('基础设置', '自定义文字'), ('基础设置', '签名字体'))]
         failures = []
         for sec, key, val in save_items:
             if not update_ini_value(sec, key, val):
@@ -3123,19 +3237,26 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     e_text = ttk.Entry(g1, textvariable=v_text, width=24)
     e_text.grid(row=0, column=1, columnspan=2, sticky='ew', pady=5)
     ToolTip(e_text, "显示在水印上的自定义文字（如摄影师名字）。\n留空则不显示。\n示例：©我的名字")
-    ttk.Label(g1, text="默认样式:").grid(row=1, column=0, sticky='w', pady=5)
+    ttk.Label(g1, text="签名字体:").grid(row=1, column=0, sticky='w', pady=5)
+    cb_sig_font = ttk.Combobox(g1, textvariable=v_sig_font, state='readonly', width=22,
+                               values=[label for _, label in signature_fonts.font_choices()])
+    cb_sig_font.grid(row=1, column=1, columnspan=2, sticky='ew', pady=5)
+    ToolTip(cb_sig_font, "上面「自定义文字/签名」用的字体（exe 内置的开源字体）：\n"
+                         "跟随全局字体 = 和参数文字一样；其余 8 款中英文都能写。\n"
+                         "字体没收录的字自动用全局字体补上，不会出现方框。")
+    ttk.Label(g1, text="默认样式:").grid(row=2, column=0, sticky='w', pady=5)
     cb_style = ttk.Combobox(g1, textvariable=v_style,
                             values=[_style_name[k] for k, _, _ in STYLE_OPTIONS],
                             state='readonly', width=22)
-    cb_style.grid(row=1, column=1, columnspan=2, sticky='ew', pady=5)
+    cb_style.grid(row=2, column=1, columnspan=2, sticky='ew', pady=5)
     ToolTip(cb_style, "默认使用的水印样式：\n白底条形 = 照片下方参数条（尼康/佳能风格）\n半透明 = 文字直接叠加在照片上\n纯色边框 = 边框包裹照片，底部显示参数\n模糊边框 = 边缘模糊背景，效果自然\n艺术字体 = 品牌艺术字+参数叠加照片底部")
     cb_smart = ttk.Checkbutton(g1, text="智能样式（按照片方向自动选）", variable=v_smart)
-    cb_smart.grid(row=2, column=0, columnspan=3, sticky='w', pady=5)
+    cb_smart.grid(row=3, column=0, columnspan=3, sticky='w', pady=5)
     ToolTip(cb_smart, "根据照片方向自动选择样式：\n横版 = 白条边框，竖版 = 模糊边框，方形 = 半透明。\n竖版照片用白条会过粗，推荐开启。")
-    ttk.Label(g1, text="默认品牌(无EXIF):").grid(row=3, column=0, sticky='w', pady=5)
+    ttk.Label(g1, text="默认品牌(无EXIF):").grid(row=4, column=0, sticky='w', pady=5)
     cb_brand = ttk.Combobox(g1, textvariable=v_brand,
                             values=[n for n, _ in BRAND_OPTIONS], state='readonly', width=22)
-    cb_brand.grid(row=3, column=1, columnspan=2, sticky='ew', pady=5)
+    cb_brand.grid(row=4, column=1, columnspan=2, sticky='ew', pady=5)
     ToolTip(cb_brand, "照片没有EXIF品牌信息时兜底使用的Logo（全局默认）。\n与主界面「品牌Logo」的区别：主界面那个是「本次处理强制指定」，\n这里是「平时默认」；主界面选了的优先于这里。")
 
     # 组2：边框外观
@@ -3253,9 +3374,12 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     f7.pack(fill='x')
     f7.columnconfigure(1, weight=1)
     ttk.Label(f7, text="品牌大字:").grid(row=0, column=0, sticky='w', pady=5)
-    e_art_path = ttk.Entry(f7, textvariable=v_art_path, width=26)
+    # 可编辑下拉：选内置字体，或直接填 / 浏览自己下载的字体文件
+    e_art_path = ttk.Combobox(f7, textvariable=v_art_pick, values=art_font_choices(), width=26)
     e_art_path.grid(row=0, column=1, sticky='ew', pady=5)
-    ToolTip(e_art_path, "品牌大字（第一行）用的艺术字体文件（TTF/OTF）。\n留空 = 内置 Montserrat Italic（粗斜几何体，风格接近相机品牌 LOGO，SIL OFL 许可）。\n也可以填自己下载的任意艺术字体路径。")
+    ToolTip(e_art_path, "品牌大字（第一行）用的字体：\n下拉里是 exe 内置的开源字体（SIL OFL 许可），\n"
+                        "内置 Montserrat Italic = 粗斜几何体，风格接近相机品牌 LOGO；\n"
+                        "也可以直接填或用「浏览...」选自己下载的任意字体文件（TTF/OTF）。")
     b_art_font = ttk.Button(f7, text="浏览...", command=browse_art_font)
     b_art_font.grid(row=0, column=2, padx=(4, 0), pady=5)
     add_scale(f7, 1, "大字大小:", v_art_font, 10, 60, "%.3f", 1000,
@@ -3371,6 +3495,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             black=v_g_black.get() / 1000.0,
             midtones=v_g_mid.get() / 100.0,
             vibrance=v_g_vibrance.get() / 100.0,
+            whites=v_g_whites.get() / 100.0,
+            blacks=v_g_blacks.get() / 100.0,
+            brightness=v_g_bright.get() / 100.0,
             black_auto=bool(v_g_auto.get()),
             **{key: value.get() / 100.0 for key, value in v_color_mix.items()},
         )
@@ -3391,6 +3518,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         v_g_black.set(int(round(p['black'] * 1000)))
         v_g_mid.set(int(round(p.get('midtones', 0) * 100)))
         v_g_vibrance.set(int(round(p.get('vibrance', 0) * 100)))
+        v_g_whites.set(int(round(p.get('whites', 0) * 100)))
+        v_g_blacks.set(int(round(p.get('blacks', 0) * 100)))
+        v_g_bright.set(int(round(p.get('brightness', 0) * 100)))
         for key, value in v_color_mix.items():
             value.set(round(p.get(key, 0) * 100))
         v_g_auto.set(bool(p.get('black_auto')))
@@ -3407,7 +3537,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         refresh_preview()
 
     for _v in (v_g_expo, v_g_cont, v_g_hi, v_g_sh, v_g_sat, v_g_temp, v_g_tint,
-               v_g_black, v_g_mid, v_g_vibrance, v_g_auto, *v_color_mix.values()):
+               v_g_black, v_g_mid, v_g_vibrance, v_g_whites, v_g_blacks, v_g_bright,
+               v_g_auto, *v_color_mix.values()):
         _v.trace_add('write', _on_grade_edit)
     v_grade.trace_add('write', _on_grade_pick)
     v_grade_strength.trace_add('write', lambda *a: refresh_preview())
@@ -3472,7 +3603,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     c2.grid(row=0, column=1, sticky='nsew')
     c2.columnconfigure(1, weight=1)
     add_scale(c2, 0, "曝光(EV):", v_g_expo, -200, 200, "%.2f", 100,
-              tip="整体明暗，单位 EV（0.5 ≈ 半档）。", neutral=0)
+              tip="整体明暗，单位 EV（0.5 ≈ 半档）。RAW 在显影时应用曝光。", neutral=0)
     add_scale(c2, 1, "对比:", v_g_cont, 50, 150, "%.2f", 100,
               tip="1.0 = 原样，越大反差越强（绕 18% 灰）。", neutral=100)
     add_scale(c2, 2, "高光:", v_g_hi, 0, 30, "%.2f", 100,
@@ -3495,6 +3626,16 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
               tip="提亮或压暗中间调，保留纯白和纯黑。", neutral=0)
     add_scale(c2, 10, "自然饱和度:", v_g_vibrance, -100, 100, "%.2f", 100,
               tip="优先调整低饱和区域，减少鲜艳区域的变化。", neutral=0)
+    add_scale(c2, 11, "白色色阶:", v_g_whites, -100, 100, "%d",
+              tip="只动亮部：正 = 提亮白点，负 = 压白点；纯黑不动。", neutral=0)
+    add_scale(c2, 12, "黑色色阶:", v_g_blacks, -100, 100, "%d",
+              tip="只动暗部：正 = 抬黑（暗部发灰），负 = 压黑（更沉）；纯白不动。", neutral=0)
+    add_scale(c2, 13, "亮度:", v_g_bright, -100, 100, "%d",
+              tip="整张图明暗一起加减（±100 ≈ ±42/255），不改变对比。", neutral=0)
+    raw_highlights = ttk.Checkbutton(c2, text="高光恢复（仅 RAW）", variable=v_raw_highlights,
+                                     command=refresh_preview)
+    raw_highlights.grid(row=14, column=0, columnspan=3, sticky='w', pady=(4, 0))
+    ToolTip(raw_highlights, "在显影时重建过曝区域。可配合降低曝光，比较高光的颜色和层次。")
     tab_hsl = ttk.Frame(nb, padding=12)
     nb.add(tab_hsl, text="  分颜色  ")
     hsl_tabs = ttk.Notebook(tab_hsl)
@@ -3530,6 +3671,10 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             signature_row.pack(fill='x', before=groups[focus], pady=(0, 8))
             ttk.Label(signature_row, text="签名").pack(side='left', padx=(0, 8))
             ttk.Entry(signature_row, textvariable=v_text).pack(side='left', fill='x', expand=True)
+            ttk.Label(signature_row, text="字体:").pack(side='left', padx=(8, 0))
+            ttk.Combobox(signature_row, textvariable=v_sig_font, state='readonly', width=12,
+                         values=[label for _, label in signature_fonts.font_choices()]).pack(
+                side='left', padx=(6, 0))
         nb.select(active_tab)
         nb.tab(active_tab, text=tab_title)
         for tab_id in nb.tabs():
@@ -3586,8 +3731,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         for _var in (v_text, v_bg, v_bg_alpha, v_strip_h, v_logo_h, v_blur_side, v_blur_intensity,
                      v_border_side, v_border_bottom,
                      v_pos, v_alpha, v_font, v_border_color, v_border_text, v_brand, v_smart,
-                     v_art_font, v_art_params, v_art_shadow, v_art_color, v_art_path,
-                      v_wm_ratio, v_wm_color, v_wm_shadow):
+                     v_art_font, v_art_params, v_art_shadow, v_art_color, v_art_pick,
+                     v_wm_ratio, v_wm_color, v_wm_shadow, v_sig_font):
             try:
                 _var.trace_add('write', lambda *a: refresh_preview())
             except Exception:

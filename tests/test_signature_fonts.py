@@ -23,6 +23,30 @@ needs_mont = pytest.mark.skipif(not MONT_FILE.is_file(), reason='缺少内置字
 needs_ma = pytest.mark.skipif(not MA_FILE.is_file(), reason='缺少内置字体 MaShanZheng-Regular.ttf')
 
 
+@needs_ma
+def test_art_font_dropdown_loads_selected_font_from_embedded_resources(tmp_path, monkeypatch):
+    """内置艺术字体选择可从打包资源加载，程序目录里的同名字体仍然优先。"""
+    import photo_watermark as pw
+
+    relative_path = pw.art_font_path('马善政楷书')
+    embedded_root = tmp_path / '内嵌'
+    external_root = tmp_path / '程序目录'
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(embedded_root), raising=False)
+    monkeypatch.setattr(pw, 'get_base_dir', lambda: external_root)
+    monkeypatch.setattr(pw, 'ART_FONT_PATH', relative_path)
+    monkeypatch.setattr(pw, '_art_font_cache', {})
+    embedded = embedded_root / relative_path
+    embedded.parent.mkdir(parents=True)
+    embedded.write_bytes(MA_FILE.read_bytes())
+    assert Path(pw.get_art_font(48).path) == embedded
+
+    external = external_root / relative_path
+    external.parent.mkdir(parents=True)
+    external.write_bytes(MA_FILE.read_bytes())
+    assert Path(pw.get_art_font(48).path) == external
+
+
 # ========== 登记表 ==========
 
 def test_registry_order_and_keys():

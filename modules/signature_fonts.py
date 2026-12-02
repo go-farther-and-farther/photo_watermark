@@ -280,6 +280,54 @@ def measure_text_with_fallback(text, font, fallback_font):
     return int(right - left)
 
 
+def expand_runs(text, font, fallback_font):
+    """一段文字实际要画的段 [(文字, 字体), ...]：没有兜底字体就是整段一段。"""
+    return [(text, font)] if fallback_font is None else _split_runs(text, font, fallback_font)
+
+
+def measure_runs(runs):
+    """runs 排成一行、绘制点在原点时的墨迹框 (x0, y0, x1, y1)，与 draw_runs 同一口径。
+
+    纵向按 'a'（左上）锚点量；空行返回 (0, 0, 0, 0)。调用方拿它算右对齐/居中
+    的起点，再交给 draw_runs 画，量出来的宽度和画出来的墨迹一致。
+    """
+    bbox = None
+    cursor = 0
+    for text, font in runs:
+        if text:
+            bbox = _merge_bbox(bbox, _ink_bbox(text, font, cursor))
+        cursor += _advance(font, text)
+    return bbox or (0, 0, 0, 0)
+
+
+def draw_runs(draw, xy, runs, fill, anchor='la'):
+    """把 [(文字, 字体), ...] 从左到右排成一行，逐段左对齐拼接。
+
+    水平锚点 'l'/'m'/'r' 对整行生效（按各段推进宽度之和换算起点），纵向
+    锚点原样传给每一段。返回整行墨迹框（和 draw.textbbox 同口径），全空返回 None。
+    阴影由调用方换 fill 再画一遍（先阴影后正文）即可，这里不代劳。
+    """
+    runs = [(text, font) for text, font in runs if text]
+    if not runs:
+        return None
+    x, y = xy
+    horiz, vert = anchor[0], anchor[1:]
+    if horiz == 'm':
+        x -= sum(_advance(font, text) for text, font in runs) / 2
+    elif horiz == 'r':
+        x -= sum(_advance(font, text) for text, font in runs)
+    # 'l'/'s'（基线）起点即 xy
+
+    bbox = None
+    cursor = x
+    for text, font in runs:
+        seg_anchor = 'l' + vert  # 段内一律从光标处向右排
+        draw.text((cursor, y), text, fill=fill, font=font, anchor=seg_anchor)
+        bbox = _merge_bbox(bbox, draw.textbbox((cursor, y), text, font=font, anchor=seg_anchor))
+        cursor += _advance(font, text)
+    return bbox
+
+
 def draw_text_with_fallback(draw, xy, text, font, fallback_font, fill, anchor='la'):
     """逐段选能画出该字的字体来绘制一行文字，缺字部分落到 fallback_font。
 
@@ -290,29 +338,10 @@ def draw_text_with_fallback(draw, xy, text, font, fallback_font, fill, anchor='l
     """
     if not text:
         return None
-    if fallback_font is None:
-        runs = [(text, font)]
-    else:
-        runs = _split_runs(text, font, fallback_font)
-
-    horiz, vert = anchor[0], anchor[1:]
-    x, y = xy
+    runs = expand_runs(text, font, fallback_font)
     if len(runs) == 1:
         # 单段走 PIL 原生路径，锚点/字距行为与整段绘制完全一致
-        draw.text((x, y), runs[0][0], fill=fill, font=runs[0][1], anchor=anchor)
-        return draw.textbbox((x, y), runs[0][0], font=runs[0][1], anchor=anchor)
-
-    if horiz == 'm':
-        x -= sum(_advance(f, t) for t, f in runs) / 2
-    elif horiz == 'r':
-        x -= sum(_advance(f, t) for t, f in runs)
-    # 'l'/'s'（基线）起点即 xy
-
-    bbox = None
-    cursor = x
-    for t, f in runs:
-        seg_anchor = 'l' + vert  # 段内一律从光标处向右排
-        draw.text((cursor, y), t, fill=fill, font=f, anchor=seg_anchor)
-        bbox = _merge_bbox(bbox, draw.textbbox((cursor, y), t, font=f, anchor=seg_anchor))
-        cursor += _advance(f, t)
-    return bbox
+        run_text, run_font = runs[0]
+        draw.text(xy, run_text, fill=fill, font=run_font, anchor=anchor)
+        return draw.textbbox(xy, run_text, font=run_font, anchor=anchor)
+    return draw_runs(draw, xy, runs, fill, anchor)
