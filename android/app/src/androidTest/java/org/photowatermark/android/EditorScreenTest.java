@@ -53,8 +53,13 @@ public class EditorScreenTest {
         Uri source = PhotoLibrary.saveImage(resolver, input, "自动测试_签名_" + UUID.randomUUID(),
                 ExportOptions.DEFAULT, Map.of());
         input.recycle();
-        Intent intent = new Intent(Intent.ACTION_SEND).setClass(context, MainActivity.class)
-                .setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, source).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Bitmap portrait = Bitmap.createBitmap(480, 640, Bitmap.Config.ARGB_8888);
+        Uri second = PhotoLibrary.saveImage(resolver, portrait, "自动测试_签名竖图_" + UUID.randomUUID(),
+                ExportOptions.DEFAULT, Map.of());
+        portrait.recycle();
+        Intent intent = new Intent(Intent.ACTION_SEND_MULTIPLE).setClass(context, MainActivity.class)
+                .setType("image/jpeg").putParcelableArrayListExtra(Intent.EXTRA_STREAM,
+                        new ArrayList<>(List.of(source, second))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         MainActivity editor = (MainActivity) instrumentation.startActivitySync(intent);
         try {
             View root = editor.findViewById(android.R.id.content);
@@ -77,6 +82,22 @@ public class EditorScreenTest {
                 long time = SystemClock.uptimeMillis();
                 signatureTouch(canvas, time, MotionEvent.ACTION_DOWN, x, y);
                 signatureTouch(canvas, time, MotionEvent.ACTION_MOVE, x * 1.3f, y * .8f);
+                signatureTouch(canvas, time, MotionEvent.ACTION_CANCEL, x * 1.3f, y * .8f);
+                assertEquals(.5f, prefs.getFloat("custom_text_x", -1f), 0f);
+                assertEquals(.5f, prefs.getFloat("custom_text_y", -1f), 0f);
+                assertFalse(control(root, "撤销签名拖动").isShown());
+
+                signatureTouch(canvas, time, MotionEvent.ACTION_DOWN, x, y);
+                signatureTouch(canvas, time, MotionEvent.ACTION_MOVE, x * 1.3f, y * .8f);
+                signatureTouch(canvas, time, MotionEvent.ACTION_UP, x * 1.3f, y * .8f);
+                View undo = control(root, "撤销签名拖动");
+                assertTrue(undo.isShown());
+                assertTrue(undo.performClick());
+                assertEquals(.5f, prefs.getFloat("custom_text_x", -1f), 0f);
+                assertEquals(.5f, prefs.getFloat("custom_text_y", -1f), 0f);
+
+                signatureTouch(canvas, time, MotionEvent.ACTION_DOWN, x, y);
+                signatureTouch(canvas, time, MotionEvent.ACTION_MOVE, x * 1.3f, y * .8f);
                 signatureTouch(canvas, time, MotionEvent.ACTION_UP, x * 1.3f, y * .8f);
                 float savedX = prefs.getFloat("custom_text_x", -1f);
                 float savedY = prefs.getFloat("custom_text_y", -1f);
@@ -90,6 +111,19 @@ public class EditorScreenTest {
                 assertEquals("CUSTOM", prefs.getString("position", ""));
                 assertEquals(savedX, prefs.getFloat("custom_text_x", -1f), 0f);
                 assertEquals(savedY, prefs.getFloat("custom_text_y", -1f), 0f);
+
+                assertTrue(option(root, "仅此照片").performClick());
+                assertTrue(control(root, "文字位置：左上").performClick());
+                assertTrue(control(root, "文字位置：左上").isSelected());
+                assertEquals("CUSTOM", prefs.getString("position", ""));
+                assertTrue(control(root, "查看第 2 张照片").performClick());
+                assertTrue(option(root, "跟随整批").isSelected());
+                assertTrue(control(root, "文字位置：自定义").isSelected());
+                assertTrue(control(root, "查看第 1 张照片").performClick());
+                assertTrue(option(root, "仅此照片").isSelected());
+                assertTrue(control(root, "文字位置：左上").isSelected());
+                assertTrue(option(root, "跟随整批").performClick());
+                assertTrue(control(root, "文字位置：自定义").isSelected());
             });
         } finally {
             instrumentation.runOnMainSync(editor::finish);
@@ -106,6 +140,24 @@ public class EditorScreenTest {
             else restore.remove("collage");
             restore.commit();
             resolver.delete(source, null, null);
+            resolver.delete(second, null, null);
+        }
+    }
+
+    @Test
+    public void savedSignaturePresetRestoresAllSettingsIncludingTheFreePosition() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        String key = "签名款式测试_" + UUID.randomUUID();
+        SharedPreferences prefs = context.getSharedPreferences(key, Context.MODE_PRIVATE);
+        try {
+            var location = new SignaturePlacement.Location(WatermarkText.Position.CUSTOM,
+                    new WatermarkText.Point(.23f, .77f));
+            var preset = new SignaturePresets.Preset("风景如画", location, 125, 64,
+                    WatermarkText.Content.SIGNATURE, WatermarkText.Font.LONG_CANG, WatermarkText.Ink.GOLD);
+            SignaturePresets.save(prefs, "日落", preset);
+            assertEquals(Map.of("日落", preset), SignaturePresets.read(prefs));
+        } finally {
+            context.deleteSharedPreferences(key);
         }
     }
 

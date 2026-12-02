@@ -67,6 +67,11 @@ final class WatermarkRenderer {
                     WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink) {
             this(position, opacity, darkFrame, scale, content, font, ink, CardOptions.DEFAULT);
         }
+
+        TextOptions at(SignaturePlacement.Location location) {
+            return new TextOptions(location.position(), opacity, darkFrame, scale, content, font, ink, card,
+                    location.pointOrDefault());
+        }
     }
 
     record Preview(Bitmap bitmap, Overlay overlay) {}

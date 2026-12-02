@@ -85,6 +85,10 @@ final class WatermarkText {
         return new Point(unit(point.x()), unit(point.y()));
     }
 
+    static boolean nearGuide(float center, float guide, float tolerance) {
+        return Math.abs(center - guide) <= tolerance;
+    }
+
     private static float unit(float value) {
         return Float.isFinite(value) ? Math.max(0f, Math.min(1f, value)) : 1f;
     }
