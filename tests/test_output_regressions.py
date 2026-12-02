@@ -31,6 +31,47 @@ def wm(monkeypatch):
     return pw
 
 
+def test_custom_watermark_position_roundtrips_and_keeps_legacy_corners(wm):
+    assert wm.parse_position('右下') == 'bottom-right'
+    assert wm.parse_position('custom:0.25,0.75') == (.25, .75)
+    assert wm.parse_position('custom:-1,2') == (0., 1.)
+    assert wm.parse_position('custom:nan,0.5') == 'bottom-right'
+
+
+@pytest.mark.parametrize('size', [(640, 400), (400, 640), (1280, 800)])
+def test_free_watermark_position_uses_the_visible_image_and_scales(wm, size):
+    base = Image.new('RGB', size, 'black')
+    layers = {}
+    rendered = wm.apply_transparent_watermark(base, 'Photo', position=(.25, .75),
+                                               opacity=255, text_color=(255, 255, 255),
+                                               _preview_layers=layers)
+    bounds, travel = layers['bounds'], layers['travel']
+    left, top, right, bottom = bounds
+    assert 0 <= left < right <= size[0]
+    assert 0 <= top < bottom <= size[1]
+    assert wm.watermark_position_from_pixel(travel, left, top) == pytest.approx((.25, .75), abs=.003)
+    assert rendered.size == size
+    assert rendered.getbbox() is not None
+
+
+def test_free_position_matches_preview_and_batch_output(wm, tmp_path, monkeypatch):
+    from PIL import ImageChops
+
+    source = tmp_path / '相机原图.png'
+    output = tmp_path / '水印成品.png'
+    Image.new('RGB', (640, 400), '#324471').save(source)
+    monkeypatch.setattr(wm, 'TRANSPARENT_POSITION', wm.parse_position('custom:0.25,0.75'))
+    monkeypatch.setattr(wm, 'read_exif', lambda _: {})
+    layers = {}
+    preview = wm.render_preview(str(source), ['transparent'], custom_text='Photo',
+                                max_size=640, _preview_layers=layers)
+    assert layers and preview.size == (640, 400)
+    assert wm.process_single_image(str(source), str(output), 'transparent', 'Photo',
+                                   explicit_style=True) == 'ok'
+    with Image.open(output) as result:
+        assert ImageChops.difference(result, preview).getbbox() is None
+
+
 @pytest.mark.parametrize('size', [(600, 400), (400, 600)])
 def test_parameter_card_keeps_pixels_and_omits_missing_badges(wm, size):
     width, height = size
