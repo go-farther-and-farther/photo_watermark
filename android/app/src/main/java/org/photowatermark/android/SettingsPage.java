@@ -34,6 +34,8 @@ final class SettingsPage extends LinearLayout {
 
     private final Consumer<TonePanelMode> modeChanged;
     private final Consumer<ExportOptions> exportChanged;
+    private final DeviceCapability device;
+    private boolean qualityAuto;
     private final Choice toneChoice;
     private final Choice performanceChoice;
     private final Choice resolutionChoice;
@@ -45,11 +47,14 @@ final class SettingsPage extends LinearLayout {
     private TonePanelMode mode;
     private ExportOptions options;
 
-    SettingsPage(Context context, TonePanelMode mode, ExportOptions options, Runnable onBack,
-                 Consumer<TonePanelMode> modeChanged, Consumer<ExportOptions> exportChanged) {
+    SettingsPage(Context context, TonePanelMode mode, ExportOptions options, DeviceCapability device,
+                 boolean qualityAuto, Runnable onBack, Runnable onAbout, Consumer<TonePanelMode> modeChanged,
+                 Consumer<ExportOptions> exportChanged) {
         super(context);
         this.mode = mode;
         this.options = options;
+        this.device = device;
+        this.qualityAuto = qualityAuto;
         this.modeChanged = modeChanged;
         this.exportChanged = exportChanged;
         setOrientation(VERTICAL);
@@ -87,10 +92,7 @@ final class SettingsPage extends LinearLayout {
 
         heading(content, "导出", 16);
         LinearLayout export = card(content);
-        performanceChoice = choice(export, "性能模式", true, () -> choose("性能模式",
-                ExportOptions.Performance.values(), this.options.performance(), value -> value.label,
-                value -> update(new ExportOptions(value, this.options.resolution(), this.options.format(),
-                        this.options.jpegQuality(), this.options.keepExif()))));
+        performanceChoice = choice(export, "性能模式", true, this::choosePerformance);
         divider(export, 16);
         resolutionChoice = choice(export, "分辨率", false, () -> choose("分辨率",
                 ExportOptions.Resolution.values(), this.options.resolution(), value -> value.label,
@@ -148,6 +150,10 @@ final class SettingsPage extends LinearLayout {
         exifSection.addView(exifRow, new LayoutParams(-1, -2));
         export.addView(exifSection, new LayoutParams(-1, -2));
 
+        heading(content, "关于", 16);
+        LinearLayout about = card(content);
+        choice(about, "项目介绍", false, onAbout);
+
         TextView version = text(context.getString(R.string.app_version, BuildConfig.VERSION_NAME), 12, MUTED);
         version.setPadding(dp(4), dp(18), 0, 0);
         content.addView(version);
@@ -169,11 +175,14 @@ final class SettingsPage extends LinearLayout {
     private void refresh() {
         toneChoice.value().setText(mode.label);
         performanceChoice.value().setText(options.performance().label);
-        performanceChoice.hint().setText(switch (options.performance()) {
-            case SAVER -> "减少位图占用，适合内存紧张或大批量导出";
-            case AUTO -> "按设备档位和当前可用内存尽量保留原尺寸";
-            case QUALITY -> "给大图分配更多可用内存，适合高像素照片";
-        });
+        ExportOptions.Performance perf = options.performance();
+        String hint = perf.description;
+        if (perf == ExportOptions.Performance.AUTO && !device.supportsMax()) {
+            hint = "本机 " + device.summary() + "，未达自动开启门槛（12 GB 内存、8 核）；按可用内存尽量保留原尺寸";
+        } else if (perf == ExportOptions.Performance.MAX && qualityAuto) {
+            hint = "本机 " + device.summary() + "，已自动开启；内存不足时才回退缩小";
+        }
+        performanceChoice.hint().setText(hint);
         resolutionChoice.value().setText(options.resolution().label);
         formatChoice.value().setText(options.format().label);
         qualityValue.setText(getResources().getString(R.string.settings_quality_percent, options.jpegQuality()));
@@ -213,6 +222,43 @@ final class SettingsPage extends LinearLayout {
                 mode = item;
                 refresh();
                 modeChanged.accept(item);
+                dialog.dismiss();
+            });
+            choices.addView(option, new LayoutParams(-1, -2));
+        }
+        dialog.show();
+    }
+
+    // 和「调色面板样式」一样的带说明行单选列表。
+    private void choosePerformance() {
+        Context context = getContext();
+        ScrollView scroll = new ScrollView(context);
+        LinearLayout choices = column();
+        choices.setPadding(dp(12), dp(8), dp(12), dp(4));
+        scroll.addView(choices, new ScrollView.LayoutParams(-1, -2));
+        AlertDialog dialog = new AlertDialog.Builder(context).setTitle("性能模式")
+                .setView(scroll).setNegativeButton("取消", null).create();
+        for (ExportOptions.Performance item : ExportOptions.Performance.values()) {
+            LinearLayout option = row();
+            option.setPadding(dp(12), dp(6), dp(12), dp(6));
+            option.setMinimumHeight(dp(58));
+            option.setBackground(new RippleDrawable(ColorStateList.valueOf(0x235345ba),
+                    shape(item == options.performance() ? 0xffebe6fb : SURFACE, 10), null));
+            option.setContentDescription(item.label);
+            RadioButton check = new RadioButton(context);
+            check.setChecked(item == options.performance());
+            check.setClickable(false);
+            check.setFocusable(false);
+            check.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            option.addView(check, new LayoutParams(dp(36), -2));
+            LinearLayout labels = column();
+            labels.addView(text(item.label, 14, INK));
+            labels.addView(text(item.description, 12, MUTED));
+            option.addView(labels, new LayoutParams(0, -2, 1));
+            option.setOnClickListener(view -> {
+                qualityAuto = item == ExportOptions.Performance.MAX && qualityAuto;
+                update(new ExportOptions(item, options.resolution(), options.format(),
+                        options.jpegQuality(), options.keepExif()));
                 dialog.dismiss();
             });
             choices.addView(option, new LayoutParams(-1, -2));

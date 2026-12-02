@@ -29,6 +29,36 @@ public class EditorOptionsTest {
     }
 
     @Test
+    public void highestQualityRealBudgetMatchesHighQualityAndFirstPassIsUnlimited() {
+        // 回退预算就是按 MAX 参数（和高画质同参数）算出的真实预算。
+        assertEquals(budget(ExportOptions.Performance.QUALITY, 4096),
+                budget(ExportOptions.Performance.MAX, 4096));
+        ExportOptions max = new ExportOptions(ExportOptions.Performance.MAX,
+                ExportOptions.Resolution.NATIVE, ExportOptions.Format.JPEG, 93, true);
+        assertEquals(Long.MAX_VALUE, max.firstPassBudget(512 * MIB));
+        ExportOptions quality = new ExportOptions(ExportOptions.Performance.QUALITY,
+                ExportOptions.Resolution.NATIVE, ExportOptions.Format.JPEG, 93, true);
+        assertEquals(512 * MIB, quality.firstPassBudget(512 * MIB));
+    }
+
+    @Test
+    public void autoEnableOnlyUpgradesQualifiedAutoDevicesBeforeFirstJudgement() {
+        DeviceCapability strong = new DeviceCapability(16L << 30, 8, "");
+        DeviceCapability weak = new DeviceCapability(8L << 30, 8, "");
+        assertEquals(ExportOptions.Performance.MAX,
+                ExportOptions.autoEnabled(ExportOptions.Performance.AUTO, false, strong));
+        assertEquals(ExportOptions.Performance.AUTO,
+                ExportOptions.autoEnabled(ExportOptions.Performance.AUTO, false, weak));
+        assertEquals(ExportOptions.Performance.SAVER,
+                ExportOptions.autoEnabled(ExportOptions.Performance.SAVER, false, strong));
+        // 判定过一次就尊重存档，不再自动升级；已选最高画质的原样保留。
+        assertEquals(ExportOptions.Performance.AUTO,
+                ExportOptions.autoEnabled(ExportOptions.Performance.AUTO, true, strong));
+        assertEquals(ExportOptions.Performance.MAX,
+                ExportOptions.autoEnabled(ExportOptions.Performance.MAX, true, strong));
+    }
+
+    @Test
     public void fixedAspectCanvasFitsEveryTemplateAndSelectedTileIsFound() {
         for (CollageLayout.Aspect aspect : CollageLayout.Aspect.values()) {
             for (CollageLayout.Template template : CollageLayout.Template.values()) {
