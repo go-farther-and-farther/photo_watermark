@@ -3,6 +3,7 @@ package org.photowatermark.android;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ContentResolver;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.provider.MediaStore;
 import android.os.SystemClock;
@@ -18,6 +19,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.RadioButton;
 import android.widget.Button;
+import android.widget.Spinner;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -30,6 +32,50 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class EditorScreenTest {
+    @Test
+    public void tonePanelMovesBetweenModesAndReturnsToPreviousTool() {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        String previous = prefs.getString("tone_panel_mode", null);
+        prefs.edit().remove("tone_panel_mode").commit();
+        Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity editor = (MainActivity) instrumentation.startActivitySync(intent);
+        try {
+            View root = editor.findViewById(android.R.id.content);
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(control(root, "调色工具").performClick());
+                assertOnlyPanel(root, EditorTool.FILTER);
+                View expand = control(root, "展开调色面板");
+                assertTrue(expand.performClick());
+                assertTrue(control(root, "收起调色面板").isShown());
+                assertTrue(control(root, "导出设置").performClick());
+                ((Spinner) control(root, "调色面板样式")).setSelection(TonePanelMode.PINNED.ordinal());
+            });
+            instrumentation.waitForIdleSync();
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(control(root, "导出设置").performClick());
+                assertOnlyPanel(root, EditorTool.FILTER);
+                assertFalse(control(root, "展开调色面板").isShown());
+                assertTrue(control(root, "导出设置").performClick());
+                ((Spinner) control(root, "调色面板样式")).setSelection(TonePanelMode.FULLSCREEN.ordinal());
+            });
+            instrumentation.waitForIdleSync();
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(control(root, "导出设置").performClick());
+                assertTrue(control(root, "调色预览").isShown());
+                editor.onBackPressed();
+                assertFalse(control(root, "调色预览").isShown());
+                assertTrue(control(root, "照片水印预览").isShown());
+                assertEquals(TonePanelMode.FULLSCREEN.name(), prefs.getString("tone_panel_mode", ""));
+            });
+        } finally {
+            instrumentation.runOnMainSync(editor::finish);
+            instrumentation.waitForIdleSync();
+            prefs.edit().putString("tone_panel_mode", previous).commit();
+        }
+    }
+
     @Test
     public void failedExportAfterSuccessHidesPreviousShare() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
@@ -189,7 +235,14 @@ public class EditorScreenTest {
                 assertTrue(art.performClick());
                 assertTrue(art.isSelected());
                 assertTrue(control(root, "调色工具").performClick());
-                assertOnlyPanel(root, EditorTool.FILTER);
+                if (TonePanelMode.fromSaved(editor.getPreferences(Context.MODE_PRIVATE)
+                        .getString("tone_panel_mode", "")) == TonePanelMode.FULLSCREEN) {
+                    assertTrue(control(root, "调色预览").isShown());
+                    editor.onBackPressed();
+                    assertOnlyPanel(root, EditorTool.STYLE);
+                } else {
+                    assertOnlyPanel(root, EditorTool.FILTER);
+                }
                 assertTrue(canvas.isShown());
                 assertFalse(control(root, "保存到相册").isEnabled());
             });

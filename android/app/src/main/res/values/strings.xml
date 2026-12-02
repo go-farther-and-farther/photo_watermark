@@ -19,10 +19,8 @@
     <string name="collage_position">第 %1$d / %2$d 格</string>
     <string name="collage_feature_position">第 %1$d / %2$d 格 · 主图</string>
     <string name="collage_count">已选 %1$d 张 · 拼图支持 2–9 张</string>
-    <string name="tone_strength">色调强度 %1$d%%</string>
-    <string name="exposure_adjustment">曝光 %1$+.2f EV</string>
-    <string name="tone_adjustment">%1$s %2$+d</string>
     <string name="highlight_recovery">高光恢复（仅 RAW 显影）</string>
+    <string name="grade_values">色相 %1$d · 饱和度 %2$d</string>
     <string name="opacity_value">不透明度 %1$d%%</string>
     <string name="watermark_text_size">文字大小 %1$d%%</string>
     <string name="jpeg_quality">JPEG 质量 %1$d%%</string>

@@ -55,8 +55,7 @@ final class CollageRenderer {
                 Bitmap toned = photo;
                 try {
                     checkCancellation(cancelled);
-                    toned = WatermarkRenderer.applyTone(photo, color.toneCurve(), color.hsl(), color.vibrance(),
-                            previewTiles == null);
+                    toned = WatermarkRenderer.applyTone(photo, color, previewTiles == null);
                     canvas.drawRect(tile.left(), tile.top(), tile.right(), tile.bottom(), background);
                     if (fill) {
                         canvas.drawBitmap(toned, rect(crop.source(photo.getWidth(), photo.getHeight(), tile)),

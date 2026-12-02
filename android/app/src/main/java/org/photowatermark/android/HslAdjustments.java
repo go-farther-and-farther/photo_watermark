@@ -1,58 +1,52 @@
 package org.photowatermark.android;
 
-record HslAdjustments(int orangeHue, int orangeSat, int orangeLight,
-                      int greenHue, int greenSat, int greenLight,
-                      int blueHue, int blueSat, int blueLight) {
-    static final HslAdjustments NONE = new HslAdjustments(0, 0, 0, 0, 0, 0, 0, 0, 0);
+record HslAdjustments(Adjustment red, Adjustment orange, Adjustment yellow, Adjustment green,
+                      Adjustment aqua, Adjustment blue, Adjustment purple, Adjustment magenta) {
+    static final HslAdjustments NONE = new HslAdjustments(new Adjustment[8]);
 
-    // HSL 配色使用平滑色相窗口，并保护低饱和区域。
-    int apply(int pixel) {
-        float r = ((pixel >>> 16) & 255) / 255f;
-        float g = ((pixel >>> 8) & 255) / 255f;
-        float b = (pixel & 255) / 255f;
-        float max = Math.max(r, Math.max(g, b));
-        float min = Math.min(r, Math.min(g, b));
-        float chroma = max - min;
-        if (chroma == 0) {
-            return pixel;
+    record Adjustment(int hue, int saturation, int lightness) {
+        static final Adjustment NONE = new Adjustment(0, 0, 0);
+
+        boolean isNone() {
+            return hue == 0 && saturation == 0 && lightness == 0;
         }
-        float light = (max + min) / 2;
-        float sat = chroma / (1 - Math.abs(2 * light - 1));
-        float hue = (max == r ? (g - b) / chroma
-                : max == g ? 2 + (b - r) / chroma : 4 + (r - g) / chroma) * 60;
-        float protection = smooth(sat / .16f);
-        float orange = (orangeHue | orangeSat | orangeLight) == 0 ? 0 : weight(hue, 24, 48) * protection;
-        float green = (greenHue | greenSat | greenLight) == 0 ? 0 : weight(hue, 115, 55) * protection;
-        float blue = (blueHue | blueSat | blueLight) == 0 ? 0 : weight(hue, 218, 62) * protection;
-        if (orange + green + blue == 0) {
-            return pixel;
-        }
-        hue += .38f * (orangeHue * orange + greenHue * green + blueHue * blue);
-        sat = clamp(sat * (1 + (orangeSat * orange + greenSat * green + blueSat * blue) / 100));
-        light = clamp(light + .0028f * (orangeLight * orange + greenLight * green + blueLight * blue));
-        float amplitude = (1 - Math.abs(2 * light - 1)) * sat;
-        float floor = light - amplitude / 2;
-        return (pixel & 0xff000000) | channel(hue, 0, amplitude, floor) << 16
-                | channel(hue, 8, amplitude, floor) << 8 | channel(hue, 4, amplitude, floor);
     }
 
-    private static int channel(float hue, int offset, float amplitude, float floor) {
-        float k = (offset + hue / 30 + 12) % 12;
-        float signal = 1 - clamp((Math.min(k - 3, 9 - k) + 1) / 2);
-        return Math.round(255 * clamp(floor + amplitude * signal));
+    HslAdjustments {
+        red = orNone(red);
+        orange = orNone(orange);
+        yellow = orNone(yellow);
+        green = orNone(green);
+        aqua = orNone(aqua);
+        blue = orNone(blue);
+        purple = orNone(purple);
+        magenta = orNone(magenta);
     }
 
-    private static float weight(float hue, float center, float width) {
-        float distance = Math.abs((hue - center + 540) % 360 - 180);
-        return smooth(1 - distance / width);
+    HslAdjustments(Adjustment[] bands) {
+        this(bands[0], bands[1], bands[2], bands[3], bands[4], bands[5], bands[6], bands[7]);
     }
 
-    private static float smooth(float value) {
-        float t = clamp(value);
-        return t * t * (3 - 2 * t);
+    Adjustment adjustment(int index) {
+        return switch (index) {
+            case 0 -> red;
+            case 1 -> orange;
+            case 2 -> yellow;
+            case 3 -> green;
+            case 4 -> aqua;
+            case 5 -> blue;
+            case 6 -> purple;
+            case 7 -> magenta;
+            default -> throw new IndexOutOfBoundsException("色带索引 " + index);
+        };
     }
 
-    private static float clamp(float value) {
-        return Math.max(0, Math.min(1, value));
+    boolean isNone() {
+        return red.isNone() && orange.isNone() && yellow.isNone() && green.isNone()
+                && aqua.isNone() && blue.isNone() && purple.isNone() && magenta.isNone();
+    }
+
+    private static Adjustment orNone(Adjustment value) {
+        return value == null ? Adjustment.NONE : value;
     }
 }

@@ -82,14 +82,14 @@ public final class MainActivity extends Activity {
     static final int APPEND_PHOTOS = 3;
     private static final int MAX_SELECTION = 50;
     private static final int PREVIEW_EDGE = 1440;
-    private static final int INK = 0xff23212a;
-    private static final int MUTED = 0xff655f70;
-    private static final int BORDER = 0xffe2dde7;
-    private static final int SURFACE = 0xfffaf9f6;
-    private static final int CANVAS = 0xffeeeae6;
+    static final int INK = 0xff23212a;
+    static final int MUTED = 0xff655f70;
+    static final int BORDER = 0xffe2dde7;
+    static final int SURFACE = 0xfffaf9f6;
+    static final int CANVAS = 0xffeeeae6;
     private static final int VIEWFINDER = 0xff25242b;
     private static final int ON_VIEWFINDER = 0xffe9e5ee;
-    private static final int ACCENT = 0xff5345ba;
+    static final int ACCENT = 0xff5345ba;
     private static final int SELECTED = 0xffebe6fb;
     private static final int WHITE = 0xffffffff;
 
@@ -126,19 +126,16 @@ public final class MainActivity extends Activity {
     private WatermarkText.Font textFont = WatermarkText.Font.DEFAULT;
     private WatermarkText.Ink textInk = WatermarkText.Ink.WHITE;
     private boolean darkFrame;
-    private ColorAdjustments.Preset colorPreset = ColorAdjustments.DEFAULT.preset();
-    private int colorStrength = ColorAdjustments.DEFAULT.strength();
-    private final EnumMap<ToneControl, Integer> toneValues = new EnumMap<>(ToneControl.class);
-    // 这些滑杆在 RAW 显影阶段生效，停下后要重新显影一次。
-    private static final EnumSet<ToneControl> DEVELOP_CONTROLS =
-            EnumSet.of(ToneControl.EXPOSURE, ToneControl.TEMPERATURE, ToneControl.TINT);
+    private final ToneState tone = new ToneState();
+    private TonePanelMode toneMode = TonePanelMode.EXPANDABLE;
+    private boolean toneExpanded;
+    private EditorTool lastNonToneTool;
     private CardOptions cardOptions = CardOptions.DEFAULT;
     private ExportOptions.Performance performance = ExportOptions.DEFAULT.performance();
     private ExportOptions.Resolution resolution = ExportOptions.DEFAULT.resolution();
     private ExportOptions.Format format = ExportOptions.DEFAULT.format();
     private int jpegQuality = ExportOptions.DEFAULT.jpegQuality();
     private boolean keepExif = ExportOptions.DEFAULT.keepExif();
-    private boolean highlightRecovery = true;
     private boolean developDirty;
     private EditorTool activeTool;
     private EditorTool lastEditingTool;
@@ -174,6 +171,17 @@ public final class MainActivity extends Activity {
     private Uri stylePreviewUri;
     private TextView exportStatus;
     private LinearLayout navigation;
+    private LinearLayout exportResultRow;
+    private FrameLayout screen;
+    private LinearLayout editorPage;
+    private LinearLayout fullscreenTonePage;
+    private LinearLayout fullscreenToneHost;
+    private ImageView fullscreenTonePreview;
+    private TextView fullscreenToneMessage;
+    private Button fullscreenOriginal;
+    private Button expandedOriginal;
+    private Button fullscreenReset;
+    private Spinner toneModePicker;
     private Button export;
     private ProgressBar progress;
     private EditText signature;
@@ -189,7 +197,6 @@ public final class MainActivity extends Activity {
     private SeekBar textSizeSlider;
     private TextView opacityLabel;
     private CheckBox darkFrameOption;
-    private CheckBox highlightOption;
     private LinearLayout orderActions;
     private Button moveEarlier;
     private Button moveLater;
@@ -202,11 +209,8 @@ public final class MainActivity extends Activity {
     private ChipStrip<CollageLayout.Aspect> groupAspectPicker;
     private ChipStrip<CollageLayout.Spacing> spacingPicker;
     private ChipStrip<CollageLayout.Paper> paperPicker;
-    private ChipStrip<ColorAdjustments.Preset> presetPicker;
-    private Button resetTone;
-    private SeekBar strengthSlider;
-    private TextView strengthLabel;
-    private final EnumMap<ToneControl, ToneSlider> toneSliders = new EnumMap<>(ToneControl.class);
+    private TonePanel tonePanel;
+    private LinearLayout dockPanels;
     private ToolPanelScroll toolScroll;
     private LinearLayout toolBar;
     private Spinner performancePicker;
@@ -331,12 +335,16 @@ public final class MainActivity extends Activity {
         textFont = readChoice(prefs, "text_font", WatermarkText.Font.values(), textFont);
         textInk = readChoice(prefs, "text_ink", WatermarkText.Ink.values(), textInk);
         darkFrame = prefs.getBoolean("dark_frame", false);
-        highlightRecovery = prefs.getBoolean("highlight_recovery", highlightRecovery);
-        colorPreset = readChoice(prefs, "preset", ColorAdjustments.Preset.values(), colorPreset);
-        colorStrength = prefs.getInt("strength", colorStrength);
+        tone.highlightRecovery(prefs.getBoolean("highlight_recovery", tone.highlightRecovery()));
+        tone.preset(readChoice(prefs, "preset", ColorAdjustments.Preset.values(), tone.preset()));
+        tone.strength(prefs.getInt("strength", tone.strength()));
+        toneMode = TonePanelMode.fromSaved(prefs.getString("tone_panel_mode", ""));
+        tone.mixBand(readChoice(prefs, "mix_band", ToneControl.Band.values(), tone.mixBand()));
+        Map<String, Integer> savedTone = new HashMap<>();
         for (ToneControl control : ToneControl.values()) {
-            toneValues.put(control, prefs.getInt(control.key, 0));
+            if (prefs.contains(control.key)) savedTone.put(control.key, prefs.getInt(control.key, control.defaultValue));
         }
+        tone.restore(savedTone);
         cardOptions = new CardOptions(prefs.getInt("card_fields", CardOptions.DEFAULT.fields()),
                 prefs.getString("card_camera", ""),
                 readChoice(prefs, "card_theme", CardOptions.Theme.values(), CardOptions.Theme.AUTO));
@@ -372,16 +380,19 @@ public final class MainActivity extends Activity {
                 .putInt("text_scale", textScale).putString("text_content", textContent.name())
                 .putString("text_font", textFont.name()).putString("text_ink", textInk.name())
                 .putBoolean("dark_frame", darkFrame)
-                .putBoolean("highlight_recovery", highlightRecovery)
+                .putBoolean("highlight_recovery", tone.highlightRecovery())
                 .putInt("card_fields", cardOptions.fields()).putString("card_camera", cardOptions.manualCamera())
                 .putString("card_theme", cardOptions.theme().name())
-                .putString("preset", colorPreset.name()).putInt("strength", colorStrength)
+                .putString("preset", tone.preset().name()).putInt("strength", tone.strength())
+                .putString("tone_panel_mode", toneMode.name()).putString("mix_band", tone.mixBand().name())
                 .putString("performance", performance.name()).putString("resolution", resolution.name())
                 .putString("format", format.name()).putInt("jpeg_quality", jpegQuality)
                 .putBoolean("keep_exif", keepExif);
+        Map<String, Integer> savedTone = tone.save();
         for (ToneControl control : ToneControl.values()) {
-            preferences.putInt(control.key, toneValue(control));
+            if (!savedTone.containsKey(control.key)) preferences.remove(control.key);
         }
+        savedTone.forEach(preferences::putInt);
         preferences.apply();
     }
 
@@ -390,7 +401,10 @@ public final class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(SURFACE);
         page.setFocusableInTouchMode(true);
-        setContentView(page);
+        editorPage = page;
+        screen = new FrameLayout(this);
+        screen.addView(editorPage, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(screen);
 
         LinearLayout header = row();
         header.setPadding(dp(12), dp(3), dp(12), dp(3));
@@ -443,6 +457,12 @@ public final class MainActivity extends Activity {
         previewMessage.setPadding(dp(12), 0, dp(12), 0);
         previewPanel.addView(previewMessage, new FrameLayout.LayoutParams(-1, -1));
         addEmptyCanvas(previewPanel);
+        expandedOriginal = originalComparisonButton("原图");
+        expandedOriginal.setVisibility(View.GONE);
+        FrameLayout.LayoutParams expandedOriginalParams =
+                new FrameLayout.LayoutParams(dp(60), dp(44), Gravity.BOTTOM | Gravity.END);
+        expandedOriginalParams.setMargins(0, 0, dp(12), dp(12));
+        previewPanel.addView(expandedOriginal, expandedOriginalParams);
         LinearLayout.LayoutParams canvasParams = new LinearLayout.LayoutParams(-1, 0, 1);
         canvasParams.setMargins(dp(12), dp(3), dp(12), 0);
         page.addView(previewPanel, canvasParams);
@@ -463,20 +483,7 @@ public final class MainActivity extends Activity {
         info.setOnClickListener(v -> showDetails("照片信息", photoDetails.isEmpty()
                 ? photoLabel.getText() : photoCaption + "\n\n" + photoDetails));
         navigation.addView(info, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        originalButton = chipButton("原图", 12);
-        originalButton.setContentDescription("按住查看原图");
-        originalButton.setOnTouchListener((view, event) -> {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN -> setOriginalPreview(true);
-                case MotionEvent.ACTION_UP -> {
-                    setOriginalPreview(false);
-                    view.performClick();
-                }
-                case MotionEvent.ACTION_CANCEL -> setOriginalPreview(false);
-                default -> { }
-            }
-            return true;
-        });
+        originalButton = originalComparisonButton("原图");
         navigation.addView(originalButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         page.addView(navigation, spaced(dp(48), 0));
 
@@ -504,9 +511,12 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("仅重试失败项", (dialog, which) -> startExport(lastBatch.retryInputs()))
                 .show());
         result.addView(retryFailures, new LinearLayout.LayoutParams(-2, dp(48)));
+        exportResultRow = result;
         page.addView(result, spaced(-2, 0));
 
         buildEditorDock(page, savedSignature);
+        buildFullscreenTonePage();
+        mountTonePanel();
         page.requestFocus();
     }
 
@@ -583,6 +593,7 @@ public final class MainActivity extends Activity {
         toolScroll.setClipToPadding(false);
         LinearLayout panels = new LinearLayout(this);
         panels.setOrientation(LinearLayout.VERTICAL);
+        dockPanels = panels;
         panels.setPadding(dp(16), dp(7), dp(16), dp(4));
         toolScroll.addView(panels, new ScrollView.LayoutParams(-1, -2));
         page.addView(toolScroll, spaced(-2, 0));
@@ -628,22 +639,32 @@ public final class MainActivity extends Activity {
 
     private void openTool(EditorTool requested) {
         EditorTool tool = requested.inMode(collageMode);
+        if (tool == EditorTool.FILTER && toneMode == TonePanelMode.FULLSCREEN) {
+            if (activeTool == EditorTool.EXPORT) {
+                openTool(lastNonToneTool);
+            }
+            openFullscreenTone();
+            return;
+        }
         if (tool == EditorTool.TEXT && !canEditText()) {
-            tool = EditorTool.STYLE;
+            tool = EditorTool.defaultFor(collageMode);
         }
         boolean changed = activeTool != tool;
         if (changed) {
-            if (activeTool == EditorTool.TEXT && signature.hasFocus()) {
-                getSystemService(InputMethodManager.class).hideSoftInputFromWindow(signature.getWindowToken(), 0);
-                signature.clearFocus();
+            if (activeTool == EditorTool.TEXT) dismissSignatureKeyboard();
+            if (activeTool == EditorTool.FILTER) {
+                toneExpanded = false;
+                setOriginalPreview(false);
             }
             activeTool = tool;
             if (tool != EditorTool.EXPORT) {
                 lastEditingTool = tool;
+                if (tool != EditorTool.FILTER) lastNonToneTool = tool;
             }
             toolScroll.scrollTo(0, 0);
         }
         updateDock();
+        updateToneLayout();
         if (changed) {
             revealActiveCard();
         }
@@ -894,124 +915,185 @@ public final class MainActivity extends Activity {
         backgroundPanel.addView(paperPicker, spaced(dp(48), 8));
     }
 
-    private enum ToneGroup {
-        PRESET("预设"), LIGHT("光线"), COLOR("色彩"), ORANGE("橙红"), GREEN("绿叶"), BLUE("蓝天");
-
-        final String label;
-
-        ToneGroup(String label) {
-            this.label = label;
-        }
-    }
-
-    private enum ToneControl {
-        EXPOSURE("exposure", "曝光", ToneGroup.LIGHT, 200),
-        HIGHLIGHTS("highlights", "高光", ToneGroup.LIGHT, 100),
-        SHADOWS("shadows", "阴影", ToneGroup.LIGHT, 100),
-        WHITES("whites", "白色色阶", ToneGroup.LIGHT, 100),
-        BLACKS("blacks", "黑色色阶", ToneGroup.LIGHT, 100),
-        BRIGHTNESS("brightness", "亮度", ToneGroup.LIGHT, 100),
-        CONTRAST("contrast", "对比度", ToneGroup.LIGHT, 100),
-        TEMPERATURE("temperature", "色温", ToneGroup.COLOR, 100),
-        TINT("tint", "色偏", ToneGroup.COLOR, 100),
-        VIBRANCE("vibrance", "自然饱和度", ToneGroup.COLOR, 100),
-        SATURATION("saturation", "饱和度", ToneGroup.COLOR, 100),
-        ORANGE_HUE("orange_hue", "色相", ToneGroup.ORANGE, 100),
-        ORANGE_SAT("orange_sat", "饱和度", ToneGroup.ORANGE, 100),
-        ORANGE_LIGHT("orange_light", "明度", ToneGroup.ORANGE, 100),
-        GREEN_HUE("green_hue", "色相", ToneGroup.GREEN, 100),
-        GREEN_SAT("green_sat", "饱和度", ToneGroup.GREEN, 100),
-        GREEN_LIGHT("green_light", "明度", ToneGroup.GREEN, 100),
-        BLUE_HUE("blue_hue", "色相", ToneGroup.BLUE, 100),
-        BLUE_SAT("blue_sat", "饱和度", ToneGroup.BLUE, 100),
-        BLUE_LIGHT("blue_light", "明度", ToneGroup.BLUE, 100);
-
-        final String key;
-        final String label;
-        final ToneGroup group;
-        final int range;
-
-        ToneControl(String key, String label, ToneGroup group, int range) {
-            this.key = key;
-            this.label = label;
-            this.group = group;
-            this.range = range;
-        }
-    }
-
-    private record ToneSlider(SeekBar slider, TextView label, Button reset) {}
-
-    private int toneValue(ToneControl control) {
-        return toneValues.getOrDefault(control, 0);
-    }
-
     private void addToneOptions(LinearLayout panels) {
-        LinearLayout toneOptions = toolPanel(panels, EditorTool.FILTER);
-        EnumMap<ToneGroup, LinearLayout> groups = new EnumMap<>(ToneGroup.class);
-        ChipStrip<ToneGroup> groupPicker = new ChipStrip<>(ToneGroup.values(), ToneGroup.PRESET,
-                group -> group.label, selected -> groups.forEach((group, content) ->
-                        content.setVisibility(group == selected ? View.VISIBLE : View.GONE)));
-        toneOptions.addView(groupPicker, spaced(dp(48), 4));
-        for (ToneGroup group : ToneGroup.values()) {
-            LinearLayout content = new LinearLayout(this);
-            content.setOrientation(LinearLayout.VERTICAL);
-            content.setVisibility(group == ToneGroup.PRESET ? View.VISIBLE : View.GONE);
-            groups.put(group, content);
-            toneOptions.addView(content, spaced(-2, 4));
-        }
-        LinearLayout presets = groups.get(ToneGroup.PRESET);
-        presetPicker = new ChipStrip<>(ColorAdjustments.Preset.values(), colorPreset,
-                option -> option.label, option -> {
-                    colorPreset = option;
-                    toneChanged();
-                });
-        presets.addView(presetPicker, spaced(dp(48), 4));
-
-        strengthLabel = text("", 13, MUTED);
-        presets.addView(strengthLabel, spaced(-2, 4));
-        strengthSlider = addSlider(presets, "色调强度", 100, colorStrength, value -> {
-            colorStrength = value;
-            toneChanged();
+        toolPanel(panels, EditorTool.FILTER);
+        tonePanel = new TonePanel(this, tone, new TonePanel.Listener() {
+            @Override public void changed(ToneControl control) {
+                schedulePreview(false);
+                if (control.affectsDevelop()) scheduleDevelop();
+            }
+            @Override public void strengthChanged() { schedulePreview(false); }
+            @Override public void presetChanged() { schedulePreview(false); }
+            @Override public void developChanged() { scheduleDevelop(); }
+            @Override public void resetRequested() { resetTone(); }
+            @Override public void expandToggled() { setToneExpanded(!toneExpanded); }
+            @Override public void dragged(boolean up) { setToneExpanded(up); }
         });
-        for (ToneControl control : ToneControl.values()) {
-            LinearLayout content = groups.get(control.group);
-            TextView label = text("", 13, MUTED);
-            LinearLayout heading = row();
-            heading.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-            Button reset = chipButton("复位", 12);
-            reset.setContentDescription(control.group.label + " " + control.label + "复位");
-            heading.addView(reset, new LinearLayout.LayoutParams(dp(48), dp(48)));
-            content.addView(heading);
-            SeekBar slider = addSlider(content, control.label, control.range * 2,
-                    toneValue(control) + control.range, value -> {
-                        toneValues.put(control, value - control.range);
-                        toneChanged(control);
-                    });
-            reset.setOnClickListener(v -> slider.setProgress(control.range));
-            toneSliders.put(control, new ToneSlider(slider, label, reset));
-        }
-        highlightOption = new CheckBox(this);
-        highlightOption.setText(getString(R.string.highlight_recovery));
-        highlightOption.setChecked(highlightRecovery);
-        highlightOption.setOnCheckedChangeListener((button, checked) -> {
-            highlightRecovery = checked;
-            scheduleDevelop();
-        });
-        groups.get(ToneGroup.LIGHT).addView(highlightOption, spaced(-2, 4));
-        resetTone = button("重置调色", false, 13);
-        resetTone.setOnClickListener(v -> {
-            colorPreset = ColorAdjustments.DEFAULT.preset();
-            presetPicker.select(colorPreset);
-            strengthSlider.setProgress(ColorAdjustments.DEFAULT.strength());
-            toneSliders.forEach((control, item) -> item.slider().setProgress(control.range));
-            toneChanged();
-            scheduleDevelop();
-        });
-        toneOptions.addView(resetTone, spaced(dp(48), 2));
     }
 
+    private void resetTone() {
+        RawDevelop before = currentDevelop();
+        tone.reset();
+        tonePanel.refresh();
+        schedulePreview(false);
+        if (!before.equals(currentDevelop())) scheduleDevelop();
+    }
+
+    private Button originalComparisonButton(String label) {
+        Button button = chipButton(label, 12);
+        button.setContentDescription("按住查看原图");
+        button.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> setOriginalPreview(true);
+                case MotionEvent.ACTION_UP -> {
+                    setOriginalPreview(false);
+                    view.performClick();
+                }
+                case MotionEvent.ACTION_CANCEL -> setOriginalPreview(false);
+                default -> {}
+            }
+            return true;
+        });
+        return button;
+    }
+
+    private void buildFullscreenTonePage() {
+        fullscreenTonePage = new LinearLayout(this);
+        fullscreenTonePage.setOrientation(LinearLayout.VERTICAL);
+        fullscreenTonePage.setBackgroundColor(SURFACE);
+        fullscreenTonePage.setVisibility(View.GONE);
+
+        LinearLayout header = row();
+        Button back = chipButton("‹", 23);
+        back.setContentDescription("返回编辑页");
+        back.setOnClickListener(v -> closeFullscreenTone());
+        header.addView(back, new LinearLayout.LayoutParams(dp(60), -1));
+        TextView title = text("调色", 16, INK);
+        title.setGravity(Gravity.CENTER);
+        header.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
+        fullscreenReset = chipButton("重置", 14);
+        fullscreenReset.setContentDescription("重置调色");
+        fullscreenReset.setOnClickListener(v -> resetTone());
+        header.addView(fullscreenReset, new LinearLayout.LayoutParams(dp(60), -1));
+        fullscreenTonePage.addView(header, new LinearLayout.LayoutParams(-1, dp(52)));
+
+        FrameLayout viewfinder = new FrameLayout(this);
+        viewfinder.setBackgroundColor(VIEWFINDER);
+        fullscreenTonePreview = new ImageView(this);
+        fullscreenTonePreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        fullscreenTonePreview.setContentDescription("调色预览");
+        viewfinder.addView(fullscreenTonePreview, new FrameLayout.LayoutParams(-1, -1));
+        fullscreenToneMessage = text("无法预览", 15, ON_VIEWFINDER);
+        fullscreenToneMessage.setGravity(Gravity.CENTER);
+        viewfinder.addView(fullscreenToneMessage, new FrameLayout.LayoutParams(-1, -1));
+        fullscreenTonePage.addView(viewfinder, new LinearLayout.LayoutParams(-1, dp(284)));
+
+        fullscreenToneHost = new LinearLayout(this);
+        fullscreenToneHost.setOrientation(LinearLayout.VERTICAL);
+        fullscreenTonePage.addView(fullscreenToneHost, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout footer = row();
+        footer.setPadding(dp(12), 0, dp(12), 0);
+        fullscreenOriginal = originalComparisonButton("按住看原图");
+        footer.addView(fullscreenOriginal, new LinearLayout.LayoutParams(dp(106), dp(44)));
+        fullscreenTonePage.addView(footer, new LinearLayout.LayoutParams(-1, dp(48)));
+        fullscreenTonePage.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            int height = Math.min(dp(284), (b - t) * 40 / 100);
+            if (viewfinder.getLayoutParams().height != height) {
+                viewfinder.getLayoutParams().height = height;
+                viewfinder.requestLayout();
+            }
+        });
+        screen.addView(fullscreenTonePage, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void mountTonePanel() {
+        LinearLayout host = toneMode == TonePanelMode.FULLSCREEN
+                ? fullscreenToneHost : toolPanels.get(EditorTool.FILTER);
+        if (tonePanel.getParent() != host) {
+            if (tonePanel.getParent() instanceof ViewGroup parent) parent.removeView(tonePanel);
+            host.addView(tonePanel, new LinearLayout.LayoutParams(-1, -1));
+        }
+        tonePanel.setMode(toneMode);
+    }
+
+    private void changeToneMode(TonePanelMode mode) {
+        if (mode == toneMode) return;
+        toneMode = mode;
+        toneExpanded = false;
+        mountTonePanel();
+        updateToneLayout();
+        savePreferences();
+    }
+
+    private void setToneExpanded(boolean expanded) {
+        if (activeTool != EditorTool.FILTER || toneMode != TonePanelMode.EXPANDABLE || toneExpanded == expanded) return;
+        setOriginalPreview(false);
+        toneExpanded = expanded;
+        updateToneLayout();
+    }
+
+    private void updateToneLayout() {
+        boolean inline = activeTool == EditorTool.FILTER;
+        boolean expanded = inline && toneExpanded;
+        dockPanels.setPadding(inline ? 0 : dp(16), inline ? 0 : dp(7), inline ? 0 : dp(16), inline ? 0 : dp(4));
+        tonePanel.setExpanded(expanded);
+        thumbnailStrip.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        exportResultRow.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        boolean hasPhoto = canPreview();
+        navigation.setVisibility(!expanded && hasPhoto ? View.VISIBLE : View.GONE);
+        expandedOriginal.setVisibility(expanded && hasPhoto ? View.VISIBLE : View.GONE);
+        expandedOriginal.setEnabled(hasPhoto && exportCancellation == null);
+        toolScroll.requestLayout();
+    }
+
+    private void dismissSignatureKeyboard() {
+        if (signature.hasFocus()) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(signature.getWindowToken(), 0);
+            signature.clearFocus();
+        }
+    }
+
+    private boolean fullscreenToneOpen() {
+        return fullscreenTonePage != null && fullscreenTonePage.getVisibility() == View.VISIBLE;
+    }
+
+    private void openFullscreenTone() {
+        dismissSignatureKeyboard();
+        editorPage.setVisibility(View.INVISIBLE);
+        fullscreenTonePage.setVisibility(View.VISIBLE);
+        fullscreenOriginal.setEnabled(canPreview() && exportCancellation == null);
+        fullscreenReset.setEnabled(exportCancellation == null);
+        syncFullscreenPreview();
+    }
+
+    private void closeFullscreenTone() {
+        setOriginalPreview(false);
+        fullscreenTonePage.setVisibility(View.GONE);
+        fullscreenTonePreview.setImageDrawable(null);
+        editorPage.setVisibility(View.VISIBLE);
+        toolButtons.get(EditorTool.FILTER).requestFocus();
+    }
+
+    private void syncFullscreenPreview() {
+        if (!fullscreenToneOpen()) return;
+        Bitmap bitmap = preview.getDrawable() instanceof BitmapDrawable drawable ? drawable.getBitmap() : null;
+        fullscreenTonePreview.setImageBitmap(bitmap);
+        fullscreenToneMessage.setVisibility(bitmap == null ? View.VISIBLE : View.GONE);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (fullscreenToneOpen()) {
+            closeFullscreenTone();
+        } else {
+            super.onBackPressed();
+        }
+    }
     private void addExportOptions(LinearLayout panels) {
         LinearLayout exportOptionsPanel = toolPanel(panels, EditorTool.EXPORT);
+        toneModePicker = addOption(exportOptionsPanel, "调色面板样式", TonePanelMode.values(), toneMode,
+                mode -> mode.label, this::changeToneMode);
         performancePicker = addOption(exportOptionsPanel, "性能模式", ExportOptions.Performance.values(),
                 performance, value -> value.label, value -> {
                     performance = value;
@@ -1051,6 +1133,7 @@ public final class MainActivity extends Activity {
             case AUTO -> "按设备档位和当前可用内存尽量保留原尺寸";
             case QUALITY -> "给大图分配更多可用内存，适合高像素照片";
         });
+        toneModePicker.setEnabled(editing);
         performancePicker.setEnabled(editing);
         resolutionPicker.setEnabled(editing);
         formatPicker.setEnabled(editing);
@@ -1112,20 +1195,6 @@ public final class MainActivity extends Activity {
         return slider;
     }
 
-    private void toneChanged() {
-        updateToneControls();
-        schedulePreview(false);
-    }
-
-    // 预设和强度走无参版本；显影级滑杆停下 250 毫秒后重显影，拖动期间用 8 位曲线做近似预览。
-    private void toneChanged(ToneControl control) {
-        updateToneControls();
-        schedulePreview(false);
-        if (DEVELOP_CONTROLS.contains(control)) {
-            scheduleDevelop();
-        }
-    }
-
     private void scheduleDevelop() {
         preview.removeCallbacks(developTask);
         if (!collageMode && cachedPhoto != null && !cachedPhoto.raw()) {
@@ -1140,27 +1209,8 @@ public final class MainActivity extends Activity {
     }
 
     private RawDevelop currentDevelop() {
-        return new RawDevelop(toneValue(ToneControl.EXPOSURE), toneValue(ToneControl.TEMPERATURE),
-                toneValue(ToneControl.TINT), highlightRecovery);
+        return tone.develop();
     }
-
-    private void updateToneControls() {
-        boolean editing = exportCancellation == null;
-        presetPicker.setChoicesEnabled(editing);
-        resetTone.setEnabled(editing);
-        strengthSlider.setEnabled(editing && colorPreset != ColorAdjustments.Preset.ORIGINAL);
-        strengthLabel.setText(getString(R.string.tone_strength, colorStrength));
-        highlightOption.setEnabled(editing);
-        toneSliders.forEach((control, item) -> {
-            item.slider().setEnabled(editing);
-            int value = toneValue(control);
-            item.reset().setEnabled(editing && value != 0);
-            item.label().setText(control == ToneControl.EXPOSURE
-                    ? getString(R.string.exposure_adjustment, value / 100.0)
-                    : getString(R.string.tone_adjustment, control.label, value));
-        });
-    }
-
     private RadioButton addChoice(RadioGroup group, String label, boolean spaced) {
         RadioButton choice = new RadioButton(this);
         choice.setId(View.generateViewId());
@@ -1360,7 +1410,7 @@ public final class MainActivity extends Activity {
         toolScroll.requestLayout();
         undoCollage.setVisibility(collageMode ? View.VISIBLE : View.GONE);
         undoCollage.setEnabled(editing && collageUndo.canUndo());
-        navigation.setVisibility(canPreview() ? View.VISIBLE : View.GONE);
+        updateToneLayout();
         orderActions.setVisibility(collageMode && canPreview() ? View.VISIBLE : View.GONE);
         appendPhotos.setEnabled(editing && selected.size() < CollageLayout.MAX_PHOTOS);
         removePhoto.setEnabled(editing && !selected.isEmpty());
@@ -1399,7 +1449,7 @@ public final class MainActivity extends Activity {
         groupAspectPicker.setChoicesEnabled(editing);
         spacingPicker.setChoicesEnabled(editing);
         paperPicker.setChoicesEnabled(editing);
-        updateToneControls();
+        tonePanel.setEditingEnabled(editing);
         updateExportOptions();
         retryFailures.setVisibility(editing && lastBatch.hasFailures() ? View.VISIBLE : View.GONE);
         shareOutputs.setVisibility(editing && !lastBatch.outputs.isEmpty() ? View.VISIBLE : View.GONE);
@@ -1474,6 +1524,8 @@ public final class MainActivity extends Activity {
         if (originalPreview != enabled && exportCancellation == null) {
             originalPreview = enabled;
             originalButton.setSelected(enabled);
+            expandedOriginal.setSelected(enabled);
+            fullscreenOriginal.setSelected(enabled);
             schedulePreview(false, 0);
         }
     }
@@ -1489,6 +1541,7 @@ public final class MainActivity extends Activity {
         }
         if (!canPreview()) {
             preview.setImageDrawable(null);
+            syncFullscreenPreview();
             emptyIcon.setImageDrawable(new EditorGlyph(EditorTool.defaultFor(collageMode), ACCENT, dp(36)));
             emptyTitle.setText(collageMode ? "开始拼图" : "给照片加水印");
             emptyHint.setText(collageMode ? (selected.isEmpty() ? "选择 2–9 张照片"
@@ -1503,6 +1556,7 @@ public final class MainActivity extends Activity {
         emptyCanvas.setVisibility(View.GONE);
         if (photoChanged) {
             preview.setImageDrawable(null);
+            syncFullscreenPreview();
             previewMessage.setText(collageMode ? "正在生成拼图预览…" : "正在读取照片…");
             previewMessage.setVisibility(View.VISIBLE);
             if (!collageMode) {
@@ -1626,23 +1680,13 @@ public final class MainActivity extends Activity {
     }
 
     private ColorAdjustments currentColor() {
-        return new ColorAdjustments(colorPreset, colorStrength, toneValue(ToneControl.BRIGHTNESS),
-                toneValue(ToneControl.CONTRAST), toneValue(ToneControl.SATURATION), toneValue(ToneControl.EXPOSURE),
-                toneValue(ToneControl.HIGHLIGHTS), toneValue(ToneControl.SHADOWS),
-                toneValue(ToneControl.TEMPERATURE), toneValue(ToneControl.TINT),
-                new HslAdjustments(toneValue(ToneControl.ORANGE_HUE), toneValue(ToneControl.ORANGE_SAT),
-                        toneValue(ToneControl.ORANGE_LIGHT), toneValue(ToneControl.GREEN_HUE),
-                        toneValue(ToneControl.GREEN_SAT), toneValue(ToneControl.GREEN_LIGHT),
-                        toneValue(ToneControl.BLUE_HUE), toneValue(ToneControl.BLUE_SAT),
-                        toneValue(ToneControl.BLUE_LIGHT)), toneValue(ToneControl.WHITES),
-                toneValue(ToneControl.BLACKS), toneValue(ToneControl.VIBRANCE));
+        return tone.color();
     }
 
     private WatermarkRenderer.TextOptions currentTextOptions() {
         return new WatermarkRenderer.TextOptions(textPosition, textOpacity, darkFrame, textScale,
                 textContent, textFont, textInk, cardOptions);
     }
-
     private void submitCollagePreview(int revision, CollageRenderer.Edit edit, List<Uri> photos) {
         boolean redevelop = developDirty;
         developDirty = false;
@@ -1679,6 +1723,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             preview.show(image, collageLayout);
+            syncFullscreenPreview();
             previewMessage.setVisibility(View.GONE);
             if (info != null) {
                 photoCaption = info.caption();
@@ -1692,6 +1737,7 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (!isDestroyed() && !isFinishing() && revision == previewRevision) {
                 preview.setImageDrawable(null);
+                syncFullscreenPreview();
                 photoDetails = "";
                 previewMessage.setText(message);
                 previewMessage.setVisibility(View.VISIBLE);
@@ -2283,7 +2329,12 @@ public final class MainActivity extends Activity {
             float density = getResources().getDisplayMetrics().density;
             int available = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
                     ? Integer.MAX_VALUE : (int) (MeasureSpec.getSize(heightSpec) / density);
-            int limit = dp(EditorTool.panelHeight(viewportHeight, available));
+            int limit = dp(EditorTool.panelHeight(activeTool, toneMode, toneExpanded, viewportHeight, available));
+            if (activeTool == EditorTool.FILTER) {
+                toolPanels.get(EditorTool.FILTER).getLayoutParams().height = limit;
+                super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.EXACTLY));
+                return;
+            }
             int mode = canPreview() ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST;
             super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(limit, mode));
         }
