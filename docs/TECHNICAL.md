@@ -113,9 +113,9 @@ modules/             17 个库模块，互相扁平 import（见下表）
 
 | 文件 | 用途 | 行数 |
 |------|------|------|
-| `photo_watermark.py` | 主程序：水印管线 + 选择/设置/预览 GUI + 子窗口入口 | ~4700 |
+| `photo_watermark.py` | 主程序：水印管线 + 选择/设置/预览 GUI + 子窗口入口 | ~5760 |
 | `sr_gui.py` | 超分窗口（判定表格、档位、断点恢复入口） | ~880 |
-| `config.py` | 代码兜底配置 | ~190 |
+| `config.py` | 代码兜底配置 | ~210 |
 
 **modules/ 库模块**（按功能分组）
 
@@ -127,15 +127,21 @@ modules/             17 个库模块，互相扁平 import（见下表）
 | `modules/blur_gui.py` | 清糊片窗口（联系表、勾选删除） | ~520 |
 | `modules/sr_suggest.py` | 连拍分组判定（快筛 + 深判） | ~490 |
 | `modules/sr_moon.py` | 月亮/小主体 ROI 堆栈 | ~460 |
+| `modules/signature_fonts.py` | 签名字体登记、缺字回退与多字体混排绘制 | ~350 |
 | `modules/exif_reader.py` | ExifTool/exifread 双引擎解析（含 exiftool 查找链） | ~380 |
 | `modules/exif_viewer.py` | EXIF 查看窗口（快门数） | ~360 |
-| `modules/color_grade.py` | 线性光 8 参数调色模板 | ~310 |
+| `modules/color_grade.py` | 线性光调色模板 + 八色带分颜色 + 白/黑色阶与亮度 | ~540 |
+| `modules/output_exif.py` | 成品 EXIF：拍摄参数白名单过滤、RAW 成品重建 EXIF | ~240 |
 | `modules/quad_compare.py` | 四格对比图（纯函数 + CLI） | ~310 |
 | `modules/align.py` | 帧间配准（相位相关 → ECC） | ~260 |
 | `modules/sr_archive.py` | SR 成品登记表（断点恢复） | ~220 |
 | `modules/compressor.py` | 压缩/缩放/目标体积后端 | ~190 |
 | `modules/sr_portrait.py` | 人像组闸（Haar 逐帧检测） | ~190 |
+| `modules/parameter_card.py` | 取色 / 徕卡参数卡版式渲染 | ~150 |
+| `modules/raw_photo.py` | 单张 RAW 显影（16 位 sRGB；高光恢复、显影阶段曝光） | ~130 |
 | `modules/ui_common.py` | GUI 公共（主题、窗口居中） | ~80 |
+| `modules/quick_grade_panel.py` | 主窗口快捷调色滑杆控件 | ~90 |
+| `modules/card_options.py` | 参数卡字段 / 配色选项与具名模板读写 | ~50 |
 | `modules/super_res.py` | JPG 锐化/降噪（enhance_sharpness / denoise） | ~50 |
 | `modules/sr_profiles.py` | 性能/均衡/质量三档参数 | ~20 |
 
@@ -143,7 +149,7 @@ modules/             17 个库模块，互相扁平 import（见下表）
 
 | 位置 | 用途 |
 |------|------|
-| `tests/` | 单元测试（442 项，全合成数据，`py -3 -m pytest -q`） |
+| `tests/` | 单元测试（547 项，全合成数据，`py -3 -m pytest -q`） |
 | `devtests/` | 一次性诊断/冒烟脚本（含 moon_metrics 锐度度量，被 sr_acceptance 懒加载） |
 | `docs/super_res/` | 超分算法文档与使用提示 |
 | `pkg/` | 打包元数据（setup.py / pyproject.toml，较陈旧） |
@@ -156,6 +162,10 @@ photo_watermark.py（根入口）
 ├── modules/exif_viewer.py         顶层 try-import，缺了只禁用 EXIF 按钮
 ├── modules/compressor.py          硬依赖（none 样式后端）
 ├── modules/color_grade.py         硬依赖（调色模板）
+├── modules/raw_photo.py           硬依赖（RAW 显影；rawpy 在函数内懒加载）
+├── modules/parameter_card.py / card_options.py   硬依赖（两种参数卡样式）
+├── modules/signature_fonts.py     硬依赖（签名字体）
+├── modules/output_exif.py         硬依赖（成品 EXIF）
 ├── modules/ui_common.py           硬依赖（GUI 公共）
 └── 懒加载：modules/sr_gui.py → modules/{sr_suggest,sr_archive,sr_profiles,sr_process,...}
            modules/blur_gui.py → modules/blur_cull → modules/exif_reader
