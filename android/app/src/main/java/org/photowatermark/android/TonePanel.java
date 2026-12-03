@@ -24,16 +24,12 @@ import java.util.EnumMap;
 import java.util.Locale;
 import java.util.function.IntConsumer;
 
-import static org.photowatermark.android.MainActivity.ACCENT;
-import static org.photowatermark.android.MainActivity.BORDER;
-import static org.photowatermark.android.MainActivity.CANVAS;
-import static org.photowatermark.android.MainActivity.INK;
-import static org.photowatermark.android.MainActivity.MUTED;
-import static org.photowatermark.android.MainActivity.SURFACE;
 
 // 面板通过代码创建，构造时绑定编辑状态。
 @SuppressLint("ViewConstructor")
 final class TonePanel extends LinearLayout {
+    private final EditorAppearance.Palette colors;
+
     interface Listener {
         void changed(ToneControl control);
         void strengthChanged();
@@ -59,6 +55,8 @@ final class TonePanel extends LinearLayout {
 
     private record Slider(SeekBar bar, Button value) {}
     private record Tab(Button button, View underline) {}
+    record Navigation(ToneControl.Group group, ColorSection section, ToneControl.Grade grade,
+                      ToneCurves.Channel channel, int scrollY) {}
 
     private final ToneState state;
     private final Listener listener;
@@ -99,15 +97,17 @@ final class TonePanel extends LinearLayout {
 
     // 拖动条的展开和收起操作也可以用旁边的按钮完成。
     @SuppressLint("ClickableViewAccessibility")
-    TonePanel(Context context, ToneState state, Listener listener) {
+    TonePanel(Context context, EditorAppearance.Palette colors, ToneState state, Listener listener) {
         super(context);
+        this.colors = colors;
         this.state = state;
         this.listener = listener;
         setOrientation(VERTICAL);
+        setBackgroundColor(colors.background);
 
         handle = new FrameLayout(context);
         View bar = new View(context);
-        bar.setBackground(shape(BORDER, BORDER, 2));
+        bar.setBackground(shape(colors.border, colors.border, 2));
         handle.addView(bar, new FrameLayout.LayoutParams(dp(32), dp(4), Gravity.CENTER));
         handle.setOnTouchListener((view, event) -> {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
@@ -142,7 +142,7 @@ final class TonePanel extends LinearLayout {
             tabs.put(tab, new Tab(name, underline));
         }
         expand = action("⌃", 16, listener::expandToggled);
-        expand.setBackground(new InsetDrawable(shape(SURFACE, BORDER, 14), dp(8)));
+        expand.setBackground(new InsetDrawable(shape(colors.surface, colors.border, 14), dp(8)));
         categories.addView(expand, new LayoutParams(dp(44), dp(44)));
         addView(categories, new LayoutParams(-1, dp(44)));
         addDivider();
@@ -150,11 +150,11 @@ final class TonePanel extends LinearLayout {
         LinearLayout actions = row();
         actions.setPadding(dp(18), 0, dp(18), 0);
         undo = action("撤销", 13, listener::undoRequested);
-        undo.setTextColor(ACCENT);
+        undo.setTextColor(colors.accent);
         undo.setContentDescription("撤销调色");
         actions.addView(undo, new LayoutParams(dp(56), -1));
         redo = action("重做", 13, listener::redoRequested);
-        redo.setTextColor(ACCENT);
+        redo.setTextColor(colors.accent);
         redo.setContentDescription("重做调色");
         actions.addView(redo, new LayoutParams(dp(56), -1));
         actions.addView(new View(context), new LayoutParams(0, 1, 1));
@@ -239,7 +239,7 @@ final class TonePanel extends LinearLayout {
         updateSlider(grade.saturation, sliders.get(grade.saturation));
         gradeButtons.forEach((item, button) -> {
             segmentStyle(button, item == grade);
-            GradientDrawable swatch = shape(gradeColor(item), BORDER, 2);
+            GradientDrawable swatch = shape(gradeColor(item), colors.border, 2);
             swatch.setBounds(0, 0, dp(10), dp(10));
             button.setCompoundDrawables(swatch, null, null, null);
             button.setCompoundDrawablePadding(dp(2));
@@ -283,7 +283,7 @@ final class TonePanel extends LinearLayout {
         addControls(light, ToneControl.Group.LIGHT.controls());
         highlight = new CheckBox(getContext());
         highlight.setText(R.string.highlight_recovery);
-        highlight.setTextColor(INK);
+        highlight.setTextColor(colors.ink);
         highlight.setChecked(state.highlightRecovery());
         highlight.setOnCheckedChangeListener((button, checked) -> {
             if (checked != state.highlightRecovery()) {
@@ -372,7 +372,7 @@ final class TonePanel extends LinearLayout {
         gradeLabel = new TextView(getContext());
         gradeLabel.setGravity(Gravity.CENTER);
         gradeLabel.setTextSize(12);
-        gradeLabel.setTextColor(MUTED);
+        gradeLabel.setTextColor(colors.muted);
         wheelColumn.addView(gradeLabel, new LayoutParams(-1, dp(22)));
         wheelRow.addView(wheelColumn, new LayoutParams(dp(128), -2));
         LinearLayout shared = column();
@@ -400,28 +400,28 @@ final class TonePanel extends LinearLayout {
             channelButtons.put(item, button);
             picker.addView(button, new LayoutParams(0, -1, 1));
         }
-        curveEditor = new CurveEditorView(getContext(), new CurveEditorView.Listener() {
+        curveEditor = new CurveEditorView(getContext(), colors, new CurveEditorView.Listener() {
             @Override public void started() { listener.editStarted(); }
             @Override public void changed(ToneCurves.Curve curve) { setCurve(curve); }
             @Override public void selectionChanged() { refreshCurveActions(); }
             @Override public void finished() { listener.editFinished(); }
         });
-        curveEditor.setBackground(shape(CANVAS, BORDER, 10));
+        curveEditor.setBackground(shape(colors.canvas, colors.border, 10));
         editable.add(curveEditor);
         page.addView(curveEditor, new LayoutParams(-1, dp(174)));
 
         LinearLayout actions = row();
         curvePoint = new TextView(getContext());
         curvePoint.setSingleLine();
-        curvePoint.setTextColor(MUTED);
+        curvePoint.setTextColor(colors.muted);
         curvePoint.setTextSize(12);
         actions.addView(curvePoint, new LayoutParams(0, -2, 1));
         removePoint = action("删点", 13, curveEditor::removeSelected);
-        removePoint.setTextColor(ACCENT);
+        removePoint.setTextColor(colors.accent);
         removePoint.setContentDescription("删除选中的曲线点");
         actions.addView(removePoint, new LayoutParams(dp(48), -1));
         resetChannel = action("重置通道", 13, () -> setCurve(ToneCurves.Curve.IDENTITY));
-        resetChannel.setTextColor(ACCENT);
+        resetChannel.setTextColor(colors.accent);
         actions.addView(resetChannel, new LayoutParams(dp(78), -1));
         page.addView(actions, new LayoutParams(-1, dp(40)));
     }
@@ -435,12 +435,12 @@ final class TonePanel extends LinearLayout {
     private void refreshCurve() {
         channelButtons.forEach((item, button) -> segmentStyle(button, item == channel));
         int color = switch (channel) {
-            case MASTER -> ACCENT;
+            case MASTER -> colors.accent;
             case RED -> 0xffbb3c45;
             case GREEN -> 0xff167348;
             case BLUE -> 0xff285ab7;
         };
-        curveEditor.show(state.curves().curve(channel), color);
+        curveEditor.show(state.curves().curve(channel), colors.readableTone(color));
         refreshCurveActions();
     }
 
@@ -462,8 +462,8 @@ final class TonePanel extends LinearLayout {
         pages.forEach((item, page) -> page.setVisibility(item == group ? VISIBLE : GONE));
         tabs.forEach((item, tab) -> {
             tab.button().setSelected(item == group);
-            tab.button().setTextColor(item == group ? INK : MUTED);
-            tab.underline().setBackgroundColor(item == group ? ACCENT : Color.TRANSPARENT);
+            tab.button().setTextColor(item == group ? colors.ink : colors.muted);
+            tab.underline().setBackgroundColor(item == group ? colors.accent : Color.TRANSPARENT);
         });
         sections.forEach((item, page) -> page.setVisibility(item == section ? VISIBLE : GONE));
         sectionButtons.forEach((item, button) -> segmentStyle(button, item == section));
@@ -474,7 +474,7 @@ final class TonePanel extends LinearLayout {
             GradientDrawable dot = shape(item.color, item.color, 14);
             if (selected) {
                 LayerDrawable ring = new LayerDrawable(new android.graphics.drawable.Drawable[]{
-                        shape(SURFACE, INK, 14), dot});
+                        shape(colors.surface, colors.ink, 14), dot});
                 ring.setLayerInset(1, dp(4), dp(4), dp(4), dp(4));
                 button.setBackground(ring);
             } else {
@@ -484,6 +484,19 @@ final class TonePanel extends LinearLayout {
         gradeSliders.forEach((item, page) -> page.setVisibility(item == grade ? VISIBLE : GONE));
         scroll.scrollTo(0, 0);
         refresh();
+    }
+
+    Navigation navigation() {
+        return new Navigation(group, section, grade, channel, scroll.getScrollY());
+    }
+
+    void restoreNavigation(Navigation saved) {
+        group = saved.group();
+        section = saved.section();
+        grade = saved.grade();
+        channel = saved.channel();
+        showContent();
+        scroll.post(() -> scroll.scrollTo(0, saved.scrollY()));
     }
 
     private void addControls(LinearLayout parent, ToneControl... controls) {
@@ -525,7 +538,7 @@ final class TonePanel extends LinearLayout {
         LinearLayout labels = row();
         TextView name = new TextView(getContext());
         name.setText(label);
-        name.setTextColor(INK);
+        name.setTextColor(colors.ink);
         name.setTextSize(14);
         labels.addView(name, new LayoutParams(0, -2, 1));
         Button value = action("", 13, reset);
@@ -536,8 +549,8 @@ final class TonePanel extends LinearLayout {
         slider.setMax(max);
         slider.setContentDescription(label);
         slider.setPadding(dp(8), 0, dp(8), 0);
-        slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
-        slider.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        slider.setProgressTintList(ColorStateList.valueOf(colors.accent));
+        slider.setThumbTintList(ColorStateList.valueOf(colors.accent));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 if (fromUser) changed.accept(progress);
@@ -552,7 +565,7 @@ final class TonePanel extends LinearLayout {
 
     private LinearLayout segmentRow(LinearLayout parent) {
         LinearLayout row = row();
-        row.setBackground(shape(CANVAS, CANVAS, 16));
+        row.setBackground(shape(colors.canvas, colors.canvas, 16));
         LayoutParams params = new LayoutParams(-1, dp(32));
         params.topMargin = dp(3);
         params.bottomMargin = dp(4);
@@ -562,7 +575,7 @@ final class TonePanel extends LinearLayout {
 
     private void addDivider() {
         View rule = new View(getContext());
-        rule.setBackgroundColor(BORDER);
+        rule.setBackgroundColor(colors.border);
         addView(rule, new LayoutParams(-1, dp(1)));
     }
 
@@ -572,8 +585,8 @@ final class TonePanel extends LinearLayout {
 
     private void segmentStyle(Button button, boolean selected) {
         button.setSelected(selected);
-        button.setTextColor(selected ? INK : MUTED);
-        button.setBackground(shape(selected ? SURFACE : CANVAS, selected ? BORDER : CANVAS, 16));
+        button.setTextColor(selected ? colors.ink : colors.muted);
+        button.setBackground(shape(selected ? colors.surface : colors.canvas, selected ? colors.border : colors.canvas, 16));
     }
 
     private Button action(String label, int size, Runnable action) {
@@ -582,7 +595,7 @@ final class TonePanel extends LinearLayout {
         button.setSingleLine();
         button.setText(label);
         button.setTextSize(size);
-        button.setTextColor(MUTED);
+        button.setTextColor(colors.muted);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setMinHeight(0);

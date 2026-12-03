@@ -164,6 +164,51 @@ public class EditorScreenTest {
         }
     }
 
+    @Test
+    public void applyingThemeKeepsCurrentPhotoAndEditingTool() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        String theme = prefs.getString("editor_theme", null);
+        String style = prefs.getString("style", null);
+        boolean hadCollage = prefs.contains("collage");
+        boolean previousCollage = prefs.getBoolean("collage", false);
+        prefs.edit().putString("editor_theme", "MIST").putString("style", "CUSTOM").putBoolean("collage", false).commit();
+        ContentResolver resolver = context.getContentResolver();
+        Bitmap input = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888);
+        Uri source = PhotoLibrary.saveImage(resolver, input, "自动测试_配色_" + UUID.randomUUID(),
+                ExportOptions.DEFAULT, Map.of());
+        input.recycle();
+        Intent intent = new Intent(Intent.ACTION_SEND).setClass(context, MainActivity.class)
+                .setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, source).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity editor = (MainActivity) instrumentation.startActivitySync(intent);
+        try {
+            View root = editor.findViewById(android.R.id.content);
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(control(root, "文字工具").performClick());
+                assertTrue(control(root, "导出设置").performClick());
+                assertTrue(control(root, "界面配色").performClick());
+            });
+            chooseDialogItem(instrumentation, "夜蓝");
+            assertEquals("MIST", prefs.getString("editor_theme", ""));
+            chooseDialogItem(instrumentation, "应用");
+            instrumentation.runOnMainSync(() -> {
+                assertEquals("NIGHT", prefs.getString("editor_theme", ""));
+                assertEquals(0xff101522, editor.getWindow().getStatusBarColor());
+                editor.onBackPressed();
+                assertTrue(control(root, "查看第 1 张照片").isShown());
+                assertOnlyPanel(root, EditorTool.TEXT);
+            });
+        } finally {
+            instrumentation.runOnMainSync(editor::finish);
+            SharedPreferences.Editor restore = prefs.edit().putString("editor_theme", theme).putString("style", style);
+            if (hadCollage) restore.putBoolean("collage", previousCollage);
+            else restore.remove("collage");
+            restore.commit();
+            resolver.delete(source, null, null);
+        }
+    }
+
     private static void signatureTouch(ImageView canvas, long time, int action, float x, float y) {
         MotionEvent event = MotionEvent.obtain(time, time, action, x, y, 0);
         try {
@@ -344,7 +389,9 @@ public class EditorScreenTest {
         try {
             instrumentation.runOnMainSync(() -> {
                 AtomicInteger requests = new AtomicInteger();
-                FolderBrowserPage browser = new FolderBrowserPage(context, () -> {}, () -> {},
+                EditorAppearance.Palette colors = new EditorAppearance(EditorAppearance.Preset.MIST,
+                        EditorAppearance.DEFAULT_CUSTOM).palette();
+                FolderBrowserPage browser = new FolderBrowserPage(context, colors, () -> {}, () -> {},
                         requests::incrementAndGet, uris -> {});
                 try {
                     browser.open(null, 50, List.of(), new Bundle());

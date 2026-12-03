@@ -47,20 +47,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
-import static org.photowatermark.android.MainActivity.ACCENT;
-import static org.photowatermark.android.MainActivity.BORDER;
-import static org.photowatermark.android.MainActivity.CANVAS;
-import static org.photowatermark.android.MainActivity.INK;
-import static org.photowatermark.android.MainActivity.MUTED;
-import static org.photowatermark.android.MainActivity.SURFACE;
 
 // 照片浏览页：相册（系统媒体库）与文件夹（授权目录）两个标签页。
 // 相册 tab 两级：先列相册，点进平铺；文件夹 tab 沿用授权目录逐层浏览。
 // 导入时把 URI 交回编辑器，media URI 与 SAF URI 走同一条解码管线。
 @SuppressLint("ViewConstructor")
 final class FolderBrowserPage extends LinearLayout {
-    private static final int SELECTED = 0xffebe6fb;
-    private static final int WHITE = 0xffffffff;
+    private final EditorAppearance.Palette colors;
+
     // 与 Activity.getPreferences 同一个文件，记住上次停留的标签页。
     private static final String PREFS = "MainActivity";
     static final String MEDIA_PERMISSION_REQUESTED = "album_permission_requested";
@@ -107,19 +101,20 @@ final class FolderBrowserPage extends LinearLayout {
     private int tileHeightDp = 132;
     private int selectionLimit;
 
-    FolderBrowserPage(Context context, Runnable back, Runnable chooseFolder,
+    FolderBrowserPage(Context context, EditorAppearance.Palette colors, Runnable back, Runnable chooseFolder,
                       Runnable requestMediaPermission, Consumer<List<Uri>> imported) {
         super(context);
+        this.colors = colors;
         this.requestMediaPermission = requestMediaPermission;
         setOrientation(VERTICAL);
-        setBackgroundColor(CANVAS);
+        setBackgroundColor(colors.canvas);
         setAccessibilityPaneTitle("照片浏览");
         LinearLayout header = row();
-        header.setBackgroundColor(SURFACE);
-        Button backButton = button("‹", 26, INK, back);
+        header.setBackgroundColor(colors.surface);
+        Button backButton = button("‹", 26, colors.ink, back);
         backButton.setContentDescription("返回上一级");
         header.addView(backButton, new LayoutParams(dp(52), -1));
-        TextView title = text("照片浏览", 18, INK);
+        TextView title = text("照片浏览", 18, colors.ink);
         title.setGravity(Gravity.CENTER);
         title.setTypeface(null, Typeface.BOLD);
         header.addView(title, new LayoutParams(0, -1, 1));
@@ -143,19 +138,19 @@ final class FolderBrowserPage extends LinearLayout {
         welcome = column();
         welcome.setGravity(Gravity.CENTER);
         welcome.setPadding(dp(16), 0, dp(16), 0);
-        FolderIcon icon = new FolderIcon(context, ACCENT);
-        icon.setBackground(shape(SURFACE, BORDER, 16));
+        FolderIcon icon = new FolderIcon(context, colors.accent);
+        icon.setBackground(shape(colors.surface, colors.border, 16));
         welcome.addView(icon, new LayoutParams(dp(70), dp(70)));
-        TextView prompt = text("选择照片文件夹", 19, INK);
+        TextView prompt = text("选择照片文件夹", 19, colors.ink);
         prompt.setGravity(Gravity.CENTER);
         prompt.setTypeface(null, Typeface.BOLD);
         welcome.addView(prompt, spaced(dp(40), 10));
-        TextView hint = text("授权后可以浏览这个目录及其子目录", 13, MUTED);
+        TextView hint = text("授权后可以浏览这个目录及其子目录", 13, colors.muted);
         hint.setGravity(Gravity.CENTER);
         welcome.addView(hint, new LayoutParams(-1, -2));
-        Button choose = button("选择文件夹", 14, WHITE, chooseFolder);
+        Button choose = button("选择文件夹", 14, colors.onAccent, chooseFolder);
         choose.setContentDescription("选择文件夹");
-        choose.setBackground(shape(ACCENT, ACCENT, 22));
+        choose.setBackground(shape(colors.accent, colors.accent, 22));
         LayoutParams chooseParams = new LayoutParams(dp(144), dp(48));
         chooseParams.topMargin = dp(16);
         welcome.addView(choose, chooseParams);
@@ -167,18 +162,18 @@ final class FolderBrowserPage extends LinearLayout {
         LinearLayout permissionContent = column();
         permissionContent.setGravity(Gravity.CENTER);
         permissionContent.setPadding(dp(24), dp(12), dp(24), dp(12));
-        PhotoIcon photoIcon = new PhotoIcon(context, ACCENT);
+        PhotoIcon photoIcon = new PhotoIcon(context, colors.accent);
         permissionContent.addView(photoIcon, new LayoutParams(dp(88), dp(88)));
-        TextView deniedTitle = text("无法读取系统相册", 19, INK);
+        TextView deniedTitle = text("无法读取系统相册", 19, colors.ink);
         deniedTitle.setGravity(Gravity.CENTER);
         deniedTitle.setTypeface(null, Typeface.BOLD);
         permissionContent.addView(deniedTitle, spaced(-2, 24));
-        TextView deniedHint = text("需要「照片和视频」权限，才能在这里看到手机里的全部照片。\n也可以切到「文件夹」页浏览已授权目录。", 13, MUTED);
+        TextView deniedHint = text("需要「照片和视频」权限，才能在这里看到手机里的全部照片。\n也可以切到「文件夹」页浏览已授权目录。", 13, colors.muted);
         deniedHint.setGravity(Gravity.CENTER);
         permissionContent.addView(deniedHint, spaced(-2, 12));
-        Button grant = button("去授权", 14, WHITE, requestMediaPermission);
+        Button grant = button("去授权", 14, colors.onAccent, requestMediaPermission);
         grant.setContentDescription("去授权");
-        grant.setBackground(shape(ACCENT, ACCENT, 22));
+        grant.setBackground(shape(colors.accent, colors.accent, 22));
         LayoutParams grantParams = new LayoutParams(dp(144), dp(48));
         grantParams.topMargin = dp(20);
         permissionContent.addView(grant, grantParams);
@@ -199,7 +194,7 @@ final class FolderBrowserPage extends LinearLayout {
         albumGrid.setOnItemClickListener((parent, view, position, id) ->
                 openAlbum(albumAdapter.getItem(position)));
         albumWrap.addView(albumGrid, new FrameLayout.LayoutParams(-1, -1));
-        albumMessage = text("", 14, MUTED);
+        albumMessage = text("", 14, colors.muted);
         albumMessage.setGravity(Gravity.CENTER);
         albumMessage.setPadding(dp(16), dp(12), dp(16), dp(12));
         albumWrap.addView(albumMessage, new FrameLayout.LayoutParams(-1, -1));
@@ -211,14 +206,14 @@ final class FolderBrowserPage extends LinearLayout {
         // 共用列表区：文件夹逐层浏览和相册二级平铺都用这一套网格与筛选行。
         contents = column();
         LinearLayout location = row();
-        location.setBackground(shape(SURFACE, BORDER, 13));
+        location.setBackground(shape(colors.surface, colors.border, 13));
         location.setPadding(dp(12), 0, dp(4), 0);
-        path = text("", 15, INK);
+        path = text("", 15, colors.ink);
         path.setTypeface(null, Typeface.BOLD);
         path.setSingleLine();
         path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         location.addView(path, new LayoutParams(0, -1, 1));
-        change = button("换文件夹", 13, ACCENT, () -> {
+        change = button("换文件夹", 13, colors.accent, () -> {
             if (mode == Mode.ALBUM) showAlbumList();
             else chooseFolder.run();
         });
@@ -239,7 +234,7 @@ final class FolderBrowserPage extends LinearLayout {
 
         LinearLayout tools = row();
         for (FolderPhotos.Filter value : FolderPhotos.Filter.values()) {
-            Button chip = button(value.label, 12, INK, () -> {
+            Button chip = button(value.label, 12, colors.ink, () -> {
                 filter = value;
                 refresh();
                 grid.setSelection(0);
@@ -249,14 +244,14 @@ final class FolderBrowserPage extends LinearLayout {
             params.rightMargin = dp(5);
             tools.addView(chip, params);
         }
-        sort = button(order.label, 13, MUTED, this::pickOrder);
+        sort = button(order.label, 13, colors.muted, this::pickOrder);
         sort.setContentDescription("照片排序");
         tools.addView(sort, new LayoutParams(dp(68), dp(44)));
         contents.addView(tools, inset(dp(44), 8));
 
         FrameLayout listingFrame = new FrameLayout(context);
         listingFrame.addView(grid, new FrameLayout.LayoutParams(-1, -1));
-        message = text("", 14, MUTED);
+        message = text("", 14, colors.muted);
         message.setGravity(Gravity.CENTER);
         message.setPadding(dp(16), dp(12), dp(16), dp(12));
         listingFrame.addView(message, new FrameLayout.LayoutParams(-1, -1));
@@ -271,12 +266,12 @@ final class FolderBrowserPage extends LinearLayout {
 
         // 底部已选/导入栏提到页面级，两个标签页共用一套已选照片。
         LinearLayout footer = row();
-        footer.setBackgroundColor(SURFACE);
+        footer.setBackgroundColor(colors.surface);
         footer.setPadding(dp(16), 0, dp(16), 0);
-        count = text("", 14, INK);
+        count = text("", 14, colors.ink);
         count.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         footer.addView(count, new LayoutParams(0, -1, 1));
-        importButton = button("导入", 14, WHITE, () -> {
+        importButton = button("导入", 14, colors.onAccent, () -> {
             if (selection.size() > 0) imported.accept(selection.picked());
         });
         footer.addView(importButton, new LayoutParams(dp(112), dp(44)));
@@ -600,8 +595,8 @@ final class FolderBrowserPage extends LinearLayout {
     }
 
     private void styleTab(Button tab, boolean selected) {
-        tab.setTextColor(selected ? ACCENT : INK);
-        tab.setBackground(shape(selected ? SELECTED : CANVAS, selected ? ACCENT : BORDER, 13));
+        tab.setTextColor(selected ? colors.accent : colors.ink);
+        tab.setBackground(shape(selected ? colors.selected : colors.canvas, selected ? colors.accent : colors.border, 13));
     }
 
     private void switchTab(Mode next) {
@@ -669,8 +664,8 @@ final class FolderBrowserPage extends LinearLayout {
         filters.forEach((item, button) -> {
             boolean selected = item == filter;
             button.setSelected(selected);
-            button.setTextColor(selected ? ACCENT : INK);
-            button.setBackground(shape(selected ? SELECTED : CANVAS, selected ? ACCENT : BORDER, 13));
+            button.setTextColor(selected ? colors.accent : colors.ink);
+            button.setBackground(shape(selected ? colors.selected : colors.canvas, selected ? colors.accent : colors.border, 13));
         });
         // 相册页固定按时间降序，只有文件夹页提供排序菜单。
         boolean folderMode = mode == Mode.FOLDER;
@@ -690,9 +685,9 @@ final class FolderBrowserPage extends LinearLayout {
         int selected = selection.size();
         count.setText(getResources().getString(R.string.browser_selected, selected));
         importButton.setEnabled(selected > 0);
-        importButton.setTextColor(selected > 0 ? WHITE : MUTED);
+        importButton.setTextColor(selected > 0 ? colors.onAccent : colors.muted);
         importButton.setText(selected > 0 ? getResources().getString(R.string.browser_import, selected) : "导入");
-        importButton.setBackground(shape(selected > 0 ? ACCENT : CANVAS, selected > 0 ? ACCENT : BORDER, 22));
+        importButton.setBackground(shape(selected > 0 ? colors.accent : colors.canvas, selected > 0 ? colors.accent : colors.border, 22));
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -754,21 +749,21 @@ final class FolderBrowserPage extends LinearLayout {
             FrameLayout preview = new FrameLayout(getContext());
             image = previews.new Preview(getContext());
             preview.addView(image, new FrameLayout.LayoutParams(-1, -1));
-            folder = new FolderIcon(getContext(), MUTED);
+            folder = new FolderIcon(getContext(), colors.muted);
             preview.addView(folder, new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER));
-            mark = text("✓", 14, WHITE);
+            mark = text("✓", 14, colors.onAccent);
             mark.setGravity(Gravity.CENTER);
-            mark.setBackground(shape(ACCENT, WHITE, 12));
+            mark.setBackground(shape(colors.accent, colors.onAccent, 12));
             FrameLayout.LayoutParams markParams = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.END | Gravity.TOP);
             markParams.setMargins(dp(3), dp(3), dp(3), dp(3));
             preview.addView(mark, markParams);
             addView(preview, new LayoutParams(-1, 0, 1));
-            filename = text("", 12, INK);
+            filename = text("", 12, colors.ink);
             filename.setSingleLine();
             filename.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             filename.setPadding(dp(4), 0, dp(4), 0);
             addView(filename, new LayoutParams(-1, dp(23)));
-            detail = text("", 10, MUTED);
+            detail = text("", 10, colors.muted);
             detail.setSingleLine();
             detail.setPadding(dp(4), 0, dp(4), 0);
             addView(detail, new LayoutParams(-1, dp(17)));
@@ -784,7 +779,7 @@ final class FolderBrowserPage extends LinearLayout {
             Uri uri = uriFor(entry);
             boolean checked = !directory && selection.contains(uri);
             setSelected(checked);
-            setBackground(shape(checked ? SELECTED : SURFACE, checked ? ACCENT : BORDER, 12));
+            setBackground(shape(checked ? colors.selected : colors.surface, checked ? colors.accent : colors.border, 12));
             folder.setVisibility(directory ? VISIBLE : GONE);
             mark.setVisibility(checked ? VISIBLE : GONE);
             image.show(directory ? null : uri, entry.kind() == FolderPhotos.Kind.RAW);
@@ -806,18 +801,18 @@ final class FolderBrowserPage extends LinearLayout {
             super(FolderBrowserPage.this.getContext());
             setOrientation(VERTICAL);
             setPadding(dp(4), dp(4), dp(4), dp(4));
-            setBackground(shape(SURFACE, BORDER, 12));
+            setBackground(shape(colors.surface, colors.border, 12));
             FrameLayout preview = new FrameLayout(getContext());
             cover = previews.new Preview(getContext());
             cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
             preview.addView(cover, new FrameLayout.LayoutParams(-1, -1));
             addView(preview, new LayoutParams(-1, dp(140)));
-            name = text("", 12, INK);
+            name = text("", 12, colors.ink);
             name.setGravity(Gravity.CENTER);
             name.setSingleLine();
             name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             addView(name, new LayoutParams(-1, dp(24)));
-            count = text("", 10, MUTED);
+            count = text("", 10, colors.muted);
             count.setGravity(Gravity.CENTER);
             addView(count, new LayoutParams(-1, dp(17)));
         }
@@ -899,7 +894,7 @@ final class FolderBrowserPage extends LinearLayout {
 
     private void addRule(LinearLayout parent) {
         View line = new View(getContext());
-        line.setBackgroundColor(BORDER);
+        line.setBackgroundColor(colors.border);
         parent.addView(line, new LayoutParams(-1, dp(1)));
     }
 
@@ -925,8 +920,8 @@ final class FolderBrowserPage extends LinearLayout {
         button.setMinimumHeight(0);
         button.setPadding(0, 0, 0, 0);
         button.setStateListAnimator(null);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x235345ba), null,
-                shape(SURFACE, SURFACE, 8)));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(colors.ripple), null,
+                shape(colors.surface, colors.surface, 8)));
         button.setOnClickListener(v -> click.run());
         return button;
     }
@@ -937,14 +932,14 @@ final class FolderBrowserPage extends LinearLayout {
         pill.setSingleLine();
         pill.setText(label);
         pill.setTextSize(12);
-        pill.setTextColor(INK);
+        pill.setTextColor(colors.ink);
         pill.setMinWidth(0);
         pill.setMinimumWidth(0);
         pill.setMinHeight(0);
         pill.setMinimumHeight(0);
         pill.setPadding(0, 0, 0, 0);
         pill.setStateListAnimator(null);
-        pill.setBackground(shape(CANVAS, BORDER, 13));
+        pill.setBackground(shape(colors.canvas, colors.border, 13));
         pill.setOnClickListener(v -> click.run());
         return pill;
     }

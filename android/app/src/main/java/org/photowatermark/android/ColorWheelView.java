@@ -64,7 +64,7 @@ final class ColorWheelView extends View {
         float distance = radius * saturation / 100f;
         float x = centerX + (float) Math.cos(angle) * distance;
         float y = centerY + (float) Math.sin(angle) * distance;
-        marker.setColor(MainActivity.INK);
+        marker.setColor(Color.BLACK);
         canvas.drawCircle(x, y, dp(6), marker);
         marker.setColor(Color.WHITE);
         canvas.drawCircle(x, y, dp(4.5f), marker);
