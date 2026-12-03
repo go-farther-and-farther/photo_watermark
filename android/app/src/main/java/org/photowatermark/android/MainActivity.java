@@ -423,7 +423,7 @@ public final class MainActivity extends Activity {
         textOpacity = prefs.getInt("opacity", textOpacity);
         textScale = Math.max(50, Math.min(160, prefs.getInt("text_scale", textScale)));
         textContent = readChoice(prefs, "text_content", WatermarkText.Content.values(), textContent);
-        textFont = readChoice(prefs, "text_font", WatermarkText.Font.values(), textFont);
+        textFont = WatermarkText.Font.fromSaved(prefs.getString("text_font", textFont.name()));
         textInk = readChoice(prefs, "text_ink", WatermarkText.Ink.values(), textInk);
         if (!prefs.contains("signature_frame_on_photo") && textInk == WatermarkText.Ink.WHITE) {
             textInk = WatermarkText.Ink.AUTO;
@@ -1084,7 +1084,7 @@ public final class MainActivity extends Activity {
         heading.setGravity(Gravity.CENTER);
         heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         title.addView(heading, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        TextView count = text(WatermarkText.Font.values().length + " 款", 13, colors.muted);
+        TextView count = text(WatermarkText.Font.picker().size() + " 款", 13, colors.muted);
         count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         FrameLayout.LayoutParams countSize = new FrameLayout.LayoutParams(-2, -2,
                 Gravity.END | Gravity.CENTER_VERTICAL);
@@ -1107,9 +1107,9 @@ public final class MainActivity extends Activity {
                 group = font.group;
                 TextView header = text(group.label, 13, colors.muted);
                 header.setTypeface(Typeface.DEFAULT_BOLD);
-                list.addView(header, spaced(-2, 12));
+                list.addView(header, spaced(-2, 8));
             }
-            list.addView(fontRow(font), new LinearLayout.LayoutParams(-1, dp(74)));
+            list.addView(fontRow(font), spaced(dp(50), 4));
         }
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -1123,10 +1123,11 @@ public final class MainActivity extends Activity {
 
     private LinearLayout fontRow(WatermarkText.Font font) {
         LinearLayout fontRow = row();
-        fontRow.setBackground(ripple(colors.surface, colors.surface, 10));
+        fontRow.setBackground(chipBackground(11, true));
+        fontRow.setPadding(dp(12), 0, dp(10), 0);
         fontRow.setFocusable(true);
         fontRow.setContentDescription("字体：" + font.label);
-        TextView sample = text("", 26, colors.ink);
+        TextView sample = text("", 24, colors.ink);
         sample.setSingleLine();
         sample.setEllipsize(TextUtils.TruncateAt.END);
         sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -1193,16 +1194,16 @@ public final class MainActivity extends Activity {
     private void updateFontSamples() {
         if (textTab != TextTab.FONT || textOptions == null || textOptions.getVisibility() != View.VISIBLE) return;
         String sample = signature.getText().toString().trim();
-        if (sample.isEmpty()) sample = "风景如画";
         fontSample.setTypeface(renderer.textTypeface(textFont, style));
-        fontSample.setText(sample);
+        fontSample.setText(sample.isEmpty() ? textFont.pickerSample(sample) : sample);
         fontName.setText(textFont.label);
         for (Map.Entry<WatermarkText.Font, TextView> entry : fontPickerSamples.entrySet()) {
             WatermarkText.Font font = entry.getKey();
             TextView view = entry.getValue();
             view.setTypeface(renderer.textTypeface(font, style));
-            view.setText(sample);
             boolean selected = font == textFont;
+            view.setText(font.pickerSample(sample));
+            ((View) view.getParent()).setSelected(selected);
             fontPickerNames.get(font).setTextColor(selected ? colors.accent : colors.muted);
             fontPickerDots.get(font).setVisibility(selected ? View.VISIBLE : View.GONE);
         }

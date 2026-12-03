@@ -106,9 +106,9 @@ public class EditorScreenTest {
                 assertTrue(control(root, "文字位置：右下").performClick());
                 assertTrue(option(root, "字体").performClick());
                 assertTrue(control(root, "选择字体").performClick());
-                assertTrue(control(root, "字体：马善政楷书").isShown());
+                assertTrue(control(root, "字体：文楷 GB2312").isShown());
                 assertTrue(control(root, "返回").performClick());
-                assertFalse(control(root, "字体：马善政楷书").isShown());
+                assertFalse(control(root, "字体：文楷 GB2312").isShown());
                 assertTrue(option(root, "位置").performClick());
                 assertTrue(control(root, "文字位置：自定义").performClick());
                 assertEquals("CUSTOM", prefs.getString("position", ""));
@@ -156,7 +156,7 @@ public class EditorScreenTest {
             var location = new SignaturePlacement.Location(WatermarkText.Position.CUSTOM,
                     new WatermarkText.Point(.23f, .77f));
             var preset = new SignaturePresets.Preset("风景如画", location, 125, 64,
-                    WatermarkText.Content.SIGNATURE, WatermarkText.Font.LONG_CANG, WatermarkText.Ink.GOLD);
+                    WatermarkText.Content.SIGNATURE, WatermarkText.Font.LXGW_WEN_KAI, WatermarkText.Ink.GOLD);
             SignaturePresets.save(prefs, "日落", preset);
             assertEquals(Map.of("日落", preset), SignaturePresets.read(prefs));
         } finally {

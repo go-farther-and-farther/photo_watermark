@@ -10,6 +10,19 @@ buildscript {
 
 apply plugin: 'com.android.application'
 
+// 安卓只共享精选字体，电脑版增删字库不影响 APK 体积。
+def selectedFontAssets = layout.buildDirectory.dir('generated/assets/selectedFonts')
+def syncSelectedFonts = tasks.register('syncSelectedFonts', Sync) {
+    from(rootProject.file('../assets/fonts')) {
+        include 'PWWenKai-GB2312.ttf', 'NotoSerifSC-Regular-GB2312.ttf',
+                'PlayfairDisplay-Italic.ttf', 'Montserrat-Italic.ttf'
+    }
+    into(selectedFontAssets)
+}
+tasks.matching { it.name == 'preBuild' }.configureEach {
+    dependsOn(syncSelectedFonts)
+}
+
 android {
     namespace 'org.photowatermark.android'
     compileSdk 34
@@ -22,8 +35,8 @@ android {
         applicationId 'org.photowatermark.android'
         minSdk 29
         targetSdk 34
-        versionCode 29
-        versionName '1.5.0'
+        versionCode 30
+        versionName '1.5.1'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         externalNativeBuild {
             cmake {
@@ -57,7 +70,7 @@ android {
 
     sourceSets {
         main.assets.srcDir(rootProject.file('../assets/wordmarks'))
-        main.assets.srcDir(rootProject.file('../assets/fonts'))
+        main.assets.srcDir(selectedFontAssets)
         debug.assets.srcDir(rootProject.file('../.local-watermark-assets'))
     }
 

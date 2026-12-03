@@ -14,23 +14,21 @@ import static org.junit.Assert.assertTrue;
 
 public class FontGroupTest {
     @Test
-    public void tenFontsEachBelongToExactlyOneOfTheFourGroups() {
-        assertEquals(10, WatermarkText.Font.values().length);
+    public void sixFontChoicesBelongToExactlyOneOfTheThreeGroups() {
+        assertEquals(6, WatermarkText.Font.values().length);
         Set<WatermarkText.Font.Group> used = new HashSet<>();
         for (WatermarkText.Font font : WatermarkText.Font.values()) {
             assertTrue(font.label, font.group != null);
             used.add(font.group);
         }
-        assertEquals(4, used.size());
+        assertEquals(3, used.size());
     }
 
     @Test
     public void pickerShowsGroupsAndMembersInTheFixedOrder() {
         assertEquals(List.of(
-                WatermarkText.Font.LONG_CANG, WatermarkText.Font.ZCOOL_KUAI_LE,
-                WatermarkText.Font.MA_SHAN_ZHENG, WatermarkText.Font.LXGW_WEN_KAI,
-                WatermarkText.Font.DEYI_HEI, WatermarkText.Font.NOTO_SERIF_SC,
-                WatermarkText.Font.SANS, WatermarkText.Font.DEFAULT,
+                WatermarkText.Font.DEFAULT, WatermarkText.Font.SANS,
+                WatermarkText.Font.LXGW_WEN_KAI, WatermarkText.Font.NOTO_SERIF_SC,
                 WatermarkText.Font.PLAYFAIR, WatermarkText.Font.MONTSERRAT),
                 WatermarkText.Font.picker());
     }
@@ -41,13 +39,13 @@ public class FontGroupTest {
         for (WatermarkText.Font font : WatermarkText.Font.picker()) {
             if (order.isEmpty() || order.get(order.size() - 1) != font.group) order.add(font.group);
         }
-        assertEquals(List.of(WatermarkText.Font.Group.HANDWRITING, WatermarkText.Font.Group.CALLIGRAPHY,
-                WatermarkText.Font.Group.MODERN, WatermarkText.Font.Group.WESTERN), order);
+        assertEquals(List.of(WatermarkText.Font.Group.BASIC, WatermarkText.Font.Group.CHINESE,
+                WatermarkText.Font.Group.WESTERN), order);
         Set<String> labels = new HashSet<>();
         for (WatermarkText.Font.Group group : WatermarkText.Font.Group.values()) {
             assertTrue(group.label, labels.add(group.label));
         }
-        assertEquals(4, labels.size());
+        assertEquals(3, labels.size());
     }
 
     @Test
@@ -62,7 +60,23 @@ public class FontGroupTest {
     @Test
     public void fontsRoundTripThroughTheirSavedName() {
         for (WatermarkText.Font font : WatermarkText.Font.values()) {
-            assertSame(font, WatermarkText.Font.valueOf(font.name()));
+            assertSame(font, WatermarkText.Font.fromSaved(font.name()));
         }
+    }
+
+    @Test
+    public void removedFontsUseAReplacementAndExistingPresetsStayReadable() {
+        assertSame(WatermarkText.Font.LXGW_WEN_KAI, WatermarkText.Font.fromSaved("MA_SHAN_ZHENG"));
+        assertSame(WatermarkText.Font.LXGW_WEN_KAI, WatermarkText.Font.fromSaved("LONG_CANG"));
+        assertSame(WatermarkText.Font.SANS, WatermarkText.Font.fromSaved("DEYI_HEI"));
+        assertSame(WatermarkText.Font.SANS, WatermarkText.Font.fromSaved("ZCOOL_KUAI_LE"));
+        assertSame(WatermarkText.Font.DEFAULT, WatermarkText.Font.fromSaved("UNKNOWN"));
+    }
+
+    @Test
+    public void westernRowsShowLatinGlyphsEvenWithAChineseSignature() {
+        assertEquals("风景如画", WatermarkText.Font.LXGW_WEN_KAI.pickerSample("风景如画"));
+        assertEquals("Light & Lens", WatermarkText.Font.PLAYFAIR.pickerSample("风景如画"));
+        assertEquals("风景 Chen", WatermarkText.Font.MONTSERRAT.pickerSample("风景 Chen"));
     }
 }

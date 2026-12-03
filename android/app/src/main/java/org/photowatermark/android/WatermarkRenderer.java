@@ -479,6 +479,7 @@ final class WatermarkRenderer {
         if (font == WatermarkText.Font.DEFAULT && style == Style.ART) {
             font = WatermarkText.Font.PLAYFAIR;
         }
+        if (font == WatermarkText.Font.SANS) return Typeface.DEFAULT;
         if (font.asset == null) return BOLD;
         Typeface typeface = textFonts.get(font);
         if (typeface == null) {
