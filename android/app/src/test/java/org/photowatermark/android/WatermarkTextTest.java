@@ -11,15 +11,15 @@ public class WatermarkTextTest {
     public void defaultFrameCaptionKeepsCameraParametersAndSignature() {
         var footer = WatermarkText.footer(WatermarkText.Content.DEFAULT,
                 "风景如画", "Nikon Z 8", "30mm f/4 ISO 400");
-        assertEquals(List.of("Nikon Z 8", "30mm f/4 ISO 400", "风景如画"), footer.rows());
+        assertEquals(List.of("Nikon Z 8", "30mm f/4 ISO 400", "风景如画"), rowTexts(footer.rows()));
     }
 
     @Test
     public void frameCaptionSkipsMissingMetadataAndCanBeHidden() {
-        assertEquals(List.of("ISO 400"), WatermarkText.footer(WatermarkText.Content.CAMERA,
-                "风景如画", "", "ISO 400").rows());
-        assertEquals(List.of("风景如画"), WatermarkText.footer(WatermarkText.Content.SIGNATURE,
-                "风景如画", "Nikon Z 8", "ISO 400").rows());
+        assertEquals(List.of("ISO 400"), rowTexts(WatermarkText.footer(WatermarkText.Content.CAMERA,
+                "风景如画", "", "ISO 400").rows()));
+        assertEquals(List.of("风景如画"), rowTexts(WatermarkText.footer(WatermarkText.Content.SIGNATURE,
+                "风景如画", "Nikon Z 8", "ISO 400").rows()));
         assertEquals(List.of(), WatermarkText.footer(WatermarkText.Content.HIDDEN,
                 "风景如画", "Nikon Z 8", "ISO 400").rows());
     }
@@ -56,27 +56,29 @@ public class WatermarkTextTest {
 
     @Test
     public void signatureOnlyDoesNotExposeShootingParametersOrCamera() {
-        assertEquals(new WatermarkText.Lines("小林", ""), WatermarkText.lines(
+        assertEquals(List.of(new WatermarkText.CaptionRow(WatermarkText.Role.SIGNATURE, "小林")), WatermarkText.photoRows(
                 WatermarkText.Content.SIGNATURE, true, "小林", "Nikon Z9", "ISO 100"));
-        assertEquals(new WatermarkText.Lines("", ""), WatermarkText.lines(
+        assertEquals(List.of(), WatermarkText.photoRows(
                 WatermarkText.Content.DEFAULT, false, "", "Nikon Z9", "ISO 100"));
     }
 
     @Test
     public void cameraAndSettingsCanBeUsedIndependentlyOfTheSignature() {
-        assertEquals(new WatermarkText.Lines("Nikon Z9", "ISO 100"), WatermarkText.lines(
-                WatermarkText.Content.CAMERA, false, "小林", "Nikon Z9", "ISO 100"));
-        assertEquals(new WatermarkText.Lines("小林", "ISO 100"), WatermarkText.lines(
-                WatermarkText.Content.SIGNATURE_WITH_EXIF, false, "小林", "Nikon Z9", "ISO 100"));
+        assertEquals(List.of("Nikon Z9", "ISO 100"), rowTexts(WatermarkText.photoRows(
+                WatermarkText.Content.CAMERA, false, "小林", "Nikon Z9", "ISO 100")));
+        assertEquals(List.of("小林", "ISO 100"), rowTexts(WatermarkText.photoRows(
+                WatermarkText.Content.SIGNATURE_WITH_EXIF, false, "小林", "Nikon Z9", "ISO 100")));
     }
 
     @Test
-    public void positionsAnchorTheEntireTextBlock() {
-        assertEquals(new WatermarkText.Anchor(40f, 60f), WatermarkText.anchor(
-                1000, 800, 40f, 40f, WatermarkText.Position.TOP_LEFT, true));
-        assertEquals(new WatermarkText.Anchor(500f, 381f), WatermarkText.anchor(
-                1000, 800, 40f, 40f, WatermarkText.Position.CENTER, true));
-        assertEquals(new WatermarkText.Anchor(960f, 702f), WatermarkText.anchor(
-                1000, 800, 40f, 40f, WatermarkText.Position.BOTTOM_RIGHT, true));
+    public void photoCaptionKeepsTheCameraFirstWhenSignatureIsPresent() {
+        assertEquals(List.of(new WatermarkText.CaptionRow(WatermarkText.Role.CAMERA, "Nikon Z7"),
+                        new WatermarkText.CaptionRow(WatermarkText.Role.PARAMETERS, "ISO 100"),
+                        new WatermarkText.CaptionRow(WatermarkText.Role.SIGNATURE, "小林")),
+                WatermarkText.photoRows(WatermarkText.Content.DEFAULT, true, "小林", "Nikon Z7", "ISO 100"));
+    }
+
+    private static List<String> rowTexts(List<WatermarkText.CaptionRow> rows) {
+        return rows.stream().map(WatermarkText.CaptionRow::text).toList();
     }
 }

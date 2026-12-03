@@ -389,6 +389,35 @@ public class GalleryExportTest {
         }
     }
 
+    @Test
+    public void cameraHeadingIsIndependentOfSignatureFont() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        WatermarkRenderer renderer = new WatermarkRenderer(context.getAssets());
+        Bitmap input = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888);
+        input.eraseColor(Color.BLACK);
+        PhotoLibrary.Metadata metadata = new PhotoLibrary.Metadata("NIKON CORPORATION", "NIKON Z 7",
+                "50mm  f/4  1/125s  ISO 100", Collections.emptyMap());
+        try (PhotoLibrary.Photo photo = new PhotoLibrary.Photo(input, metadata, 640L * 480)) {
+            for (WatermarkRenderer.Style style : new WatermarkRenderer.Style[]{WatermarkRenderer.Style.STRIP,
+                    WatermarkRenderer.Style.BLUR, WatermarkRenderer.Style.ART}) {
+                var first = new WatermarkRenderer.TextOptions(WatermarkText.Position.BOTTOM_RIGHT,
+                        100, false, 100, WatermarkText.Content.CAMERA, WatermarkText.Font.LXGW_WEN_KAI,
+                        WatermarkText.Ink.AUTO);
+                var second = new WatermarkRenderer.TextOptions(WatermarkText.Position.BOTTOM_RIGHT,
+                        100, false, 100, WatermarkText.Content.CAMERA, WatermarkText.Font.NOTO_SERIF_SC,
+                        WatermarkText.Ink.AUTO);
+                Bitmap a = renderer.render(photo, style, "风景如画", ColorAdjustments.DEFAULT, first);
+                Bitmap b = renderer.render(photo, style, "风景如画", ColorAdjustments.DEFAULT, second);
+                try {
+                    assertTrue(style.label, a.sameAs(b));
+                } finally {
+                    a.recycle();
+                    b.recycle();
+                }
+            }
+        }
+    }
+
     private static Map<String, String> sampleTags() {
         Map<String, String> tags = new HashMap<>();
         tags.put("Model", "Synthetic Camera");
