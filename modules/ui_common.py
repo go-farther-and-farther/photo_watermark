@@ -67,11 +67,11 @@ def place_window(window, parent=None, size=None, min_size=(640, 480)):
 
 
 def apply_theme(window):
-    """只配置带前缀的样式，避免子窗口改坏主窗口的字号或布局。"""
-    from tkinter import ttk
+    """独立启动可用系统主题，共用主窗口的子窗口只配置自己的样式。"""
+    from tkinter import Tk, ttk
 
     style = ttk.Style(window)
-    if 'vista' in style.theme_names() and style.theme_use() != 'vista':
+    if isinstance(window, Tk) and 'vista' in style.theme_names() and style.theme_use() != 'vista':
         style.theme_use('vista')
     style.configure('PW.Primary.TButton', padding=(14, 7))
     style.configure('PW.Secondary.TButton', padding=(10, 6))

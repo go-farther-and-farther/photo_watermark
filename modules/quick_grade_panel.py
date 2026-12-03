@@ -2,7 +2,7 @@
 """主窗口的快捷调色滑杆，数值与调色模板一致。"""
 import tkinter as tk
 from functools import partial
-from tkinter import ttk
+from tkinter import font, ttk
 
 from color_grade import PARAM_DEFS
 
@@ -26,13 +26,17 @@ class QuickGradePanel(ttk.Frame):
         self._loading = False
         columns = 1 if stack else 2
         self.columnconfigure(tuple(range(columns)), weight=1, uniform='quick_grade')
+        label_width = max(font.nametofont('TkDefaultFont', root=self).measure(field[0])
+                          for field in self._fields) + 6 if stack and self._fields else 0
 
         for index, (title, key, default, low, high) in enumerate(self._fields):
             row, column = divmod(index, columns)
             cell = ttk.Frame(self, style=style_prefix + 'TFrame')
             cell.grid(row=row, column=column, sticky='ew', padx=(0, 8) if column == 0 else 0, pady=2)
             cell.columnconfigure(1, weight=1)
-            ttk.Label(cell, text=title, width=4, style=style_prefix + 'TLabel').grid(row=0, column=0, sticky='w')
+            cell.columnconfigure(0, minsize=label_width)
+            ttk.Label(cell, text=title, width=0 if stack else 4, style=style_prefix + 'TLabel').grid(
+                row=0, column=0, sticky='w')
             digits = 3 if key == 'shadows' else 2
             variable = tk.DoubleVar(self, value=default)
             value_label = ttk.Label(cell, text=f'{default:.{digits}f}', width=6, anchor='e',

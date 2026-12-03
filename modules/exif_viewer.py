@@ -125,15 +125,6 @@ def open_exif_window(parent=None, initial_paths=None):
     base_font = tkfont.nametofont('TkDefaultFont')
     small_font = base_font.copy()
     small_font.configure(size=9)
-    try:
-        style = ttk.Style(win)
-        try:
-            style.theme_use('vista')
-        except tk.TclError:
-            pass
-    except Exception:
-        style = None
-
     exe = find_exiftool()
     engine_text = 'ExifTool 完整解析' if exe else '精简解析(exifread，部分机身快门数可能读不到)'
 

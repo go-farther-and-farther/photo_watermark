@@ -39,6 +39,94 @@ def root(display):
         win.destroy()
 
 
+def test_child_windows_keep_the_workspace_theme(display):
+    from tkinter import ttk
+    from exif_viewer import open_exif_window
+
+    style = ttk.Style(display)
+    previous = style.theme_use()
+    style.theme_use('clam')
+    try:
+        child = open_exif_window(parent=display)
+        try:
+            assert style.theme_use() == 'clam'
+        finally:
+            child.destroy()
+    finally:
+        style.theme_use(previous)
+
+
+def test_main_window_can_preview_cancel_and_save_interface_colors(monkeypatch, tmp_path):
+    import configparser
+    import tkinter as tk
+    from tkinter import ttk
+    import photo_watermark as pw
+
+    settings = configparser.ConfigParser(interpolation=None)
+    monkeypatch.setattr(pw, '_ini_config', settings)
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    monkeypatch.setattr(pw, 'get_base_dir', lambda: tmp_path)
+    settings_path = tmp_path / '用户设置.ini'
+
+    def walk(parent):
+        for widget in parent.winfo_children():
+            yield widget
+            yield from walk(widget)
+
+    def inspect(win):
+        try:
+            style = ttk.Style(win)
+            background = style.lookup('Workspace.TFrame', 'background')
+            canvas = next(w for w in walk(win) if isinstance(w, tk.Canvas)
+                          and '_move_watermark_drag' in w.bind('<B1-Motion>'))
+            original_canvas = canvas.cget('background')
+            button = next((w for w in walk(win) if isinstance(w, ttk.Button)
+                           and w.cget('text') == '配色'), None)
+            assert button is not None
+            for confirm in ('取消', '保存'):
+                button.invoke()
+                dialog = next(w for w in win.winfo_children() if isinstance(w, tk.Toplevel))
+                picker = next(w for w in walk(dialog) if isinstance(w, ttk.Combobox))
+                assert len(picker.cget('values')) >= 6
+                panel_colors = set()
+                for index in range(len(picker.cget('values')) - 1):
+                    picker.current(index)
+                    picker.event_generate('<<ComboboxSelected>>')
+                    panel_colors.add(style.lookup('Workspace.TFrame', 'background'))
+                assert len(panel_colors) >= 5
+                picker.current(len(picker.cget('values')) - 1)
+                picker.event_generate('<<ComboboxSelected>>')
+                field = [w for w in walk(dialog) if isinstance(w, ttk.Entry)
+                         and not isinstance(w, ttk.Combobox)][-1]
+                field.delete(0, 'end')
+                field.insert(0, '#123456')
+                assert canvas.cget('background') == '#123456'
+                next(w for w in walk(dialog) if isinstance(w, ttk.Button)
+                     and w.cget('text') == confirm).invoke()
+                if confirm == '取消':
+                    assert not settings_path.exists()
+                    assert style.lookup('Workspace.TFrame', 'background') == background
+                    assert canvas.cget('background') == original_canvas
+            assert settings_path.is_file()
+        finally:
+            win.destroy()
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
+    pw.select_paths_gui()
+    settings.read(settings_path, encoding='utf-8')
+
+    def inspect_reopened(win):
+        try:
+            canvas = next(w for w in walk(win) if isinstance(w, tk.Canvas)
+                          and '_move_watermark_drag' in w.bind('<B1-Motion>'))
+            assert canvas.cget('background') == '#123456'
+        finally:
+            win.destroy()
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', inspect_reopened)
+    pw.select_paths_gui()
+
+
 @pytest.mark.parametrize('tool', ['sr', 'blur', 'exif'])
 def test_tool_windows_open_away_from_screen_corner(root, tool):
     """独立启动也应居中显示，不能依赖窗口管理器的左上角默认值。"""
