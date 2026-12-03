@@ -431,11 +431,14 @@ def test_main_small_screen_keeps_preview_and_start_accessible(monkeypatch):
                     yield child
                     yield from walk(child)
             for widget in walk(win):
-                if isinstance(widget, ttk.LabelFrame) and '实时预览' in str(widget.cget('text')):
-                    observed['preview_width'] = widget.winfo_width()
+                if isinstance(widget, ttk.Radiobutton) and widget.cget('text') == '单个视图':
+                    observed['preview_width'] = widget.master.master.winfo_width()
                 if isinstance(widget, ttk.Button) and widget.cget('text') == '开始处理':
                     observed['start_visible'] = widget.winfo_viewable()
                     observed['start_bottom'] = widget.winfo_rooty() + widget.winfo_height()
+                if isinstance(widget, ttk.Button) and widget.cget('text') == '取消':
+                    observed['footer_visible'] = widget.winfo_viewable()
+                    observed['footer_bottom'] = widget.winfo_rooty() + widget.winfo_height()
             observed['window_bottom'] = win.winfo_rooty() + win.winfo_height()
         finally:
             win.destroy()
@@ -445,6 +448,8 @@ def test_main_small_screen_keeps_preview_and_start_accessible(monkeypatch):
     assert observed['preview_width'] >= 240
     assert observed['start_visible']
     assert observed['start_bottom'] <= observed['window_bottom']
+    assert observed['footer_visible']
+    assert observed['footer_bottom'] <= observed['window_bottom']
 
 
 def test_main_launches_burst_workbench_and_closes_it_with_the_window(monkeypatch, tmp_path):
@@ -616,7 +621,7 @@ def test_clicking_thumbnail_changes_preview_and_shortcuts_without_changing_batch
             win.update()
             strip = next(w for w in walk(win) if isinstance(w, PreviewStrip))
             assert strip.winfo_viewable()
-            strip.canvas.event_generate('<Button-1>', x=strip.CELL_WIDTH + 8, y=20)
+            strip.canvas.event_generate('<Button-1>', x=20, y=strip.CANVAS_HEIGHT + 8)
             assert win.getvar('pv_note_var').endswith('竖图.jpg')
             controls['调整样式'].invoke()
             controls['4K · JPEG 95'].invoke()
@@ -789,6 +794,8 @@ def test_main_window_drags_preview_watermark_and_saves_quick_grade(display, tmp_
 
     def inspect(win):
         try:
+            dock = next(w for w in walk(win) if isinstance(w, ttk.Notebook))
+            assert [dock.tab(tab, 'text') for tab in dock.tabs()] == ['样式', '文字', '调色']
             canvas = next(w for w in walk(win) if isinstance(w, tk.Canvas)
                           and '_move_watermark_drag' in w.bind('<B1-Motion>'))
             reset = next(w for w in walk(win) if isinstance(w, ttk.Button) and w.cget('text') == '恢复右下')
@@ -818,6 +825,17 @@ def test_main_window_drags_preview_watermark_and_saves_quick_grade(display, tmp_
             exposure.event_generate('<ButtonRelease-1>')
             assert templates == [('当前调色', {'exposure': -.75})]
             assert ('基础设置', '调色模板', '当前调色') in writes
+
+            next(w for w in walk(win) if isinstance(w, ttk.Radiobutton) and w.cget('text') == '原图对比').invoke()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                win.update()
+                images = [w.cget('image') for w in walk(win)
+                          if isinstance(w, tk.Label) and w.winfo_ismapped() and w.cget('image')]
+                if len(images) == 2:
+                    break
+                time.sleep(.02)
+            assert len(set(images)) == 2
         finally:
             win.destroy()
 

@@ -72,6 +72,27 @@ def test_free_position_matches_preview_and_batch_output(wm, tmp_path, monkeypatc
         assert ImageChops.difference(result, preview).getbbox() is None
 
 
+def test_artistic_watermark_can_move_for_only_one_photo(wm, tmp_path, monkeypatch):
+    from PIL import ImageChops
+
+    source = tmp_path / '样张.png'
+    output = tmp_path / '艺术字体.png'
+    base = Image.new('RGB', (640, 400), '#324471')
+    base.save(source)
+    monkeypatch.setattr(wm, 'read_exif', lambda _: {'camera': 'Nikon Z 8'})
+    placement = {'art': (.20, .22)}
+    layers = {}
+    preview = wm.render_preview(str(source), ['art'], custom_text='Photo', max_size=640,
+                                positions=placement, _preview_layers=layers)
+    assert layers['bounds'][1] < 150
+    assert wm.process_single_image(str(source), str(output), 'art', 'Photo', explicit_style=True,
+                                   photo_positions={wm.photo_edit_key(source): placement}) == 'ok'
+    with Image.open(output) as result:
+        assert ImageChops.difference(result, preview).getbbox() is None
+    default = wm.render_preview(str(source), ['art'], custom_text='Photo', max_size=640)
+    assert ImageChops.difference(default, preview).getbbox() is not None
+
+
 @pytest.mark.parametrize('size', [(600, 400), (400, 600)])
 def test_parameter_card_keeps_pixels_and_omits_missing_badges(wm, size):
     width, height = size

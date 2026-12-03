@@ -14,28 +14,31 @@ _FIELDS = tuple(field for field in PARAM_DEFS if field[1] in _QUICK_KEYS)
 class QuickGradePanel(ttk.Frame):
     """即时发出参数变化，鼠标或键盘收手后通知调用方保存。"""
 
-    def __init__(self, parent, on_change, on_commit):
-        super().__init__(parent)
+    def __init__(self, parent, on_change, on_commit, *, stack=False, style_prefix='', fields=None):
+        super().__init__(parent, style=style_prefix + 'TFrame')
         self._on_change = on_change
         self._on_commit = on_commit
+        self._fields = fields if fields is not None else _FIELDS
         self._scales = {}
         self._variables = {}
         self._labels = {}
         self._changed = False
         self._loading = False
-        self.columnconfigure((0, 1), weight=1, uniform='quick_grade')
+        columns = 1 if stack else 2
+        self.columnconfigure(tuple(range(columns)), weight=1, uniform='quick_grade')
 
-        for index, (title, key, default, low, high) in enumerate(_FIELDS):
-            row, column = divmod(index, 2)
-            cell = ttk.Frame(self)
+        for index, (title, key, default, low, high) in enumerate(self._fields):
+            row, column = divmod(index, columns)
+            cell = ttk.Frame(self, style=style_prefix + 'TFrame')
             cell.grid(row=row, column=column, sticky='ew', padx=(0, 8) if column == 0 else 0, pady=2)
             cell.columnconfigure(1, weight=1)
-            ttk.Label(cell, text=title, width=4).grid(row=0, column=0, sticky='w')
+            ttk.Label(cell, text=title, width=4, style=style_prefix + 'TLabel').grid(row=0, column=0, sticky='w')
             digits = 3 if key == 'shadows' else 2
             variable = tk.DoubleVar(self, value=default)
-            value_label = ttk.Label(cell, text=f'{default:.{digits}f}', width=6, anchor='e')
+            value_label = ttk.Label(cell, text=f'{default:.{digits}f}', width=6, anchor='e',
+                                    style=style_prefix + 'TLabel')
             scale = ttk.Scale(cell, from_=low, to=high, length=90, takefocus=True, variable=variable,
-                              command=partial(self._change, key, digits))
+                              command=partial(self._change, key, digits), style=style_prefix + 'TScale')
             scale.grid(row=0, column=1, sticky='ew')
             value_label.grid(row=0, column=2, sticky='e')
             self._scales[key] = scale
@@ -53,7 +56,7 @@ class QuickGradePanel(ttk.Frame):
         params = params or {}
         self._loading = True
         try:
-            for _, key, default, low, high in _FIELDS:
+            for _, key, default, low, high in self._fields:
                 digits = 3 if key == 'shadows' else 2
                 value = max(low, min(high, params.get(key, default)))
                 self._variables[key].set(value)
