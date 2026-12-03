@@ -141,6 +141,9 @@ modules/             17 个库模块，互相扁平 import（见下表）
 | `modules/raw_photo.py` | 单张 RAW 显影（16 位 sRGB；高光恢复、显影阶段曝光） | ~130 |
 | `modules/ui_common.py` | GUI 公共（主题、窗口居中） | ~80 |
 | `modules/quick_grade_panel.py` | 主窗口快捷调色滑杆控件 | ~90 |
+| `modules/preview_viewport.py` | 同步缩放和平移、可见区域采样 | |
+| `modules/workspace_pane.py` | 工作台滚动侧栏 | |
+| `modules/workspace_appearance.py` | 配色预设、即时预览与配置读写 | |
 | `modules/card_options.py` | 参数卡字段 / 配色选项与具名模板读写 | ~50 |
 | `modules/super_res.py` | JPG 锐化/降噪（enhance_sharpness / denoise） | ~50 |
 | `modules/sr_profiles.py` | 性能/均衡/质量三档参数 | ~20 |
@@ -149,7 +152,7 @@ modules/             17 个库模块，互相扁平 import（见下表）
 
 | 位置 | 用途 |
 |------|------|
-| `tests/` | 单元测试（547 项，全合成数据，`py -3 -m pytest -q`） |
+| `tests/` | 单元测试和真实 Tk 窗口回归（`py -3 -m pytest -q`） |
 | `devtests/` | 一次性诊断/冒烟脚本（含 moon_metrics 锐度度量，被 sr_acceptance 懒加载） |
 | `docs/super_res/` | 超分算法文档与使用提示 |
 | `pkg/` | 打包元数据（setup.py / pyproject.toml，较陈旧） |
@@ -469,6 +472,13 @@ for img_file in image_files:
             ▼
         返回 (成功数, 总数, 用时秒数)
 ```
+
+### Windows 工作台
+
+- `select_paths_gui()` 组织左栏选片、中央预览和右栏样式、文字、调色。单图与对比共用预览中心和缩放状态，对比时根据照片在成片里的区域对齐。请求 100% 时载入原尺寸，画布只生成可见区域的位图。
+- `apply_composition()` 先生成边框，再逐层画相机型号、拍摄参数和签名。预览与导出通过同一个 `apply_single_style()` 调用。
+- GUI 按标准化照片路径记录单张位置、调色和复制的水印。开始处理前冻结设置，`gui_export_plan()` 在导出预览和实际处理间复用选片、样式和目的地规则。
+- 工作台配色记录在 `用户设置.ini` 的 `[界面外观]` 段。共用主窗口的子窗口只配置各自的控件样式，避免覆盖工作台主题。
 
 ---
 
