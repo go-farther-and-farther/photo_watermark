@@ -58,7 +58,7 @@ final class SignaturePresets {
                         Math.max(50, Math.min(160, entry.getInt("scale"))),
                         Math.max(0, Math.min(100, entry.getInt("opacity"))),
                         WatermarkText.Content.valueOf(entry.getString("content")),
-                        WatermarkText.Font.valueOf(entry.getString("font")),
+                        WatermarkText.Font.fromSaved(entry.getString("font")),
                         WatermarkText.Ink.valueOf(entry.getString("ink"))));
             } catch (JSONException | IllegalArgumentException ignored) {
                 // 单条款式损坏时仍可套用其它款式。

@@ -37,17 +37,12 @@ final class WatermarkText {
     }
 
     enum Font {
-        DEFAULT("随样式", null, Group.MODERN), SANS("系统无衬线", null, Group.MODERN),
-        PLAYFAIR("Playfair 斜体", "PlayfairDisplay-Italic.ttf", Group.WESTERN),
-        MONTSERRAT("Montserrat 斜体", "Montserrat-Italic.ttf", Group.WESTERN),
-        MA_SHAN_ZHENG("马善政楷书", "MaShanZheng-Regular.ttf", Group.CALLIGRAPHY),
-        LONG_CANG("龙藏手写", "LongCang-Regular.ttf", Group.HANDWRITING),
-        // 新字体追加在末尾，旧存档按枚举名读取，与声明顺序无关。
-        DEYI_HEI("得意黑", "SmileySans-Oblique.ttf", Group.MODERN),
-        ZCOOL_KUAI_LE("站酷快乐体", "ZCOOLKuaiLe-Regular.ttf", Group.HANDWRITING),
+        DEFAULT("随样式", null, Group.BASIC), SANS("系统无衬线", null, Group.BASIC),
         // 文楷 GB2312 是霞鹜文楷的 GB2312 子集：原字体声明了保留字体名，修改版不能沿用原名。
-        LXGW_WEN_KAI("文楷 GB2312", "PWWenKai-GB2312.ttf", Group.CALLIGRAPHY),
-        NOTO_SERIF_SC("思源宋体", "NotoSerifSC-Regular-GB2312.ttf", Group.MODERN);
+        LXGW_WEN_KAI("文楷 GB2312", "PWWenKai-GB2312.ttf", Group.CHINESE),
+        NOTO_SERIF_SC("思源宋体", "NotoSerifSC-Regular-GB2312.ttf", Group.CHINESE),
+        PLAYFAIR("Playfair 斜体", "PlayfairDisplay-Italic.ttf", Group.WESTERN),
+        MONTSERRAT("Montserrat 斜体", "Montserrat-Italic.ttf", Group.WESTERN);
 
         final String label;
         final String asset;
@@ -60,7 +55,7 @@ final class WatermarkText {
         }
 
         enum Group {
-            HANDWRITING("手写"), CALLIGRAPHY("书法"), MODERN("现代"), WESTERN("西文");
+            BASIC("基础"), CHINESE("中文"), WESTERN("西文（中文使用系统字形）");
 
             final String label;
 
@@ -69,20 +64,31 @@ final class WatermarkText {
             }
         }
 
-        // 选择页的展示顺序固定：手写、书法、现代、西文，组内顺序也固定。
-        static final Font[] PICKER_ORDER = {LONG_CANG, ZCOOL_KUAI_LE,
-                MA_SHAN_ZHENG, LXGW_WEN_KAI,
-                DEYI_HEI, NOTO_SERIF_SC, SANS, DEFAULT, PLAYFAIR, MONTSERRAT};
-
-        /** 按选择页的分组顺序返回全部字体。 */
         static List<Font> picker() {
-            List<Font> fonts = new ArrayList<>();
-            for (Group group : Group.values()) {
-                for (Font font : PICKER_ORDER) {
-                    if (font.group == group) fonts.add(font);
+            return List.of(DEFAULT, SANS, LXGW_WEN_KAI, NOTO_SERIF_SC, PLAYFAIR, MONTSERRAT);
+        }
+
+        static Font fromSaved(String name) {
+            if (name == null) return DEFAULT;
+            return switch (name) {
+                case "MA_SHAN_ZHENG", "LONG_CANG" -> LXGW_WEN_KAI;
+                case "DEYI_HEI", "ZCOOL_KUAI_LE" -> SANS;
+                default -> {
+                    for (Font font : values()) {
+                        if (font.name().equals(name)) yield font;
+                    }
+                    yield DEFAULT;
                 }
+            };
+        }
+
+        String pickerSample(String signature) {
+            String text = signature.trim();
+            if (group == Group.WESTERN && text.codePoints().noneMatch(
+                    value -> Character.UnicodeScript.of(value) == Character.UnicodeScript.LATIN)) {
+                return "Light & Lens";
             }
-            return fonts;
+            return text.isEmpty() ? "风景如画" : text;
         }
     }
 

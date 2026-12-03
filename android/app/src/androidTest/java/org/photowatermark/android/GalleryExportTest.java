@@ -354,7 +354,7 @@ public class GalleryExportTest {
                 Bitmap previous = null;
                 try {
                     for (WatermarkText.Font font : new WatermarkText.Font[]{
-                            WatermarkText.Font.MA_SHAN_ZHENG, WatermarkText.Font.LONG_CANG}) {
+                            WatermarkText.Font.LXGW_WEN_KAI, WatermarkText.Font.NOTO_SERIF_SC}) {
                         WatermarkRenderer.TextOptions options = new WatermarkRenderer.TextOptions(
                                 WatermarkText.Position.CUSTOM, 100, false, 130,
                                 WatermarkText.Content.SIGNATURE, font, WatermarkText.Ink.WHITE,
