@@ -10,6 +10,13 @@ import java.util.regex.Pattern;
 final class WatermarkRules {
     private static final Pattern COMPANY_END = Pattern.compile(
             "(?i)(?:[ ,]+(?:corporation|corp\\.?|inc\\.?|ltd\\.?|co\\.?|limited))+$");
+    private static final Pattern NIKON_Z_GAP = Pattern.compile("(?i)^Z (?=[0-9])");
+    private static final String[][] CAMERA_BRANDS = {
+            {"Nikon"}, {"Canon"}, {"Sony"}, {"Fujifilm", "Fuji", "Fuji Photo Film"},
+            {"Panasonic"}, {"Olympus"}, {"Pentax"}, {"Ricoh", "Ricoh Imaging"},
+            {"Leica", "Leica Camera"}, {"Hasselblad"}, {"DJI"}, {"Apple"},
+            {"vivo"}, {"OPPO"}, {"HUAWEI"}, {"Xiaomi"}
+    };
 
     private WatermarkRules() {}
 
@@ -63,6 +70,34 @@ final class WatermarkRules {
             return model;
         }
         return make + " " + model;
+    }
+
+    /** 统一水印所用的品牌字样，保留原机型里的字母、数字和后缀。 */
+    static String cameraTitle(String make, String model) {
+        String caption = camera(make, model.trim()).trim().replaceAll("\\s+", " ");
+        for (String[] family : CAMERA_BRANDS) {
+            int prefix = cameraBrandPrefix(caption, family);
+            if (prefix == 0) continue;
+            String name = caption.substring(prefix).trim();
+            // 少数文件的厂商名和机型带有不同写法的同一品牌。
+            int duplicate = cameraBrandPrefix(name, family);
+            if (duplicate > 0) name = name.substring(duplicate).trim();
+            if ("Nikon".equals(family[0])) name = NIKON_Z_GAP.matcher(name).replaceFirst("Z");
+            return name.isEmpty() ? family[0] : family[0] + " " + name;
+        }
+        return caption;
+    }
+
+    private static int cameraBrandPrefix(String label, String[] family) {
+        int length = 0;
+        for (String alias : family) {
+            int end = alias.length();
+            if (label.regionMatches(true, 0, alias, 0, end)
+                    && (label.length() == end || Character.isWhitespace(label.charAt(end)))) {
+                length = Math.max(length, end);
+            }
+        }
+        return length;
     }
 
     static String normalizeMake(String make) {

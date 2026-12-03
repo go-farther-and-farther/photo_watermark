@@ -84,6 +84,19 @@ public class WatermarkRulesTest {
     }
 
     @Test
+    public void displayTitleStandardizesBrandWithoutLosingModelIdentifiers() {
+        assertEquals("Nikon Z7", WatermarkRules.cameraTitle("NIKON CORPORATION", "NIKON Z 7"));
+        assertEquals("Nikon Z7_2", WatermarkRules.cameraTitle("Nikon", "Z 7_2"));
+        assertEquals("Canon EOS R6 Mark II", WatermarkRules.cameraTitle("Canon Inc.", "EOS R6 Mark II"));
+        assertEquals("Sony ILCE-7M4", WatermarkRules.cameraTitle("SONY", "ILCE-7M4"));
+        assertEquals("Fujifilm X-T5", WatermarkRules.cameraTitle("FUJI PHOTO FILM", "FUJIFILM X-T5"));
+        assertEquals("Panasonic DC-G100", WatermarkRules.cameraTitle("Panasonic", "DC-G100"));
+        assertEquals("Nikonos V", WatermarkRules.cameraTitle("Nikon", "Nikonos V"));
+        assertEquals("", WatermarkRules.cameraTitle("", ""));
+        assertEquals("NIKON Z 7", WatermarkRules.camera("NIKON CORPORATION", "NIKON Z 7"));
+    }
+
+    @Test
     public void shutterKeepsDecimalIfInverseWouldDistortIt() {
         assertEquals("0.8s", parameters(0, 0, 0.8, 0));
         assertEquals("0.4s", parameters(0, 0, 0.4, 0));

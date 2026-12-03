@@ -109,17 +109,20 @@ final class WatermarkText {
         }
     }
 
-    record Lines(String title, String detail) {}
+    enum Role { CAMERA, PARAMETERS, SIGNATURE }
+
+    record CaptionRow(Role role, String text) {}
+
     record Footer(String camera, String parameters, String signature) {
-        List<String> rows() {
-            List<String> rows = new ArrayList<>(3);
-            if (!camera.isEmpty()) rows.add(camera);
-            if (!parameters.isEmpty()) rows.add(parameters);
-            if (!signature.isEmpty()) rows.add(signature);
+        List<CaptionRow> rows() {
+            List<CaptionRow> rows = new ArrayList<>(3);
+            if (!camera.isEmpty()) rows.add(new CaptionRow(Role.CAMERA, camera));
+            if (camera.isEmpty() && !signature.isEmpty()) rows.add(new CaptionRow(Role.SIGNATURE, signature));
+            if (!parameters.isEmpty()) rows.add(new CaptionRow(Role.PARAMETERS, parameters));
+            if (!camera.isEmpty() && !signature.isEmpty()) rows.add(new CaptionRow(Role.SIGNATURE, signature));
             return rows;
         }
     }
-    record Anchor(float x, float firstLineY) {}
     record Point(float x, float y) {}
 
     // 相对坐标以扣除安全边距和文字尺寸后的可移动范围为基准。
@@ -149,16 +152,10 @@ final class WatermarkText {
         return Float.isFinite(value) ? Math.max(0f, Math.min(1f, value)) : 1f;
     }
 
-    static Lines lines(Content content, boolean showCameraByDefault, String signature,
-                       String camera, String parameters) {
-        Content effective = content == Content.DEFAULT
-                ? (showCameraByDefault ? Content.SIGNATURE_WITH_EXIF : Content.SIGNATURE) : content;
-        return switch (effective) {
-            case CAMERA -> new Lines(camera, parameters);
-            case SIGNATURE_WITH_EXIF -> new Lines(signature.isEmpty() ? camera : signature, parameters);
-            case SIGNATURE, DEFAULT -> new Lines(signature, "");
-            case HIDDEN -> new Lines("", "");
-        };
+    static List<CaptionRow> photoRows(Content content, boolean showCameraByDefault, String signature,
+                                      String camera, String parameters) {
+        Content effective = content == Content.DEFAULT && !showCameraByDefault ? Content.SIGNATURE : content;
+        return footer(effective, signature, camera, parameters).rows();
     }
 
     static Footer footer(Content content, String signature, String camera, String parameters) {
@@ -172,9 +169,4 @@ final class WatermarkText {
         };
     }
 
-    static Anchor anchor(int width, int height, float inset, float font, Position position, boolean twoLines) {
-        float blockHeight = font * (twoLines ? 1.95f : 1f);
-        return new Anchor(inset + (width - 2 * inset) * position.x,
-                inset + Math.max(0, height - 2 * inset - blockHeight) * position.y + font * .5f);
-    }
 }
