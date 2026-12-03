@@ -34,9 +34,10 @@ class PreviewStrip(ttk.Frame):
     CELL_WIDTH = 108
     CANVAS_HEIGHT = 76
 
-    def __init__(self, parent, on_select):
+    def __init__(self, parent, on_select, *, vertical=False):
         super().__init__(parent, name='preview_strip')
         self.on_select = on_select
+        self.vertical = vertical
         self.photos = []
         self.index = 0
         self._generation = 0
@@ -47,28 +48,42 @@ class PreviewStrip(ttk.Frame):
         self._loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix='缩略图')
         self.canvas = tk.Canvas(self, height=self.CANVAS_HEIGHT, width=1, bg='#f5f7fa',
                                 highlightthickness=0, takefocus=True, xscrollincrement=self.CELL_WIDTH)
-        self.canvas.pack(fill='x')
-        self.scrollbar = ttk.Scrollbar(self, orient='horizontal', command=self.canvas.xview)
-        self.scrollbar.pack(fill='x')
-        self.canvas.configure(xscrollcommand=self._on_scroll)
+        if vertical:
+            self.canvas.configure(bg='#181e29', width=205, yscrollincrement=self.CANVAS_HEIGHT)
+            self.scrollbar = ttk.Scrollbar(self, orient='vertical', command=self.canvas.yview)
+            self.scrollbar.pack(side='right', fill='y')
+            self.canvas.pack(side='left', fill='both', expand=True)
+            self.canvas.configure(yscrollcommand=self._on_scroll)
+        else:
+            self.canvas.pack(fill='x')
+            self.scrollbar = ttk.Scrollbar(self, orient='horizontal', command=self.canvas.xview)
+            self.scrollbar.pack(fill='x')
+            self.canvas.configure(xscrollcommand=self._on_scroll)
         self.canvas.bind('<Configure>', lambda _: self._queue_paint())
         self.canvas.bind('<Button-1>', self._on_click)
         self.canvas.bind('<Left>', lambda _: self._step(-1))
         self.canvas.bind('<Right>', lambda _: self._step(1))
+        if vertical:
+            self.canvas.bind('<Up>', lambda _: self._step(-1))
+            self.canvas.bind('<Down>', lambda _: self._step(1))
         self.canvas.bind('<MouseWheel>', self._on_wheel)
         self.bind('<Destroy>', self._close)
 
     @property
     def reserved_height(self):
-        return self.CANVAS_HEIGHT + self.scrollbar.winfo_reqheight() if len(self.photos) > 1 else 0
+        return self.CANVAS_HEIGHT + self.scrollbar.winfo_reqheight() if not self.vertical and len(self.photos) > 1 else 0
 
     def set_photos(self, photos):
         self.photos = list(photos)
         self.index = 0
         self._generation += 1
         self._images.clear()
-        self.canvas.configure(scrollregion=(0, 0, self.CELL_WIDTH * len(self.photos), self.CANVAS_HEIGHT))
-        self.canvas.xview_moveto(0)
+        if self.vertical:
+            self.canvas.configure(scrollregion=(0, 0, 1, self.CANVAS_HEIGHT * len(self.photos)))
+            self.canvas.yview_moveto(0)
+        else:
+            self.canvas.configure(scrollregion=(0, 0, self.CELL_WIDTH * len(self.photos), self.CANVAS_HEIGHT))
+            self.canvas.xview_moveto(0)
         self._queue_paint()
 
     def _on_scroll(self, start, end):
@@ -77,10 +92,13 @@ class PreviewStrip(ttk.Frame):
 
     def _on_click(self, event):
         self.canvas.focus_set()
-        self.select_index(int(self.canvas.canvasx(event.x)) // self.CELL_WIDTH)
+        offset, step = ((self.canvas.canvasy(event.y), self.CANVAS_HEIGHT) if self.vertical
+                        else (self.canvas.canvasx(event.x), self.CELL_WIDTH))
+        self.select_index(int(offset) // step)
 
     def _on_wheel(self, event):
-        self.canvas.xview_scroll(-1 if event.delta > 0 else 1, 'units')
+        scroll = self.canvas.yview_scroll if self.vertical else self.canvas.xview_scroll
+        scroll(-1 if event.delta > 0 else 1, 'units')
         return 'break'
 
     def _step(self, delta):
@@ -91,10 +109,12 @@ class PreviewStrip(ttk.Frame):
         if not 0 <= index < len(self.photos) or index == self.index:
             return
         self.index = index
-        start = self.canvas.canvasx(0)
-        offset = index * self.CELL_WIDTH
-        if not start <= offset < start + self.canvas.winfo_width() - self.CELL_WIDTH:
-            self.canvas.xview_moveto(index / len(self.photos))
+        start, length, step, scroll = (
+            (self.canvas.canvasy(0), self.canvas.winfo_height(), self.CANVAS_HEIGHT, self.canvas.yview_moveto)
+            if self.vertical else
+            (self.canvas.canvasx(0), self.canvas.winfo_width(), self.CELL_WIDTH, self.canvas.xview_moveto))
+        if not start <= index * step < start + length - step:
+            scroll(index / len(self.photos))
         self._queue_paint()
         self.on_select(self.photos[index])
 
@@ -105,13 +125,21 @@ class PreviewStrip(ttk.Frame):
     def _paint(self):
         self._paint_job = None
         self.canvas.delete('all')
-        if len(self.photos) < 2 or self.canvas.winfo_width() <= 1:
+        if not self.photos or self.canvas.winfo_width() <= 1:
             return
-        start = max(0, int(self.canvas.canvasx(0)) // self.CELL_WIDTH)
-        end = min(len(self.photos), start + self.canvas.winfo_width() // self.CELL_WIDTH + 2)
+        origin, length, step = ((self.canvas.canvasy(0), self.canvas.winfo_height(), self.CANVAS_HEIGHT)
+                                if self.vertical else
+                                (self.canvas.canvasx(0), self.canvas.winfo_width(), self.CELL_WIDTH))
+        start = max(0, int(origin) // step)
+        end = min(len(self.photos), start + length // step + 2)
         missing = []
         for index in range(start, end):
             path = self.photos[index]
+            if self.vertical:
+                self._paint_row(index, path)
+                if path not in self._images:
+                    missing.append(path)
+                continue
             x = index * self.CELL_WIDTH
             active = index == self.index
             self.canvas.create_rectangle(x + 4, 1, x + 103, 73,
@@ -134,6 +162,23 @@ class PreviewStrip(ttk.Frame):
         if self._future is None and missing:
             self._future = self._loader.submit(_thumbnail, missing[0])
             self._poll_job = self.after(25, self._poll, self._generation, missing[0])
+
+    def _paint_row(self, index, path):
+        y = index * self.CANVAS_HEIGHT
+        width = self.canvas.winfo_width()
+        active = index == self.index
+        self.canvas.create_rectangle(2, y+3, width-3, y+72, width=0,
+                                     fill='#303e68' if active else '#202837')
+        thumb = self._images.get(path)
+        if path in self._images:
+            self._images.move_to_end(path)
+        if thumb is not None:
+            self.canvas.create_image(48, y+38, image=thumb)
+        name = Path(path).name
+        if len(name) > 15:
+            name = name[:7] + '…' + name[-7:]
+        self.canvas.create_text(100, y+29, text=name, anchor='w', fill='#f3f5fa')
+        self.canvas.create_text(100, y+49, text=Path(path).suffix.upper()[1:], anchor='w', fill='#aab5c9')
 
     def _poll(self, generation, path):
         if not self._future.done():

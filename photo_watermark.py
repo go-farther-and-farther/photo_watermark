@@ -227,20 +227,24 @@ def parse_color(color_str) -> Tuple[int, int, int]:
     return (0, 0, 0)
 
 
+POSITION_LABELS = {
+    'top-left': '左上', 'top-center': '上中', 'top-right': '右上',
+    'center-left': '左中', 'center': '居中', 'center-right': '右中',
+    'bottom-left': '左下', 'bottom-center': '下中', 'bottom-right': '右下',
+}
+POSITION_RATIOS = {key: ((i % 3) / 2, (i // 3) / 2) for i, key in enumerate(POSITION_LABELS)}
+
+
 def parse_position(position):
     """解析旧版四角设置或自定义位置，自定义位置按可移动区域的比例保存。"""
     from math import isfinite
 
-    positions = {
-        '左上': 'top-left', '右上': 'top-right',
-        '左下': 'bottom-left', '右下': 'bottom-right',
-        'top-left': 'top-left', 'top-right': 'top-right',
-        'bottom-left': 'bottom-left', 'bottom-right': 'bottom-right',
-    }
     if isinstance(position, str):
         position = position.strip()
         if not position.startswith('custom:'):
-            return positions.get(position, 'bottom-right')
+            if position in POSITION_LABELS:
+                return position
+            return next((key for key, label in POSITION_LABELS.items() if label == position), 'bottom-right')
         position = position.removeprefix('custom:').split(',')
     try:
         x, y = map(float, position)
@@ -263,6 +267,11 @@ def watermark_position_from_pixel(travel, x, y):
     left, top, span_x, span_y = travel
     return (max(0., min(1., (x - left) / span_x)) if span_x else .5,
             max(0., min(1., (y - top) / span_y)) if span_y else .5)
+
+
+def photo_edit_key(path):
+    """同一张照片从文件夹导入或单选时共用编辑记录。"""
+    return os.path.normcase(str(Path(path).resolve()))
 
 
 # 导入配置（优先 .ini，其次 config.py，最后默认值）
@@ -345,6 +354,8 @@ ART_FONT_PATH = get_config_value('艺术字体', '艺术字体路径', ART_FONT_
 ART_FONT_RATIO = get_config_value('艺术字体', '字体大小', ART_FONT_RATIO if 'ART_FONT_RATIO' in dir() else 0.028, 'float')
 ART_PARAMS_RATIO = get_config_value('艺术字体', '参数字体大小', ART_PARAMS_RATIO if 'ART_PARAMS_RATIO' in dir() else 0.015, 'float')
 ART_TEXT_COLOR = parse_color(get_config_value('艺术字体', '文字颜色', ART_TEXT_COLOR if 'ART_TEXT_COLOR' in dir() else '白色'))
+ART_POSITION = get_config_value('艺术字体', '位置', '')
+ART_OPACITY = get_config_value('艺术字体', '不透明度', 255, 'int')
 ART_TEXT_SHADOW = get_config_value('艺术字体', '文字阴影', ART_TEXT_SHADOW if 'ART_TEXT_SHADOW' in dir() else True, 'bool')
 
 # 官方LOGO字标样式（wordmark）：品牌官方字标图 + 机型 + 参数，叠加照片底部（无边框）
@@ -379,6 +390,7 @@ if 'VERTICAL_OFFSET_RATIO' not in dir():
     VERTICAL_OFFSET_RATIO = 0.15
 if 'TRANSPARENT_TEXT_COLOR' not in dir():
     TRANSPARENT_TEXT_COLOR = (255, 255, 255)
+TRANSPARENT_TEXT_COLOR = parse_color(get_config_value('半透明水印', '文字颜色', TRANSPARENT_TEXT_COLOR))
 if 'TRANSPARENT_MARGIN_RATIO' not in dir():
     TRANSPARENT_MARGIN_RATIO = 0.02
 if 'BLUR_BOTTOM_RATIO_MULTIPLIER' not in dir():
@@ -1206,11 +1218,12 @@ def apply_transparent_watermark(
     top = min(margin, max(0, (height - text_height) // 2))
     span_x = max(0, width - text_width - 2 * left)
     span_y = max(0, height - text_height - 2 * top)
-    if isinstance(position, tuple):
-        x = left + round(position[0] * span_x) - bbox[0]
-        y = top + round(position[1] * span_y) - bbox[1]
-    else:
+    if position in positions:
         x, y = positions[position]
+    else:
+        px, py = position if isinstance(position, tuple) else POSITION_RATIOS[position]
+        x = left + round(px * span_x) - bbox[0]
+        y = top + round(py * span_y) - bbox[1]
 
     # 绘制阴影（透明度钳制在 0-255，防止输入超范围值时报错）
     opacity = max(0, min(255, int(opacity)))
@@ -1531,7 +1544,7 @@ def art_font_path(label):
     return label
 
 
-def _draw_text_with_soft_shadow(img, runs, xy, text_color, text_shadow):
+def _draw_text_with_soft_shadow(img, runs, xy, text_color, text_shadow, opacity=255):
     """在 RGBA 图上画一行带柔和阴影的文字（art/wordmark 样式共用）：
     黑色文字单独成层、高斯模糊后偏移合成，再画彩色文字。
     runs 是 [(文字, 字体), ...]，签名行可以由多段不同字体组成。
@@ -1542,11 +1555,16 @@ def _draw_text_with_soft_shadow(img, runs, xy, text_color, text_shadow):
     size = max(getattr(font, 'size', 0) or 20 for _, font in runs)
     if text_shadow:
         sh = Image.new('RGBA', img.size, (0, 0, 0, 0))
-        _draw_line(ImageDraw.Draw(sh), runs, xy, (0, 0, 0, 200))
+        _draw_line(ImageDraw.Draw(sh), runs, xy, (0, 0, 0, 200 * opacity // 255))
         sh = sh.filter(ImageFilter.GaussianBlur(radius=max(1.5, size * 0.03)))
         off = max(1, size // 25)
         img.alpha_composite(sh, (off, off))
-    _draw_line(ImageDraw.Draw(img), runs, xy, tuple(text_color) + (255,))
+    if opacity == 255:
+        _draw_line(ImageDraw.Draw(img), runs, xy, tuple(text_color) + (opacity,))
+    else:
+        foreground = Image.new('RGBA', img.size)
+        _draw_line(ImageDraw.Draw(foreground), runs, xy, tuple(text_color) + (opacity,))
+        img.alpha_composite(foreground)
 
 
 def apply_art_style(
@@ -1557,6 +1575,9 @@ def apply_art_style(
     params_ratio: float = 0.0,
     text_color: Tuple[int, int, int] = None,
     text_shadow: bool = None,
+    *,
+    position=None,
+    _preview_layers=None,
 ) -> Image.Image:
     """
     应用艺术字体样式（art）
@@ -1583,6 +1604,7 @@ def apply_art_style(
         text_color = ART_TEXT_COLOR
     if text_shadow is None:
         text_shadow = ART_TEXT_SHADOW
+    opacity = max(0, min(255, ART_OPACITY))
 
     # 第一行：品牌+相机（模板 {相机}，兜底 品牌 → 自定义文字）
     line1_text = format_template(TEMPLATE_ART, exif_data)
@@ -1597,18 +1619,12 @@ def apply_art_style(
     if not line1_text and not line2_text and not custom_text:
         return image
 
-    from PIL import ImageFilter  # 阴影模糊用
-
     width, height = image.size
     img = image.convert('RGBA')
     draw = ImageDraw.Draw(img)
 
     font1 = get_art_font(max(16, int(width * font_ratio)))
     font2 = get_font(max(12, int(width * params_ratio)))
-
-    def _draw_with_shadow(runs, xy: tuple):
-        """柔和阴影：黑色文字单独层模糊后偏移合成，再画彩色文字（共用实现）"""
-        _draw_text_with_soft_shadow(img, runs, xy, text_color, text_shadow)
 
     # 布局：底部中央（参考图版式：品牌大字在上，参数小字在下）
     gap = max(4, int(width * 0.006))
@@ -1621,17 +1637,39 @@ def apply_art_style(
     bottom_margin = int(height * 0.045)
 
     y_cur = height - bottom_margin - block_h
-    if line1_text:
-        x1 = (width - (b1[2] - b1[0])) // 2 - b1[0]
-        _draw_with_shadow([(line1_text, font1)], (x1, y_cur - b1[1]))
-        y_cur += h1 + gap
-    if line2_text:
-        x2 = (width - (b2[2] - b2[0])) // 2 - b2[0]
-        _draw_with_shadow([(line2_text, font2)], (x2, y_cur - b2[1]))
-        y_cur += h2 + gap
-    if custom_text:
-        x3 = (width - (b3[2] - b3[0])) // 2 - b3[0]
-        _draw_with_shadow(sig_runs, (x3, y_cur - b3[1]))
+    rows = []
+    for runs, bounds in (([(line1_text, font1)] if line1_text else [], b1),
+                         ([(line2_text, font2)] if line2_text else [], b2), (sig_runs, b3)):
+        if not runs:
+            continue
+        row_w = bounds[2] - bounds[0]
+        row_h = bounds[3] - bounds[1]
+        x = (width - row_w) // 2
+        rows.append((runs, bounds, x, y_cur, row_w, row_h))
+        y_cur += row_h + gap
+    left = min(row[2] for row in rows)
+    top = rows[0][3]
+    right = max(row[2] + row[4] for row in rows)
+    bottom = rows[-1][3] + rows[-1][5]
+    mx = min(bottom_margin, max(0, (width - (right - left)) // 2))
+    my = min(bottom_margin, max(0, (height - (bottom - top)) // 2))
+    span_x = max(0, width - (right - left) - 2 * mx)
+    span_y = max(0, height - (bottom - top) - 2 * my)
+    dx = dy = 0
+    if position:
+        anchor = parse_position(position)
+        px, py = anchor if isinstance(anchor, tuple) else POSITION_RATIOS[anchor]
+        dx, dy = mx + round(px * span_x) - left, my + round(py * span_y) - top
+    layer = Image.new('RGBA', img.size) if _preview_layers is not None else None
+    for runs, bounds, x, y, _, _ in rows:
+        anchor = x + dx - bounds[0], y + dy - bounds[1]
+        _draw_text_with_soft_shadow(img, runs, anchor, text_color, text_shadow, opacity)
+        if layer is not None:
+            _draw_text_with_soft_shadow(layer, runs, anchor, text_color, text_shadow, opacity)
+    if layer is not None:
+        _preview_layers.update(base=image, overlay=layer, size=image.size,
+                               bounds=(left + dx, top + dy, right + dx, bottom + dy),
+                               travel=(mx, my, span_x, span_y))
 
     return img.convert('RGB')
 
@@ -1778,7 +1816,7 @@ def apply_parameter_card(image, exif_data, signature, *, leica=False, options=No
     )
 
 
-def apply_single_style(image, style, exif_data, custom_text, logo_path, **kwargs):
+def apply_single_style(image, style, exif_data, custom_text, logo_path, *, positions=None, **kwargs):
     """
     应用单个水印样式
 
@@ -1810,7 +1848,7 @@ def apply_single_style(image, style, exif_data, custom_text, logo_path, **kwargs
         # 模板参数 + 自定义签名（签名追加在参数后面，不替换参数；签名字体在函数内处理）
         return apply_transparent_watermark(
             image, text, signature=custom_text,
-            position=kwargs.get('position', ''),
+            position=(positions or {}).get(style, kwargs.get('position', '')),
             opacity=kwargs.get('opacity', 0),
             font_ratio=kwargs.get('font_ratio', 0.0),
             text_color=kwargs.get('text_color', None),
@@ -1840,6 +1878,8 @@ def apply_single_style(image, style, exif_data, custom_text, logo_path, **kwargs
             params_ratio=kwargs.get('params_ratio', 0.0),
             text_color=kwargs.get('text_color', None),
             text_shadow=kwargs.get('text_shadow', None),
+            position=(positions or {}).get(style, ART_POSITION),
+            _preview_layers=kwargs.get('_preview_layers'),
         )
     elif style == 'wordmark':
         return apply_wordmark_style(
@@ -2024,7 +2064,10 @@ def process_single_image(
                 force_name = True  # 文件名用实际样式，避免名实不符
 
         # 从kwargs中移除logo_path，避免重复传递
-        kwargs_clean = {k: v for k, v in kwargs.items() if k != 'logo_path'}
+        kwargs_clean = {k: v for k, v in kwargs.items() if k not in ('logo_path', 'photo_positions')}
+        photo_positions = kwargs.get('photo_positions')
+        if photo_positions:
+            kwargs_clean['positions'] = photo_positions.get(photo_edit_key(input_path))
 
         # 调色模板：只作用于照片本体（边框/水印/Logo 在之后画，不受影响）
         if not raw_input:
@@ -2334,6 +2377,7 @@ def refresh_globals_from_ini():
         TRANSPARENT_POSITION, TRANSPARENT_OPACITY, TRANSPARENT_FONT_RATIO, \
         BORDER_FRAME_COLOR, BORDER_TEXT_COLOR, DEFAULT_BRAND, SMART_STYLE, LOGO_HEIGHT_RATIO, \
         ART_FONT_PATH, ART_FONT_RATIO, ART_PARAMS_RATIO, ART_TEXT_COLOR, ART_TEXT_SHADOW, \
+        TRANSPARENT_TEXT_COLOR, ART_OPACITY, ART_POSITION, \
         WORDMARK_RATIO, WORDMARK_TEXT_COLOR, WORDMARK_TEXT_SHADOW, \
         BORDER_HEIGHT_RATIO, COMPRESS_MAX_EDGE, COMPRESS_TARGET_MB, COMPRESS_SUBFOLDER, \
         GRADE_TEMPLATE, GRADE_STRENGTH, GRADE_TEMPLATES, KEEP_SHOOTING_EXIF, SIGNATURE_FONT, RAW_RECOVER_HIGHLIGHTS
@@ -2362,6 +2406,7 @@ def refresh_globals_from_ini():
     TRANSPARENT_POSITION = parse_position(get_config_value('半透明水印', '位置', TRANSPARENT_POSITION))
     TRANSPARENT_OPACITY = get_config_value('半透明水印', '透明度', TRANSPARENT_OPACITY, 'int')
     TRANSPARENT_FONT_RATIO = get_config_value('半透明水印', '字体大小', TRANSPARENT_FONT_RATIO, 'float')
+    TRANSPARENT_TEXT_COLOR = parse_color(get_config_value('半透明水印', '文字颜色', TRANSPARENT_TEXT_COLOR))
     BORDER_FRAME_COLOR = parse_color(get_config_value('颜色设置', '边框颜色', '黑色'))
     BORDER_TEXT_COLOR = parse_color(get_config_value('颜色设置', '边框文字颜色', '白色'))
     LOGO_HEIGHT_RATIO = get_config_value('白条边框', 'Logo高度', LOGO_HEIGHT_RATIO, 'float')
@@ -2369,6 +2414,8 @@ def refresh_globals_from_ini():
     ART_FONT_RATIO = get_config_value('艺术字体', '字体大小', ART_FONT_RATIO, 'float')
     ART_PARAMS_RATIO = get_config_value('艺术字体', '参数字体大小', ART_PARAMS_RATIO, 'float')
     ART_TEXT_COLOR = parse_color(get_config_value('艺术字体', '文字颜色', '白色'))
+    ART_POSITION = get_config_value('艺术字体', '位置', '')
+    ART_OPACITY = get_config_value('艺术字体', '不透明度', 255, 'int')
     ART_TEXT_SHADOW = get_config_value('艺术字体', '文字阴影', ART_TEXT_SHADOW, 'bool')
     WORDMARK_RATIO = get_config_value('官方字标', '字标大小', WORDMARK_RATIO, 'float')
     WORDMARK_TEXT_COLOR = parse_color(get_config_value('官方字标', '文字颜色', '白色'))
@@ -2612,6 +2659,7 @@ def render_preview(
     max_size: int = 1600,
     *,
     original=False,
+    positions=None,
     _preview_layers=None,
 ):
     """
@@ -2671,6 +2719,7 @@ def render_preview(
                 return None
             result = image if original else apply_single_style(image, styles[0], exif_data, custom_text, logo_path,
                                                                card_options=(overrides or {}).get('CARD_OPTIONS'),
+                                                               positions=positions,
                                                                _preview_layers=_preview_layers)
 
             # 7. 缩小到预览尺寸
@@ -2792,7 +2841,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     v_border_side = tk.IntVar(value=round(BORDER_SIDE_RATIO * 1000))
     v_border_bottom = tk.IntVar(value=round(BORDER_BOTTOM_RATIO * 1000))
     v_logo_h = tk.IntVar(value=int(LOGO_HEIGHT_RATIO * 100))             # 百分比（Logo高度占边框高度）
-    position_names = {'top-left': '左上', 'top-right': '右上', 'bottom-left': '左下', 'bottom-right': '右下'}
+    position_names = POSITION_LABELS
     custom_position = TRANSPARENT_POSITION if isinstance(TRANSPARENT_POSITION, tuple) else None
     v_pos = tk.StringVar(value='自定义' if custom_position else position_names.get(TRANSPARENT_POSITION, '右下'))
     v_alpha = tk.IntVar(value=TRANSPARENT_OPACITY)
@@ -3921,7 +3970,7 @@ def choose_style_gui(default_style: str = '') -> str:
     return result['style'], result['brand']
 
 
-def select_paths_gui(on_process=None) -> tuple:
+def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
     """
     弹出图形界面让用户选择水印样式、照片文件（可多选）或文件夹
 
@@ -3974,6 +4023,8 @@ def select_paths_gui(on_process=None) -> tuple:
     result = {'paths': None, 'style': '', 'brand': ''}
     processing = False
     burst_session = None
+    photo_positions = {}
+    position_undo = []
     status_var = tk.StringVar(
         value="可把照片/文件夹直接拖到本窗口" if drop_supported else "点击下方按钮选择照片/文件夹")
 
@@ -4001,6 +4052,9 @@ def select_paths_gui(on_process=None) -> tuple:
     pv_cells = {}            # style -> (canvas, caption_label)
     pv_img_ids = {}          # style -> canvas item id
 
+    def positions_for(photo):
+        return photo_positions.get(photo_edit_key(photo)) if photo_positions and photo else None
+
     def _checked_styles():
         return [k for k, _, _ in styles if style_vars[k].get()] or ['strip']
 
@@ -4021,19 +4075,26 @@ def select_paths_gui(on_process=None) -> tuple:
                 pv_single_name.set(next((lbl for k, lbl, _ in styles if k == pv_state['single_style']), ''))
         except Exception:
             pass
+        sync_appearance()
 
     def _apply_view(mode):
         """切换预览视图并同步单选按钮：all=全部网格，single=单个大图"""
         pv_state['view'] = mode
         try:
-            pv_view_var.set('单个视图' if mode == 'single' else '全部视图')
+            pv_view_var.set({'single': '单个视图', 'all': '全部视图', 'compare': '原图对比'}[mode])
         except Exception:
             pass
         _sync_single_style()
-        if mode == 'single':
+        if mode == 'compare':
+            pv_grid_frame.pack_forget()
+            pv_single_frame.pack_forget()
+            pv_compare_frame.pack(fill='both', expand=True)
+        elif mode == 'single':
+            pv_compare_frame.pack_forget()
             pv_grid_frame.pack_forget()
             pv_single_frame.pack(fill='both')
         else:
+            pv_compare_frame.pack_forget()
             pv_single_frame.pack_forget()
             _relayout_grid()          # 单个视图期间可能改过勾选，回全部视图先重排
             pv_grid_frame.pack()
@@ -4058,7 +4119,7 @@ def select_paths_gui(on_process=None) -> tuple:
         # 切回全部视图时 _apply_view 内部会再排一次，幂等
         _relayout_grid()
         target = 'single' if len(_preview_checked()) == 1 else 'all'
-        if pv_state['view'] != target:
+        if pv_state['view'] != 'compare' and pv_state['view'] != target:
             _apply_view(target)
         refresh_main_preview()
 
@@ -4086,6 +4147,7 @@ def select_paths_gui(on_process=None) -> tuple:
         brand = _brand_code.get(brand_var.get(), '')
         custom_text = DEFAULT_TEXT
         original = pv_state.get('original', False)
+        positions = dict(positions_for(photo) or {})
         done = {'results': {}, 'single': None, 'ready': False, 'cancel': False}
         # 取消上一次还在跑的渲染：勾选连点会堆积渲染线程（45MP 原图单次全量
         # 渲染约 7 秒），最新一次排最后反而最慢；置 cancel 后旧线程在样式
@@ -4105,7 +4167,8 @@ def select_paths_gui(on_process=None) -> tuple:
                         return
                     try:
                         img = original_image if original and original_image is not None else render_preview(
-                            photo, [st], brand=brand, custom_text=custom_text, max_size=800, original=original)
+                            photo, [st], brand=brand, custom_text=custom_text, max_size=800,
+                            original=original, positions=positions)
                     except Exception as exc:
                         # 单样式失败不拖垮整组：格子标红提示，其余照常渲染
                         img = None
@@ -4116,13 +4179,16 @@ def select_paths_gui(on_process=None) -> tuple:
                 done['ready'] = True
         else:
             style = pv_state['single_style'] or (_preview_checked() or ['strip'])[0]
-            layers = {} if style == 'transparent' and not original else None
+            compare = pv_state['view'] == 'compare'
+            layers = {} if style in ('transparent', 'art') and not original and not compare else None
 
             def work():
                 try:
                     editor = {'_preview_layers': layers} if layers is not None else {}
                     img = render_preview(photo, [style], brand=brand, custom_text=custom_text,
-                                         max_size=1400, original=original, **editor)
+                                         max_size=1400, original=original, positions=positions, **editor)
+                    if compare and not done['cancel']:
+                        done['before'] = render_preview(photo, [style], max_size=1400, original=True)
                 except Exception as exc:
                     img = None
                     print(f'  [预览] {style} 渲染失败: {exc}', flush=True)
@@ -4146,7 +4212,10 @@ def select_paths_gui(on_process=None) -> tuple:
                     _show_main_preview_all(dict(done['results']), final=done['ready'])
                     shown['n'] = n
             elif done['ready']:
-                _show_main_preview_single(done['single'], done['watermark_layers'], seq)
+                if pv_state['view'] == 'compare':
+                    _show_main_preview_compare(done.get('before'), done['single'])
+                else:
+                    _show_main_preview_single(done['single'], done['watermark_layers'], seq)
             if not done['ready']:
                 try:
                     root.after(40, poll)
@@ -4196,11 +4265,21 @@ def select_paths_gui(on_process=None) -> tuple:
             pv_single_cv.delete(drag['item'])
             pv_single_cv.itemconfig(pv_single_img_id, image=pv_state['photo_img']['__single__'])
 
+    def _show_main_preview_compare(before, after):
+        for key, label, image in (('before', pv_compare_before, before), ('after', pv_compare_after, after)):
+            photo = make_preview_photoimage(root, image, max_w=max(1, label.winfo_width() - 12),
+                                            max_h=max(1, label.winfo_height() - 12))
+            pv_state['photo_img'][key] = photo
+            label.configure(image=photo or '')
+
     def _show_main_preview_single(img, layers, seq):
         _clear_watermark_drag()
+        pv_single_cv.delete('watermark_outline')
         pv_state['watermark_layers'] = (seq, layers) if img is not None and layers else None
         if pv_state['watermark_layers']:
+            watermark_hint.configure(text='拖动水印 · 仅调整这张' if local_position.get() else '拖动水印 · 应用到同批')
             watermark_hint.pack(side='left', padx=(8, 0))
+            btn_reset_position.configure(text='恢复底部' if pv_state['single_style'] == 'art' else '恢复右下')
             btn_reset_position.pack(side='right')
         else:
             watermark_hint.pack_forget()
@@ -4213,6 +4292,13 @@ def select_paths_gui(on_process=None) -> tuple:
             root, img, max_w=pv_single_cv.winfo_width() - 10, max_h=pv_single_cv.winfo_height() - 10)
         pv_state['photo_img']['__single__'] = photo
         pv_single_cv.itemconfig(pv_single_img_id, image=photo)
+        if layers and dock.select() == str(text_tab):
+            x, y, _, _ = pv_single_cv.bbox(pv_single_img_id)
+            w, h = layers['size']
+            left, top, right, bottom = layers['bounds']
+            pv_single_cv.create_rectangle(x + left * photo.width() / w - 5, y + top * photo.height() / h - 4,
+                                          x + right * photo.width() / w + 5, y + bottom * photo.height() / h + 4,
+                                          outline='white', dash=(5, 4), tags='watermark_outline')
 
     def _start_watermark_drag(event):
         if processing:
@@ -4238,6 +4324,7 @@ def select_paths_gui(on_process=None) -> tuple:
         base, overlay = [ImageTk.PhotoImage(layers[name].resize(display_size, Image.Resampling.LANCZOS), master=root)
                          for name in ('base', 'overlay')]
         item = pv_single_cv.create_image(left, top, image=overlay, anchor='nw')
+        pv_single_cv.delete('watermark_outline')
         pv_single_cv.itemconfig(pv_single_img_id, image=base)
         pv_state['watermark_drag'] = dict(item=item, images=(base, overlay), start=(event.x, event.y),
                                          origin=(x0, y0), screen=(left, top, sx, sy), travel=layers['travel'])
@@ -4261,13 +4348,51 @@ def select_paths_gui(on_process=None) -> tuple:
         drag['position'] = position
         return 'break'
 
-    def _set_watermark_position(position):
-        global TRANSPARENT_POSITION
+    def _write_batch_position(active, position):
+        global TRANSPARENT_POSITION, ART_POSITION
+        scope = '艺术字体' if active == 'art' else '半透明水印'
         with _PREVIEW_LOCK:
-            TRANSPARENT_POSITION = position
-        if not update_ini_value('半透明水印', '位置', watermark_position_setting(position)):
+            if active == 'art':
+                ART_POSITION = position
+            else:
+                TRANSPARENT_POSITION = position
+        if not update_ini_value(scope, '位置', watermark_position_setting(position)):
             status_var.set('水印位置已用于本次处理，写入设置失败')
+
+    def _set_watermark_position(position):
+        if processing:
+            return
+        active = pv_state['single_style']
+        if active not in ('transparent', 'art'):
+            status_var.set('在「样式」中选择半透明或艺术字体，即可调整照片内文字的位置')
+            return
+        photo = pv_state['photo']
+        if local_position.get() and result['paths'] and photo:
+            key = photo_edit_key(photo)
+            edits = photo_positions.setdefault(key, {})
+            position_undo[:] = [(key, active, edits.get(active))]
+            edits[active] = position
+        else:
+            position_undo[:] = [(None, active, ART_POSITION if active == 'art' else TRANSPARENT_POSITION)]
+            _write_batch_position(active, position)
         refresh_main_preview()
+
+    def undo_watermark_position(_event=None):
+        if processing or not position_undo:
+            return
+        key, active, old = position_undo.pop()
+        if key is None:
+            _write_batch_position(active, old)
+        elif old is None:
+            edits = photo_positions.get(key, {})
+            edits.pop(active, None)
+            if not edits:
+                photo_positions.pop(key, None)
+        else:
+            photo_positions.setdefault(key, {})[active] = old
+        local_position.set(bool(positions_for(pv_state['photo'])))
+        refresh_main_preview()
+        return 'break'
 
     def _finish_watermark_drag(event):
         drag = pv_state.get('watermark_drag')
@@ -4288,6 +4413,7 @@ def select_paths_gui(on_process=None) -> tuple:
 
     def update_preview_photo(picked=None):
         pv_state['photo'] = picked or get_demo_photo()
+        local_position.set(bool(positions_for(picked)))
         # 照片长宽比决定全部视图的行列方向（横图上下堆、竖图左右排）；
         # 只读图片头取尺寸（含 EXIF 方向转正，模块级 image_aspect），几乎
         # 零开销；读不到回退均衡布局
@@ -4363,6 +4489,7 @@ def select_paths_gui(on_process=None) -> tuple:
         style = checked[fs_state['idx']]
         brand = _brand_code.get(brand_var.get(), '')
         photo = pv_state['photo']
+        placements = dict(positions_for(photo) or {})
         custom_text = DEFAULT_TEXT
         win = fs_state['win']
         try:
@@ -4374,7 +4501,7 @@ def select_paths_gui(on_process=None) -> tuple:
 
         def work():
             done['img'] = render_preview(photo, [style], brand=brand,
-                                         custom_text=custom_text, max_size=2400)
+                                         custom_text=custom_text, max_size=2400, positions=placements)
             done['ready'] = True
 
         threading.Thread(target=work, daemon=True).start()
@@ -4441,14 +4568,13 @@ def select_paths_gui(on_process=None) -> tuple:
         if processing:
             return
         result['paths'] = list(paths)
+        photo_positions.clear()
+        position_undo.clear()
         status_var.set(f"已选择 {len(result['paths'])} 个文件/文件夹，可调整样式后点「开始处理」")
         btn_start.config(state='normal')
         photos = list(iter_preview_photos(result['paths']))
         photo_strip.set_photos(photos)
-        if len(photos) > 1:
-            photo_strip.pack(fill='x', before=pv_note, pady=(2, 0))
-        else:
-            photo_strip.pack_forget()
+        count_photos.set(f'{len(photos)} 张照片')
         update_preview_photo(photos[0] if photos else None)
 
     def pick_files():
@@ -4487,25 +4613,29 @@ def select_paths_gui(on_process=None) -> tuple:
         if processing or not result['paths']:
             return
         _persist_quick_grade()
+        if text_vars['saved'] != signature_value.get():
+            save_signature()
         _clear_watermark_drag()
         result['style'] = get_style()
         result['brand'] = _brand_code.get(brand_var.get(), '')
-        if on_process is None:
+        if on_process is None and on_export is None:
             root.destroy()
             return
 
         from queue import Empty, SimpleQueue
 
         selection = (result['paths'].copy(), result['style'], result['brand'])
+        edits = {path: dict(positions) for path, positions in photo_positions.items()}
         completed = SimpleQueue()
         controls = (btn_start, btn_cancel, btn_settings, btn_blur, btn_sr, btn_burst,
                     btn_files, btn_folder, grade_cb, grade_sc, btn_advanced, btn_adjust, btn_output,
-                    btn_reset_position, btn_quick_grade)
+                    btn_reset_position, btn_quick_grade, signature_entry, font_cb, color_cb,
+                    band_picker, *position_buttons, *look_sliders, *scope_buttons)
         previous_states = [(control, control.cget('state')) for control in controls]
 
         def work():
             try:
-                completed.put(on_process(*selection))
+                completed.put(on_export(*selection, photo_positions=edits) if on_export else on_process(*selection))
             except Exception as exc:
                 print(f"处理失败：{exc}")
                 completed.put(f"处理失败：{exc}")
@@ -4519,12 +4649,16 @@ def select_paths_gui(on_process=None) -> tuple:
                 return
             processing = False
             quick_grade.set_enabled(True)
+            for panel in mix_panels.values():
+                panel.set_enabled(True)
             for control, state in previous_states:
                 control.configure(state=state)
             status_var.set(message)
 
         processing = True
         quick_grade.set_enabled(False)
+        for panel in mix_panels.values():
+            panel.set_enabled(False)
         for control in controls:
             control.configure(state='disabled')
         status_var.set(f"正在处理 {len(selection[0])} 个文件/文件夹…")
@@ -4551,6 +4685,8 @@ def select_paths_gui(on_process=None) -> tuple:
         if processing:
             return
         _persist_quick_grade()
+        if text_vars['saved'] != signature_value.get():
+            save_signature()
         changed = open_settings_window(
             root,
             preview_photo=pv_state['photo'] or get_demo_photo(),
@@ -4569,7 +4705,11 @@ def select_paths_gui(on_process=None) -> tuple:
             grade_var_local.set(GRADE_TEMPLATE or color_grade.OFF_TEMPLATE)
             grade_sv.set(GRADE_STRENGTH)
             grade_lb.config(text=str(GRADE_STRENGTH))
-            quick_grade.load(GRADE_TEMPLATES.get(GRADE_TEMPLATE))
+            load_grade_panels()
+            signature_value.set(DEFAULT_TEXT)
+            text_vars['saved'] = DEFAULT_TEXT
+            font_value.set(name_for_font.get(SIGNATURE_FONT, '跟随全局字体'))
+            sync_appearance()
             refresh_main_preview()
 
     def adjust_style():
@@ -4657,10 +4797,26 @@ def select_paths_gui(on_process=None) -> tuple:
 
     try:
         style = ttk.Style(root)
-        try:
-            style.theme_use('vista')  # Windows 现代主题（不存在则跳过）
-        except tk.TclError:
-            pass
+        style.theme_use('clam')
+        style.layout('Horizontal.Workspace.TScale', style.layout('Horizontal.TScale'))
+        for element in ('Frame', 'Label', 'Labelframe', 'Labelframe.Label', 'Notebook',
+                        'Notebook.Tab', 'Checkbutton', 'Radiobutton', 'Button', 'Combobox', 'Entry', 'Scale'):
+            style.configure(f'Workspace.T{element}', background='#181e29', foreground='#f3f5fa',
+                            bordercolor='#303a4b', lightcolor='#181e29', darkcolor='#181e29')
+        style.configure('Workspace.TNotebook.Tab', padding=(18, 9))
+        style.configure('Workspace.TButton', padding=(7, 5))
+        style.configure('Workspace.TCombobox', fieldbackground='#202837', arrowcolor='#abb8ff',
+                        selectbackground='#202837', selectforeground='#f3f5fa')
+        style.configure('Workspace.TEntry', fieldbackground='#202837', insertcolor='#f3f5fa')
+        style.configure('Workspace.TLabelframe.Label', font=base_font)
+        for kind in ('Button', 'Checkbutton', 'Radiobutton', 'Notebook.Tab', 'Combobox'):
+            style.map(f'Workspace.T{kind}', background=[('selected', '#2d3b69'), ('active', '#29384e')],
+                      foreground=[('disabled', '#8c96a8'), ('selected', '#c4cdff'), ('!disabled', '#f3f5fa')])
+        style.map('Workspace.TCombobox', fieldbackground=[('readonly', '#202837')])
+        style.configure('WorkspacePrimary.TButton', background='#abb8ff', foreground='#111a3e',
+                        font=base_font, padding=(12, 6))
+        style.map('WorkspacePrimary.TButton', background=[('disabled', '#303a4b'), ('active', '#c4cdff')],
+                  foreground=[('disabled', '#aab5c9')])
         style.configure('Header.TLabel', font=big_font, foreground='#2b579a')
         style.configure('Sub.TLabel', font=small_font, foreground='#555555')
         style.configure('Desc.TLabel', font=small_font, foreground='#4a4a4a')
@@ -4704,19 +4860,19 @@ def select_paths_gui(on_process=None) -> tuple:
     root.bind('<F11>', lambda e: toggle_fullscreen())
 
     # 标题区（深蓝现代风格）
-    root.configure(bg='#f5f7fa')
+    root.configure(bg='#11151d')
     header = tk.Frame(root, bg='#1e3a5f')
     header.pack(fill='x')
     # fill='x' 必须有：否则标题行收缩到内容宽度，右侧按钮会挤在标题旁边而不是贴窗口右缘
     title_row = tk.Frame(header, bg='#1e3a5f')
     title_row.pack(fill='x', pady=(10, 2))
-    tk.Label(title_row, text="Photo Watermark", font=big_font,
-             bg='#1e3a5f', fg='#ffffff').pack(side='left', padx=(24, 0))
-    tk.Label(title_row, text="· 照片水印", font=big_font,
-             bg='#1e3a5f', fg='#a9c6ea').pack(side='left')
-    ver_badge = tk.Label(title_row, text=VERSION, font=small_font,
-                         bg='#2e5a8f', fg='#d9e7f6', padx=6, pady=1)
-    ver_badge.pack(side='left', padx=(10, 0))
+    tk.Label(title_row, text='照片水印', font=big_font,
+             bg='#1e3a5f', fg='#ffffff').pack(side='left', padx=(16, 0))
+    tk.Label(title_row, text=VERSION, font=small_font,
+             bg='#1e3a5f', fg='#a9c6ea').pack(side='left', padx=(10, 0))
+    btn_start = ttk.Button(title_row, text='开始处理', command=confirm_start,
+                           style='WorkspacePrimary.TButton', state='disabled')
+    btn_start.pack(side='right', padx=(10, 14))
     # 设置：实体按钮（深蓝底上更醒目）
     btn_settings = tk.Button(title_row, text="⚙ 设置", font=base_font,
                              bg='#3d6ea8', fg='#ffffff', activebackground='#4a80bf',
@@ -4758,48 +4914,53 @@ def select_paths_gui(on_process=None) -> tuple:
                          cursor='hand2', padx=16, pady=5,
                          command=toggle_fullscreen)
     btn_full.pack(side='right')
-    # 副标题与 GitHub 链接合并一行，压缩头部高度（全屏时不至于占一大条竖向空间）
-    sub_row = tk.Frame(header, bg='#1e3a5f')
-    sub_row.pack(pady=(2, 6))
-    tk.Label(sub_row, text="给相机照片添加拍摄参数水印边框 · 自动识别品牌Logo", font=small_font,
-             bg='#1e3a5f', fg='#9db4d0').pack(side='left')
-    gh_lb = tk.Label(sub_row, text="GitHub 主页（源码/更新/反馈）", font=small_font,
-                     bg='#1e3a5f', fg='#bcd0ea', cursor='hand2')
-    gh_lb.pack(side='left', padx=(14, 0))
-    gh_lb.bind('<Button-1>', lambda e: webbrowser.open(PROJECT_URL))
+    github = tk.Label(title_row, text='GitHub', bg='#1e3a5f', fg='#bcd0ea',
+                      cursor='hand2', padx=10, font=small_font)
+    github.pack(side='right')
+    github.bind('<Button-1>', lambda _: webbrowser.open(PROJECT_URL))
     tk.Frame(header, height=2, bg='#2e5a8f').pack(fill='x')
-
-    frame = tk.Frame(root, padx=24, pady=16, bg='#f5f7fa')
+    frame = tk.Frame(root, padx=10, pady=10, bg='#11151d')
     frame.pack(fill='both', expand=True)
-    # 左列保持内容自然宽度，右列（预览面板）吃满剩余空间；行方向吃满高度
     frame.rowconfigure(0, weight=1)
-    frame.columnconfigure(0, weight=0)
     frame.columnconfigure(1, weight=1)
 
-    # 左列：样式 + 照片选择 + 按钮
-    left_col = tk.Frame(frame, bg='#f5f7fa')
-    left_col.grid(row=0, column=0, sticky='nsew')
-    # 富余高度给底部按钮行（row 3 钉底）：照片卡片保持自然高度，拖放框不再
-    # 随窗口撑成巨大空框；卡片与按钮之间留背景空白，视觉更干净
-    left_col.rowconfigure(3, weight=1)
+    from preview_strip import PreviewStrip
 
-    # 样式选择区
-    sf = ttk.LabelFrame(left_col, text=" 水印样式（可多选） ", padding=12)
-    sf.grid(row=0, column=0, sticky='ew', pady=(0, 10))
-    style_columns = 3 if compact_ui else 2
-    for i, (key, label, desc) in enumerate(styles):
-        row, col = divmod(i, style_columns)
-        cell = ttk.Frame(sf)
-        cell.grid(row=row, column=col, sticky='w', padx=(0, 12 if compact_ui else 32), pady=5)
-        checkbox = ttk.Checkbutton(cell, text=label, variable=style_vars[key])
-        checkbox.pack(anchor='w')
-        if compact_ui:
-            ToolTip(checkbox, desc)
-        else:
-            ttk.Label(cell, text=desc, style='Desc.TLabel', wraplength=260).pack(
-                anchor='w', padx=(22, 0), pady=(1, 0))
-        # 勾选变化 → 即时刷新预览
+    left_col = ttk.Frame(frame, style='Workspace.TFrame', padding=8)
+    left_col.grid(row=0, column=0, sticky='nsew', padx=(0, 8))
+    count_photos = tk.StringVar(value='照片')
+    ttk.Label(left_col, textvariable=count_photos, style='Workspace.TLabel',
+              font=base_font).pack(anchor='w', pady=(3, 8))
+    pick_row = ttk.Frame(left_col, style='Workspace.TFrame')
+    pick_row.pack(fill='x')
+    btn_files = ttk.Button(pick_row, text='选择照片（可多选）', command=pick_files, style='Workspace.TButton')
+    btn_files.pack(fill='x')
+    btn_folder = ttk.Button(pick_row, text='选择文件夹（批量处理）', command=pick_folder, style='Workspace.TButton')
+    btn_folder.pack(fill='x', pady=(5, 8))
+    photo_strip = PreviewStrip(left_col, update_preview_photo, vertical=True)
+    photo_strip.pack(fill='both', expand=True)
+    ttk.Label(left_col, text='可拖入照片或文件夹', style='Workspace.TLabel').pack(anchor='w', pady=(6, 2))
+
+    dock = ttk.Notebook(frame, style='Workspace.TNotebook')
+    dock.grid(row=0, column=2, sticky='nsew', padx=(8, 0))
+    style_tab = ttk.Frame(dock, padding=9, style='Workspace.TFrame')
+    text_tab = ttk.Frame(dock, padding=9, style='Workspace.TFrame')
+    grade_tab = ttk.Frame(dock, padding=9, style='Workspace.TFrame')
+    for pane, label in ((style_tab, '样式'), (text_tab, '文字'), (grade_tab, '调色')):
+        dock.add(pane, text=label)
+
+    ttk.Label(style_tab, text='水印样式（可多选）', style='Workspace.TLabel',
+              font=base_font).pack(anchor='w', pady=(2, 7))
+    for key, label, desc in styles:
+        checkbox = ttk.Checkbutton(style_tab, text=label, variable=style_vars[key], style='Workspace.TCheckbutton')
+        checkbox.pack(anchor='w', pady=4)
+        ToolTip(checkbox, desc)
         style_vars[key].trace_add('write', lambda *a: on_style_changed())
+    ttk.Label(style_tab, text='品牌 Logo（本次）', style='Workspace.TLabel').pack(anchor='w', pady=(15, 4))
+    brand_cb = ttk.Combobox(style_tab, textvariable=brand_var, style='Workspace.TCombobox',
+                            values=[n for n, _ in BRAND_OPTIONS], state='readonly')
+    brand_cb.pack(fill='x')
+    brand_var.trace_add('write', lambda *a: refresh_main_preview())
 
     # 调色模板（只作用于照片本体；「原图」=关闭）
     from quick_grade_panel import QuickGradePanel
@@ -4849,7 +5010,7 @@ def select_paths_gui(on_process=None) -> tuple:
         _persist_quick_grade()
         quick_state['pending'] = None
         GRADE_TEMPLATE = name
-        quick_grade.load(GRADE_TEMPLATES.get(name))
+        load_grade_panels()
         refresh_main_preview()
         update_ini_value('基础设置', '调色模板', name)
 
@@ -4865,113 +5026,221 @@ def select_paths_gui(on_process=None) -> tuple:
     def _persist_grade_strength(_e=None):
         update_ini_value('基础设置', '调色强度', str(GRADE_STRENGTH))
 
-    gf = ttk.LabelFrame(left_col, text=" 调色模板 ", padding=10)
-    gf.grid(row=1, column=0, sticky='ew', pady=(0, 10))
-    grade_row = ttk.Frame(gf)
-    grade_row.pack(fill='x')
-    ttk.Label(grade_row, text="模板:").pack(side='left')
+    grade_row = ttk.Frame(grade_tab, style='Workspace.TFrame')
+    grade_row.pack(fill='x', pady=(2, 6))
+    ttk.Label(grade_row, text='模板', style='Workspace.TLabel').pack(side='left')
     grade_var_local = tk.StringVar(value=GRADE_TEMPLATE or color_grade.OFF_TEMPLATE)
-    grade_cb = ttk.Combobox(grade_row, textvariable=grade_var_local,
-                            values=color_grade.template_names(GRADE_TEMPLATES),
-                            state='readonly', width=10)
-    grade_cb.pack(side='left', padx=(4, 8))
-    ttk.Label(grade_row, text="强度:").pack(side='left')
+    grade_cb = ttk.Combobox(grade_row, textvariable=grade_var_local, style='Workspace.TCombobox',
+                            values=color_grade.template_names(GRADE_TEMPLATES), state='readonly', width=15)
+    grade_cb.pack(side='right', expand=True, fill='x', padx=(8, 0))
+    strength_row = ttk.Frame(grade_tab, style='Workspace.TFrame')
+    strength_row.pack(fill='x', pady=(2, 6))
+    ttk.Label(strength_row, text='强度', style='Workspace.TLabel').pack(side='left')
     grade_sv = tk.IntVar(value=GRADE_STRENGTH)
-    grade_sc = ttk.Scale(grade_row, from_=0, to=100, variable=grade_sv, length=64 if compact_ui else 90,
-                         command=_on_grade_strength)
-    grade_sc.pack(side='left', padx=(4, 6))
-    grade_lb = ttk.Label(grade_row, text=f"{GRADE_STRENGTH}", width=3)
-    grade_lb.pack(side='left')
+    grade_sc = ttk.Scale(strength_row, from_=0, to=100, variable=grade_sv, length=120,
+                         command=_on_grade_strength, style='Workspace.TScale')
+    grade_sc.pack(side='left', fill='x', expand=True, padx=(8, 5))
+    grade_lb = ttk.Label(strength_row, text=str(GRADE_STRENGTH), width=3, style='Workspace.TLabel')
+    grade_lb.pack(side='right')
     grade_sc.bind('<ButtonRelease-1>', _persist_grade_strength)
-    btn_advanced = ttk.Button(grade_row, text="高级调色", command=lambda: open_settings(show_grade=True))
-    btn_advanced.pack(side='left', padx=(4, 0))
-    quick_grade = QuickGradePanel(gf, _on_quick_grade, _persist_quick_grade)
+    grade_tools = ttk.Notebook(grade_tab, style='Workspace.TNotebook')
+    grade_tools.pack(fill='x', pady=(6, 8))
+    light_tab = ttk.Frame(grade_tools, style='Workspace.TFrame', padding=7)
+    mix_tab = ttk.Frame(grade_tools, style='Workspace.TFrame', padding=7)
+    grade_tools.add(light_tab, text='光线')
+    grade_tools.add(mix_tab, text='分颜色')
+    light_fields = tuple(field for field in color_grade.PARAM_DEFS
+                         if field[1] in {'exposure', 'contrast', 'highlights', 'shadows', 'whites',
+                                         'blacks', 'brightness', 'saturation', 'temp'})
+    quick_grade = QuickGradePanel(light_tab, _on_quick_grade, _persist_quick_grade, stack=True,
+                                  fields=light_fields,
+                                  style_prefix='Workspace.')
+    quick_grade.pack(fill='x', pady=(7, 12))
     quick_grade.load(GRADE_TEMPLATES.get(GRADE_TEMPLATE))
     grade_var_local.trace_add('write', _on_grade_template)
+    band_var = tk.StringVar(value=color_grade.COLOR_BANDS[0][1])
+    band_picker = ttk.Combobox(mix_tab, textvariable=band_var, state='readonly',
+                               values=[label for _, label, *_ in color_grade.COLOR_BANDS],
+                               style='Workspace.TCombobox')
+    band_picker.pack(fill='x', pady=(2, 5))
+    mix_panels = {}
+    for band, band_label, *_ in color_grade.COLOR_BANDS:
+        fields = [(label, f'{band}_{axis}', 0., -1., 1.) for axis, label in color_grade.COLOR_AXES]
+        mix_panels[band_label] = QuickGradePanel(mix_tab, _on_quick_grade, _persist_quick_grade,
+                                                stack=True, style_prefix='Workspace.', fields=fields)
 
-    def toggle_quick_grade():
-        if quick_grade.winfo_manager():
-            _persist_quick_grade()
-            quick_grade.pack_forget()
-            btn_quick_grade.configure(text='快捷调色')
-        else:
-            quick_grade.pack(fill='x', pady=(8, 0))
-            btn_quick_grade.configure(text='收起调色')
+    def load_grade_panels():
+        params = GRADE_TEMPLATES.get(GRADE_TEMPLATE)
+        quick_grade.load(params)
+        for label, panel in mix_panels.items():
+            if label == band_var.get():
+                panel.load(params)
+                panel.pack(fill='x')
+            else:
+                panel.pack_forget()
 
-    btn_quick_grade = ttk.Button(grade_row, text='快捷调色', command=toggle_quick_grade)
-    btn_quick_grade.pack(side='left', padx=(4, 0), before=btn_advanced)
+    band_picker.bind('<<ComboboxSelected>>', lambda _: load_grade_panels())
+    load_grade_panels()
+    btn_advanced = ttk.Button(grade_tab, text='高级调色', command=lambda: open_settings(show_grade=True),
+                              style='Workspace.TButton')
+    btn_advanced.pack(fill='x')
 
-    # 照片选择区
-    pf = ttk.LabelFrame(left_col, text=" 选择要处理的照片 ", padding=10)
-    pf.grid(row=2, column=0, sticky='nsew', pady=(0, 10))
-    btns_row = ttk.Frame(pf)
-    btns_row.pack(fill='x')
-    btn_files = ttk.Button(btns_row, text="选择照片（可多选）", command=pick_files,
-                           style='Primary.TButton')
-    btn_files.pack(side='left', padx=6)
-    btn_folder = ttk.Button(btns_row, text="选择文件夹（批量处理）", command=pick_folder,
-                            style='Primary.TButton')
-    btn_folder.pack(side='left', padx=6)
-    ttk.Button(btns_row, text="查看EXIF", command=lambda: open_exif_viewer(),
-               style='Normal.TButton').pack(side='left', padx=6)
-    # 品牌Logo行（本次处理强制指定，自动=按EXIF识别）
-    brand_row = ttk.Frame(pf)
-    brand_row.pack(fill='x', pady=(8, 0))
-    ttk.Label(brand_row, text="品牌Logo(本次):").pack(side='left', padx=(6, 4))
-    brand_cb = ttk.Combobox(brand_row, textvariable=brand_var,
-                            values=[n for n, _ in BRAND_OPTIONS],
-                            state='readonly', width=14)
-    brand_cb.pack(side='left')
-    brand_var.trace_add('write', lambda *a: refresh_main_preview())
-    ttk.Label(brand_row, text="（本次处理强制，自动=按EXIF识别）",
-              style='Desc.TLabel').pack(side='left', padx=8)
-    # 拖放热区：虚线框固定高度，显示状态提示（也是拖放目标）。
-    # 不再随窗口拉高撑成巨大空框（原来 pack(expand=True) 会吸走整列富余高度）；
-    # 富余高度交给底部按钮行（见下方 rowconfigure），卡片与按钮之间留背景空白
-    dz = tk.Canvas(pf, bg='#fafbfd', highlightthickness=1, highlightbackground='#c3cddd',
-                   bd=0, height=90)
-    dz.pack(fill='x', padx=4, pady=(10, 2))
+    local_position = tk.BooleanVar()
 
-    def _redraw_dz(event=None):
-        dz.delete('all')
-        w = dz.winfo_width()
-        h = dz.winfo_height()
-        if w > 24 and h > 24:
-            dz.create_rectangle(8, 8, w - 8, h - 8, dash=(6, 4), outline='#9fb0cc', width=1)
-            dz.create_text(w // 2, h // 2, text=status_var.get(), fill='#6a7a94',
-                           font=small_font, width=w - 24, justify='center')
+    def choose_scope(local):
+        if local and not result['paths']:
+            local_position.set(False)
+            return
+        if not local and pv_state['photo'] and photo_positions:
+            photo_positions.pop(photo_edit_key(pv_state['photo']), None)
+        refresh_main_preview()
 
-    dz.bind('<Configure>', _redraw_dz)
-    status_var.trace_add('write', lambda *a: _redraw_dz())
+    text_vars = {}
+    signature_value = tk.StringVar(value=DEFAULT_TEXT)
 
-    # 底部按钮
-    btm = ttk.Frame(left_col)
-    btm.grid(row=3, column=0, sticky='sew')
-    # 常用输出规格紧挨批量处理按钮。
-    btn_start = ttk.Button(btm, text="开始处理", command=confirm_start,
-                           style='Primary.TButton', state='disabled')
-    btn_start.pack(side='right', padx=(0, 6))
-    btn_output = ttk.Button(btm, text=output_label(), command=lambda: open_settings(focus='output'))
-    btn_output.pack(side='right', padx=(0, 6))
-    btn_cancel = ttk.Button(btm, text="取消", command=close_main, style='Normal.TButton')
-    btn_cancel.pack(side='right')
+    def save_signature(_event=None):
+        if update_ini_value('基础设置', '自定义文字', signature_value.get()):
+            text_vars['saved'] = signature_value.get()
 
-    # 右列：实时预览面板（全部视图 2 列网格 / 单个视图大图）
-    pv_panel = ttk.LabelFrame(frame, text=" 实时预览 ", padding=10)
-    pv_panel.grid(row=0, column=1, sticky='nsew', padx=(14, 0))
+    def edit_signature(*_args):
+        global DEFAULT_TEXT
+        DEFAULT_TEXT = signature_value.get()
+        refresh_main_preview()
+
+    ttk.Label(text_tab, text='签名', style='Workspace.TLabel', font=base_font).pack(anchor='w', pady=(2, 4))
+    signature_entry = ttk.Entry(text_tab, textvariable=signature_value, style='Workspace.TEntry')
+    signature_entry.pack(fill='x', pady=(0, 10))
+    text_vars['saved'] = signature_value.get()
+    signature_value.trace_add('write', edit_signature)
+    signature_entry.bind('<FocusOut>', lambda event: save_signature(event)
+                         if text_vars['saved'] != signature_value.get() else None)
+    signature_entry.bind('<Return>', save_signature)
+    name_for_font = dict(signature_fonts.font_choices())
+    font_for_name = {label: name for name, label in name_for_font.items()}
+    font_value = tk.StringVar(value=name_for_font.get(SIGNATURE_FONT, '跟随全局字体'))
+
+    def edit_font(_event):
+        global SIGNATURE_FONT
+        SIGNATURE_FONT = font_for_name[font_value.get()]
+        update_ini_value('基础设置', '签名字体', SIGNATURE_FONT)
+        refresh_main_preview()
+
+    ttk.Label(text_tab, text='签名字体', style='Workspace.TLabel').pack(anchor='w', pady=(0, 4))
+    font_cb = ttk.Combobox(text_tab, style='Workspace.TCombobox', textvariable=font_value,
+                           values=tuple(font_for_name), state='readonly', width=22)
+    font_cb.pack(fill='x', pady=(0, 14))
+    font_cb.bind('<<ComboboxSelected>>', edit_font)
+    ttk.Label(text_tab, text='位置', style='Workspace.TLabel', font=base_font).pack(anchor='w')
+    scope_buttons = []
+    for label, value in (('跟随整批', False), ('仅调整这张', True)):
+        choice = ttk.Radiobutton(text_tab, text=label, variable=local_position, value=value,
+                                 command=lambda local=value: choose_scope(local), style='Workspace.TRadiobutton')
+        choice.pack(anchor='w')
+        scope_buttons.append(choice)
+    positions_grid = ttk.Frame(text_tab, style='Workspace.TFrame')
+    positions_grid.pack(fill='x', pady=(5, 7))
+    position_buttons = []
+    for i, (anchor, label) in enumerate(POSITION_LABELS.items()):
+        button = ttk.Button(positions_grid, text=label, width=5, style='Workspace.TButton',
+                            command=lambda anchor=anchor: _set_watermark_position(anchor))
+        button.grid(row=i//3, column=i%3, sticky='ew', padx=2, pady=2)
+        positions_grid.columnconfigure(i%3, weight=1)
+        position_buttons.append(button)
+    ttk.Label(text_tab, text='单图可拖动半透明和艺术字体，Ctrl+Z 撤销。',
+              style='Workspace.TLabel', wraplength=225).pack(anchor='w', pady=(2, 8))
+    ttk.Label(text_tab, text='外观', style='Workspace.TLabel', font=base_font).pack(anchor='w', pady=(5, 4))
+    color_value = tk.StringVar()
+    size_value = tk.DoubleVar()
+    opacity_value = tk.DoubleVar()
+    palette = {'白色': (255, 255, 255), '黑色': (0, 0, 0), '象牙白': (255, 241, 214), '暖金色': (246, 199, 106)}
+    color_cb = ttk.Combobox(text_tab, style='Workspace.TCombobox', textvariable=color_value,
+                            values=tuple(palette), state='readonly')
+    color_cb.pack(fill='x')
+
+    def look_settings():
+        if pv_state['single_style'] == 'art':
+            return '艺术字体', ART_TEXT_COLOR, ART_FONT_RATIO, ART_OPACITY
+        return '半透明水印', TRANSPARENT_TEXT_COLOR, TRANSPARENT_FONT_RATIO, TRANSPARENT_OPACITY
+
+    def sync_appearance():
+        _, color, size, opacity = look_settings()
+        color_value.set(next((label for label, rgb in palette.items() if rgb == color), color_to_name(color)))
+        size_value.set(size * 1000)
+        opacity_value.set(opacity)
+        enabled = pv_state['single_style'] in ('art', 'transparent')
+        color_cb.configure(state='readonly' if enabled else 'disabled')
+        for widget in (*look_sliders, *position_buttons):
+            widget.state(['!disabled' if enabled else 'disabled'])
+
+    def edit_look(key):
+        global ART_TEXT_COLOR, ART_FONT_RATIO, ART_OPACITY
+        global TRANSPARENT_TEXT_COLOR, TRANSPARENT_FONT_RATIO, TRANSPARENT_OPACITY
+        if processing or pv_state['single_style'] not in ('art', 'transparent'):
+            return
+        section, _, _, _ = look_settings()
+        if key == '文字颜色' and color_value.get() in palette:
+            chosen = palette[color_value.get()]
+            if section == '艺术字体':
+                ART_TEXT_COLOR = chosen
+            else:
+                TRANSPARENT_TEXT_COLOR = chosen
+            update_ini_value(section, key, ','.join(map(str, chosen)))
+        elif key == '字体大小':
+            size = size_value.get() / 1000
+            if section == '艺术字体':
+                ART_FONT_RATIO = size
+            else:
+                TRANSPARENT_FONT_RATIO = size
+        elif key == '不透明度':
+            if section == '艺术字体':
+                ART_OPACITY = round(opacity_value.get())
+            else:
+                TRANSPARENT_OPACITY = round(opacity_value.get())
+        refresh_main_preview()
+
+    color_cb.bind('<<ComboboxSelected>>', lambda _: edit_look('文字颜色'))
+    look_sliders = []
+    for caption, key, var, low, high in (('字号', '字体大小', size_value, 8, 80),
+                                         ('不透明度', '不透明度', opacity_value, 0, 255)):
+        ttk.Label(text_tab, text=caption, style='Workspace.TLabel').pack(anchor='w', pady=(6, 0))
+        slider = ttk.Scale(text_tab, from_=low, to=high, variable=var, style='Workspace.TScale',
+                           command=lambda _, key=key: edit_look(key))
+        slider.pack(fill='x')
+        slider.bind('<ButtonRelease-1>', lambda _, key=key: update_ini_value(
+            look_settings()[0], '透明度' if key == '不透明度' and look_settings()[0] == '半透明水印' else key,
+            str(look_settings()[2 if key == '字体大小' else 3])))
+        look_sliders.append(slider)
+
+    status_row = ttk.Frame(root, style='Workspace.TFrame', padding=(10, 4))
+    status_row.pack(side='bottom', fill='x', before=frame)
+    ttk.Label(status_row, textvariable=status_var, style='Workspace.TLabel').pack(side='left')
+    btn_output = ttk.Button(status_row, text=output_label(), command=lambda: open_settings(focus='output'),
+                            style='Workspace.TButton')
+    btn_output.pack(side='right')
+    btn_cancel = ttk.Button(status_row, text='取消', command=close_main, style='Workspace.TButton')
+    btn_cancel.pack(side='right', padx=6)
+
+    # 中央大图与对比视图
+    pv_panel = ttk.Frame(frame, style='Workspace.TFrame', padding=8)
+    pv_panel.grid(row=0, column=1, sticky='nsew')
     # 视图切换（默认全部视图）+ 全屏按钮
     pv_view_var = tk.StringVar(value='全部视图')
-    view_row = ttk.Frame(pv_panel)
+    view_row = ttk.Frame(pv_panel, style='Workspace.TFrame')
     view_row.pack(fill='x', pady=(0, 6))
     ttk.Radiobutton(view_row, text="全部视图", variable=pv_view_var, value='全部视图',
-                    command=lambda: set_view('all')).pack(side='left', padx=(0, 12))
+                    command=lambda: set_view('all'), style='Workspace.TRadiobutton').pack(side='left', padx=(0, 12))
     ttk.Radiobutton(view_row, text="单个视图", variable=pv_view_var, value='单个视图',
-                    command=lambda: set_view('single')).pack(side='left')
-    btn_adjust = ttk.Button(view_row, text="调整样式", command=adjust_style)
+                    command=lambda: set_view('single'), style='Workspace.TRadiobutton').pack(side='left')
+    ttk.Radiobutton(view_row, text='原图对比', variable=pv_view_var, value='原图对比',
+                    command=lambda: set_view('compare'), style='Workspace.TRadiobutton').pack(side='left', padx=6)
+    btn_quick_grade = ttk.Button(view_row, text='快捷调色', command=lambda: dock.select(grade_tab),
+                                 style='Workspace.TButton')
+    btn_quick_grade.pack(side='left', padx=4)
+    btn_adjust = ttk.Button(view_row, text="调整样式", command=adjust_style, style='Workspace.TButton')
     btn_adjust.pack(side='left', padx=(8, 0))
-    ttk.Button(view_row, text="⛶ 全屏", command=open_fullscreen, width=6).pack(
+    ttk.Button(view_row, text="⛶ 全屏", command=open_fullscreen, width=6, style='Workspace.TButton').pack(
         side='right')
-    peek = ttk.Button(view_row, text="按住看原图")
+    peek = ttk.Button(view_row, text="按住看原图", style='Workspace.TButton')
     peek.pack(side='right', padx=(0, 5))
 
     def change_original(enabled):
@@ -4983,12 +5252,18 @@ def select_paths_gui(on_process=None) -> tuple:
     peek.bind('<ButtonRelease-1>', lambda _: change_original(False))
     peek.bind('<Leave>', lambda _: change_original(False))
 
-    from preview_strip import PreviewStrip
-    pv_footer = ttk.Frame(pv_panel)
+    pv_footer = ttk.Frame(pv_panel, style='Workspace.TFrame')
     pv_footer.pack(side='bottom', fill='x')
-    pv_note = ttk.Label(pv_footer, textvariable=pv_note_var, style='Desc.TLabel')
+    pv_note = ttk.Label(pv_footer, textvariable=pv_note_var, style='Workspace.TLabel')
     pv_note.pack(anchor='w', pady=(6, 0))
-    photo_strip = PreviewStrip(pv_footer, update_preview_photo)
+    pv_compare_frame = ttk.Frame(pv_panel, style='Workspace.TFrame')
+    pv_compare_frame.rowconfigure(1, weight=1)
+    pv_compare_frame.columnconfigure((0, 1), weight=1, uniform='compare')
+    pv_compare_before = tk.Label(pv_compare_frame, bg='#0b1018')
+    pv_compare_after = tk.Label(pv_compare_frame, bg='#0b1018')
+    for col, (label, image) in enumerate((('原图', pv_compare_before), ('调整后', pv_compare_after))):
+        ttk.Label(pv_compare_frame, text=label, style='Workspace.TLabel').grid(row=0, column=col, pady=(4, 8))
+        image.grid(row=1, column=col, sticky='nsew', padx=4)
 
     # ---- 全部视图：网格（只排已勾选样式；画布高度自适应，屏幕放不下时才缩小）----
     # 实测固定占用：标题栏+头部+面板到网格顶 ≈259px，每行图注/边距 ≈43px，底部 ≈10px。
@@ -5001,15 +5276,15 @@ def select_paths_gui(on_process=None) -> tuple:
     target_h = max(620, min(root.winfo_screenheight() - 40, full_h))
     pv_grid_canvas_h = max(100, min(210, (target_h - 259) // _rows0 - 43))
     pv_grid_canvas_w = 320
-    pv_grid_frame = tk.Frame(pv_panel, bg='#f5f7fa')
+    pv_grid_frame = tk.Frame(pv_panel, bg='#181e29')
     pv_grid_frame.pack()
     _cell_frames = {}                      # style -> 格子 Frame（建一次，重排复用）
     for key, label, desc in styles:
-        _cell = ttk.Frame(pv_grid_frame)
-        _cv = tk.Canvas(_cell, width=pv_grid_canvas_w, height=pv_grid_canvas_h, bg='#f5f6f8',
-                        highlightthickness=1, highlightbackground='#d5dce8', bd=0)
+        _cell = ttk.Frame(pv_grid_frame, style='Workspace.TFrame')
+        _cv = tk.Canvas(_cell, width=pv_grid_canvas_w, height=pv_grid_canvas_h, bg='#0b1018',
+                        highlightthickness=1, highlightbackground='#303a4b', bd=0)
         _cv.pack()
-        _cap = ttk.Label(_cell, text=label, anchor='center')
+        _cap = ttk.Label(_cell, text=label, anchor='center', style='Workspace.TLabel')
         _cap.pack(fill='x')
         pv_cells[key] = (_cv, _cap)
         pv_img_ids[key] = _cv.create_image(160, pv_grid_canvas_h // 2, image='')
@@ -5065,7 +5340,9 @@ def select_paths_gui(on_process=None) -> tuple:
         ph = pv_panel.winfo_height() - photo_strip.reserved_height
         if pw <= 1 or ph <= 1:
             return
-        if pv_state['view'] != 'all':
+        if pv_state['view'] == 'compare':
+            return
+        if pv_state['view'] == 'single':
             # 单个视图：减去视图切换行、样式下拉行、底部说明与边距
             new_w = max(320, pw - 30)
             new_h = max(200, ph - 115)
@@ -5112,31 +5389,34 @@ def select_paths_gui(on_process=None) -> tuple:
     pv_panel.bind('<Configure>', _fit_preview_to_window)
 
     # ---- 单个视图：大图 + 样式下拉 ----
-    pv_single_frame = tk.Frame(pv_panel)
-    _single_top = ttk.Frame(pv_single_frame)
+    pv_single_frame = tk.Frame(pv_panel, bg='#181e29')
+    _single_top = ttk.Frame(pv_single_frame, style='Workspace.TFrame')
     _single_top.pack(fill='x', pady=(0, 6))
-    ttk.Label(_single_top, text="样式:").pack(side='left', padx=(0, 4))
+    ttk.Label(_single_top, text="样式", style='Workspace.TLabel').pack(side='left', padx=(0, 4))
     pv_single_name = tk.StringVar(value='')
     pv_single_cb = ttk.Combobox(_single_top, textvariable=pv_single_name,
-                                state='readonly', width=12)
+                                state='readonly', width=12, style='Workspace.TCombobox')
     pv_single_cb.pack(side='left')
     pv_single_cb.bind(
         '<<ComboboxSelected>>',
         lambda e: (pv_state.update(single_style=_style_code_single.get(pv_single_name.get(), '')),
-                   refresh_main_preview()),
+                   sync_appearance(), refresh_main_preview()),
     )
-    watermark_hint = ttk.Label(_single_top, text='拖动水印 · 应用到同批', style='Desc.TLabel')
-    btn_reset_position = ttk.Button(_single_top, text='恢复右下',
-                                    command=lambda: _set_watermark_position('bottom-right'))
+    watermark_hint = ttk.Label(_single_top, text='拖动水印 · 应用到同批', style='Workspace.TLabel')
+    btn_reset_position = ttk.Button(_single_top, text='恢复右下', style='Workspace.TButton',
+                                    command=lambda: _set_watermark_position(
+                                        '' if pv_state['single_style'] == 'art' else 'bottom-right'))
     _style_code_single = {lbl: k for k, lbl, _ in styles}
-    pv_single_cv = tk.Canvas(pv_single_frame, width=620, height=560, bg='#f5f6f8',
-                             highlightthickness=1, highlightbackground='#d5dce8', bd=0)
+    pv_single_cv = tk.Canvas(pv_single_frame, width=620, height=560, bg='#0b1018',
+                             highlightthickness=1, highlightbackground='#303a4b', bd=0)
     pv_single_cv.pack()
     pv_single_img_id = pv_single_cv.create_image(310, 280, image='')
     pv_single_cv.bind('<ButtonPress-1>', _start_watermark_drag)
     pv_single_cv.bind('<B1-Motion>', _move_watermark_drag)
     pv_single_cv.bind('<ButtonRelease-1>', _finish_watermark_drag)
     pv_single_cv.bind('<Escape>', _cancel_watermark_drag)
+    pv_single_cv.bind('<Control-z>', undo_watermark_position)
+    dock.bind('<<NotebookTabChanged>>', lambda _: refresh_main_preview())
 
     # 初始化预览视图（只勾了一种样式 → 自动单个视图）并首次渲染
     _sync_single_style()
@@ -5591,10 +5871,10 @@ def main():
         if args.position is not None:
             TRANSPARENT_POSITION = parse_position(args.position)
 
-        def process_selection(paths, style, brand):
+        def process_selection(paths, style, brand, *, photo_positions):
             single = Path(paths[0]) if len(paths) == 1 else None
             files, dirs = (None, None) if single else split_selected_paths(paths)
-            options = dict(kwargs, logo_path=brand or args.logo, explicit_style=True)
+            options = dict(kwargs, logo_path=brand or args.logo, explicit_style=True, photo_positions=photo_positions)
             options.pop('position', None)  # 图形界面预览与导出共用最新位置
             message, _ = _process_photo_paths(
                 single, files, dirs, style, DEFAULT_TEXT if args.text is None else args.text,
@@ -5603,7 +5883,7 @@ def main():
             return message
 
         try:
-            select_paths_gui(on_process=process_selection)
+            select_paths_gui(on_export=process_selection)
         except ImportError:
             print("错误: 未指定输入路径，请通过命令行参数或在 水印设置.ini 中设置「默认输入路径」")
             sys.exit(1)
