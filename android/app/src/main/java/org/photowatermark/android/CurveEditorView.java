@@ -12,6 +12,8 @@ import android.view.ViewConfiguration;
 // 曲线视图通过代码创建，构造时绑定编辑回调。
 @SuppressLint("ViewConstructor")
 final class CurveEditorView extends View {
+    private final EditorAppearance.Palette colors;
+
     interface Listener {
         void started();
         void changed(ToneCurves.Curve curve);
@@ -24,15 +26,17 @@ final class CurveEditorView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float touchSlop;
     private ToneCurves.Curve curve = ToneCurves.Curve.IDENTITY;
-    private int color = MainActivity.ACCENT;
+    private int color;
     private int selected = -1;
     private int pointer = MotionEvent.INVALID_POINTER_ID;
     private boolean moved;
     private float downX;
     private float downY;
 
-    CurveEditorView(Context context, Listener listener) {
+    CurveEditorView(Context context, EditorAppearance.Palette colors, Listener listener) {
         super(context);
+        this.colors = colors;
+        color = colors.accent;
         this.listener = listener;
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         setContentDescription("RGB 点曲线");
@@ -64,7 +68,7 @@ final class CurveEditorView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         if (plot.isEmpty()) return;
-        paint.setColor(MainActivity.BORDER);
+        paint.setColor(colors.border);
         paint.setStrokeWidth(dp(1));
         for (int i = 0; i <= 4; i++) {
             float x = plot.left + plot.width() * i / 4;
@@ -72,7 +76,7 @@ final class CurveEditorView extends View {
             canvas.drawLine(x, plot.top, x, plot.bottom, paint);
             canvas.drawLine(plot.left, y, plot.right, y, paint);
         }
-        paint.setColor(MainActivity.MUTED);
+        paint.setColor(colors.muted);
         canvas.drawLine(plot.left, plot.bottom, plot.right, plot.top, paint);
         paint.setColor(color);
         paint.setStrokeWidth(dp(2));
@@ -86,7 +90,7 @@ final class CurveEditorView extends View {
             float x = atX(point.x()), y = atY(point.y());
             paint.setColor(color);
             canvas.drawCircle(x, y, dp(i == selected ? 6 : 4.5f), paint);
-            paint.setColor(MainActivity.SURFACE);
+            paint.setColor(colors.surface);
             canvas.drawCircle(x, y, dp(i == selected ? 4.5f : 3), paint);
             if (i == selected) {
                 paint.setColor(color);

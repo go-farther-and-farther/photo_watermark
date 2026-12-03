@@ -75,13 +75,14 @@ final class SignaturePresets {
         }
     }
 
-    static void open(Context context, SharedPreferences prefs, Preset current, boolean framed, Consumer<Preset> apply) {
+    static void open(Context context, EditorAppearance.Palette colors, SharedPreferences prefs,
+                     Preset current, boolean framed, Consumer<Preset> apply) {
         Map<String, Preset> presets = read(prefs);
         LinearLayout list = new LinearLayout(context);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(context, 20), dp(context, 8), dp(context, 20), dp(context, 8));
         if (presets.isEmpty()) {
-            list.addView(label(context, "还没有已保存的签名款式", 14, MainActivity.MUTED));
+            list.addView(label(context, "还没有已保存的签名款式", 14, colors.muted));
         }
         ScrollView scroll = new ScrollView(context);
         scroll.addView(list);
@@ -93,9 +94,9 @@ final class SignaturePresets {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(context, 12), dp(context, 4), dp(context, 4), dp(context, 4));
             GradientDrawable border = new GradientDrawable();
-            border.setColor(MainActivity.SURFACE);
+            border.setColor(colors.surface);
             border.setCornerRadius(dp(context, 9));
-            border.setStroke(dp(context, 1), MainActivity.BORDER);
+            border.setStroke(dp(context, 1), colors.border);
             row.setBackground(border);
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
             size.bottomMargin = dp(context, 6);
@@ -103,15 +104,15 @@ final class SignaturePresets {
 
             LinearLayout copy = new LinearLayout(context);
             copy.setOrientation(LinearLayout.VERTICAL);
-            copy.addView(label(context, title, 16, MainActivity.INK));
+            copy.addView(label(context, title, 16, colors.ink));
             String position = framed && !preset.location().onPhotoWithFrame()
                     ? "边框底部" : preset.location().position().label;
             copy.addView(label(context, preset.font().label + " · " + preset.ink().label
-                    + " · " + position, 12, MainActivity.MUTED));
+                    + " · " + position, 12, colors.muted));
             row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
             Button use = new Button(context, null, android.R.attr.borderlessButtonStyle);
             use.setText("套用");
-            use.setTextColor(MainActivity.ACCENT);
+            use.setTextColor(colors.accent);
             use.setContentDescription("套用签名款式：" + title);
             use.setOnClickListener(v -> {
                 apply.accept(preset);

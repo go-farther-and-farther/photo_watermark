@@ -20,16 +20,12 @@ import android.widget.TextView;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
-import static org.photowatermark.android.MainActivity.ACCENT;
-import static org.photowatermark.android.MainActivity.BORDER;
-import static org.photowatermark.android.MainActivity.CANVAS;
-import static org.photowatermark.android.MainActivity.INK;
-import static org.photowatermark.android.MainActivity.MUTED;
-import static org.photowatermark.android.MainActivity.SURFACE;
 
 // 设置页由编辑器创建，关闭时回到原来所在的工具。
 @SuppressLint("ViewConstructor")
 final class SettingsPage extends LinearLayout {
+    private final EditorAppearance.Palette colors;
+
     private record Choice(TextView value, TextView hint) {}
 
     private final Consumer<TonePanelMode> modeChanged;
@@ -47,10 +43,11 @@ final class SettingsPage extends LinearLayout {
     private TonePanelMode mode;
     private ExportOptions options;
 
-    SettingsPage(Context context, TonePanelMode mode, ExportOptions options, DeviceCapability device,
+    SettingsPage(Context context, EditorAppearance.Palette colors, TonePanelMode mode, ExportOptions options, DeviceCapability device,
                  boolean qualityAuto, Runnable onBack, Runnable onAbout, Consumer<TonePanelMode> modeChanged,
-                 Consumer<ExportOptions> exportChanged) {
+                 Consumer<ExportOptions> exportChanged, String themeName, Runnable onAppearance) {
         super(context);
+        this.colors = colors;
         this.mode = mode;
         this.options = options;
         this.device = device;
@@ -58,20 +55,20 @@ final class SettingsPage extends LinearLayout {
         this.modeChanged = modeChanged;
         this.exportChanged = exportChanged;
         setOrientation(VERTICAL);
-        setBackgroundColor(CANVAS);
+        setBackgroundColor(colors.background);
         setAccessibilityPaneTitle("设置");
 
         LinearLayout header = row();
-        header.setBackgroundColor(SURFACE);
+        header.setBackgroundColor(colors.surface);
         back = new Button(context);
         back.setText(R.string.settings_back_glyph);
         back.setTextSize(26);
-        back.setTextColor(INK);
-        back.setBackgroundColor(SURFACE);
+        back.setTextColor(colors.ink);
+        back.setBackgroundColor(colors.surface);
         back.setContentDescription("返回编辑页");
         back.setOnClickListener(view -> onBack.run());
         header.addView(back, new LayoutParams(dp(52), -1));
-        TextView title = text("设置", 18, INK);
+        TextView title = text("设置", 18, colors.ink);
         title.setTypeface(null, Typeface.BOLD);
         title.setGravity(Gravity.CENTER);
         header.addView(title, new LayoutParams(0, -1, 1));
@@ -86,7 +83,11 @@ final class SettingsPage extends LinearLayout {
         content.setPadding(dp(16), dp(12), dp(16), dp(16));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
 
-        heading(content, "编辑", 0);
+        heading(content, "外观", 0);
+        LinearLayout appearance = card(content);
+        choice(appearance, "界面配色", false, onAppearance).value().setText(themeName);
+
+        heading(content, "编辑", 14);
         LinearLayout editing = card(content);
         toneChoice = choice(editing, "调色面板样式", false, this::chooseToneMode);
 
@@ -108,8 +109,8 @@ final class SettingsPage extends LinearLayout {
         divider(qualitySection, 16);
         LinearLayout qualityTitle = row();
         qualityTitle.setPadding(dp(16), 0, dp(16), 0);
-        qualityTitle.addView(text("JPEG 质量", 15, INK), new LayoutParams(0, -2, 1));
-        qualityValue = text("", 14, MUTED);
+        qualityTitle.addView(text("JPEG 质量", 15, colors.ink), new LayoutParams(0, -2, 1));
+        qualityValue = text("", 14, colors.muted);
         qualityTitle.addView(qualityValue, new LayoutParams(-2, -2));
         qualitySection.addView(qualityTitle, new LayoutParams(-1, dp(36)));
         SeekBar quality = new SeekBar(context);
@@ -117,8 +118,8 @@ final class SettingsPage extends LinearLayout {
         quality.setContentDescription("JPEG 质量");
         quality.setMax(50);
         quality.setProgress(Math.max(0, Math.min(50, options.jpegQuality() - 50)));
-        quality.setThumbTintList(ColorStateList.valueOf(ACCENT));
-        quality.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        quality.setThumbTintList(ColorStateList.valueOf(colors.accent));
+        quality.setProgressTintList(ColorStateList.valueOf(colors.accent));
         quality.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 if (fromUser) update(new ExportOptions(SettingsPage.this.options.performance(),
@@ -136,11 +137,15 @@ final class SettingsPage extends LinearLayout {
         LinearLayout exifRow = row();
         exifRow.setPadding(dp(16), dp(12), dp(16), dp(12));
         LinearLayout exifLabels = column();
-        exifLabels.addView(text("保留相机和曝光信息", 15, INK));
-        exifLabels.addView(text("导出照片时去掉定位信息", 12, MUTED));
+        exifLabels.addView(text("保留相机和曝光信息", 15, colors.ink));
+        exifLabels.addView(text("导出照片时去掉定位信息", 12, colors.muted));
         exifRow.addView(exifLabels, new LayoutParams(0, -2, 1));
         Switch keepExif = new Switch(context);
         keepExif.setContentDescription("保留相机和曝光信息");
+        keepExif.setThumbTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},
+                new int[]{}}, new int[]{colors.accent, colors.muted}));
+        keepExif.setTrackTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},
+                new int[]{}}, new int[]{colors.selected, colors.border}));
         keepExif.setChecked(options.keepExif());
         keepExif.setOnCheckedChangeListener((button, checked) -> update(new ExportOptions(
                 this.options.performance(), this.options.resolution(), this.options.format(),
@@ -154,7 +159,7 @@ final class SettingsPage extends LinearLayout {
         LinearLayout about = card(content);
         choice(about, "项目介绍", false, onAbout);
 
-        TextView version = text(context.getString(R.string.app_version, BuildConfig.VERSION_NAME), 12, MUTED);
+        TextView version = text(context.getString(R.string.app_version, BuildConfig.VERSION_NAME), 12, colors.muted);
         version.setPadding(dp(4), dp(18), 0, 0);
         content.addView(version);
         refresh();
@@ -201,8 +206,8 @@ final class SettingsPage extends LinearLayout {
             LinearLayout option = row();
             option.setPadding(dp(12), dp(6), dp(12), dp(6));
             option.setMinimumHeight(dp(58));
-            option.setBackground(new RippleDrawable(ColorStateList.valueOf(0x235345ba),
-                    shape(item == mode ? 0xffebe6fb : SURFACE, 10), null));
+            option.setBackground(new RippleDrawable(ColorStateList.valueOf(colors.ripple),
+                    shape(item == mode ? colors.selected : colors.surface, 10), null));
             option.setContentDescription(item.label);
             RadioButton check = new RadioButton(context);
             check.setChecked(item == mode);
@@ -211,12 +216,12 @@ final class SettingsPage extends LinearLayout {
             check.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             option.addView(check, new LayoutParams(dp(36), -2));
             LinearLayout labels = column();
-            labels.addView(text(item.label, 14, INK));
+            labels.addView(text(item.label, 14, colors.ink));
             labels.addView(text(switch (item) {
                 case PINNED -> "固定在照片下方，分类始终可见";
                 case EXPANDABLE -> "平时收起，向上拖动或点箭头展开";
                 case FULLSCREEN -> "点「调色」打开全屏页面";
-            }, 12, MUTED));
+            }, 12, colors.muted));
             option.addView(labels, new LayoutParams(0, -2, 1));
             option.setOnClickListener(view -> {
                 mode = item;
@@ -242,8 +247,8 @@ final class SettingsPage extends LinearLayout {
             LinearLayout option = row();
             option.setPadding(dp(12), dp(6), dp(12), dp(6));
             option.setMinimumHeight(dp(58));
-            option.setBackground(new RippleDrawable(ColorStateList.valueOf(0x235345ba),
-                    shape(item == options.performance() ? 0xffebe6fb : SURFACE, 10), null));
+            option.setBackground(new RippleDrawable(ColorStateList.valueOf(colors.ripple),
+                    shape(item == options.performance() ? colors.selected : colors.surface, 10), null));
             option.setContentDescription(item.label);
             RadioButton check = new RadioButton(context);
             check.setChecked(item == options.performance());
@@ -252,8 +257,8 @@ final class SettingsPage extends LinearLayout {
             check.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             option.addView(check, new LayoutParams(dp(36), -2));
             LinearLayout labels = column();
-            labels.addView(text(item.label, 14, INK));
-            labels.addView(text(item.description, 12, MUTED));
+            labels.addView(text(item.label, 14, colors.ink));
+            labels.addView(text(item.description, 12, colors.muted));
             option.addView(labels, new LayoutParams(0, -2, 1));
             option.setOnClickListener(view -> {
                 qualityAuto = item == ExportOptions.Performance.MAX && qualityAuto;
@@ -283,18 +288,18 @@ final class SettingsPage extends LinearLayout {
         choice.setPadding(dp(16), dp(4), dp(14), dp(4));
         choice.setGravity(Gravity.CENTER_VERTICAL);
         choice.setContentDescription(label);
-        choice.setBackground(new RippleDrawable(ColorStateList.valueOf(0x235345ba), null,
-                shape(SURFACE, 0)));
+        choice.setBackground(new RippleDrawable(ColorStateList.valueOf(colors.ripple), null,
+                shape(colors.surface, 0)));
         choice.setOnClickListener(view -> action.run());
         LinearLayout summary = row();
-        summary.addView(text(label, 15, INK), new LayoutParams(0, dp(38), 1));
-        TextView value = text("", 14, MUTED);
+        summary.addView(text(label, 15, colors.ink), new LayoutParams(0, dp(38), 1));
+        TextView value = text("", 14, colors.muted);
         summary.addView(value, new LayoutParams(-2, -2));
-        TextView arrow = text("›", 21, MUTED);
+        TextView arrow = text("›", 21, colors.muted);
         arrow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         summary.addView(arrow, new LayoutParams(dp(24), -2));
         choice.addView(summary, new LayoutParams(-1, -2));
-        TextView hint = text("", 12, MUTED);
+        TextView hint = text("", 12, colors.muted);
         hint.setVisibility(showHint ? VISIBLE : GONE);
         if (showHint) hint.setPadding(0, 0, 0, dp(5));
         choice.addView(hint, new LayoutParams(-1, -2));
@@ -303,7 +308,7 @@ final class SettingsPage extends LinearLayout {
     }
 
     private void heading(LinearLayout parent, String label, int top) {
-        TextView view = text(label, 13, MUTED);
+        TextView view = text(label, 13, colors.muted);
         view.setTypeface(null, Typeface.BOLD);
         view.setPadding(dp(4), 0, 0, 0);
         LayoutParams params = new LayoutParams(-1, dp(28));
@@ -313,7 +318,7 @@ final class SettingsPage extends LinearLayout {
 
     private LinearLayout card(LinearLayout parent) {
         LinearLayout card = column();
-        card.setBackground(shape(SURFACE, 14));
+        card.setBackground(shape(colors.surface, 16));
         card.setClipToOutline(true);
         parent.addView(card, new LayoutParams(-1, -2));
         return card;
@@ -321,7 +326,7 @@ final class SettingsPage extends LinearLayout {
 
     private void divider(LinearLayout parent, int inset) {
         View line = new View(getContext());
-        line.setBackgroundColor(BORDER);
+        line.setBackgroundColor(colors.border);
         LayoutParams params = new LayoutParams(-1, dp(1));
         params.setMarginStart(dp(inset));
         params.setMarginEnd(dp(inset));

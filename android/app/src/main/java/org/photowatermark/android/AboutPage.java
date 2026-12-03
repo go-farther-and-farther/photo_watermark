@@ -23,16 +23,12 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import static org.photowatermark.android.MainActivity.ACCENT;
-import static org.photowatermark.android.MainActivity.BORDER;
-import static org.photowatermark.android.MainActivity.CANVAS;
-import static org.photowatermark.android.MainActivity.INK;
-import static org.photowatermark.android.MainActivity.MUTED;
-import static org.photowatermark.android.MainActivity.SURFACE;
 
 // 关于页由设置页入口打开，展示项目介绍、主页地址、更新记录和开源许可。
 @SuppressLint("ViewConstructor")
 final class AboutPage extends LinearLayout {
+    private final EditorAppearance.Palette colors;
+
     // 项目主页地址：点按用浏览器打开，长按复制。
     private static final String PROJECT_URL = "https://github.com/go-farther-and-farther/photo_watermark";
     private static final String PROJECT_INTRO = "开源的照片加水印工具：批量加水印、相机 RAW 显影、调色和拼图。成品保存在系统相册的「照片水印」相册。";
@@ -46,6 +42,7 @@ final class AboutPage extends LinearLayout {
     };
     // 更新记录：版本与说明，由新到旧。
     private static final String[][] CHANGELOG = {
+            {"1.5.0", "更新编辑器外观。可预览和保存五套主题，也可自定义界面底色、强调色与照片画布。"},
             {"1.4.0", "字体增加到十款，新增得意黑、站酷快乐体、文楷 GB2312 和思源宋体；字体选择改为全屏分组列表"},
             {"1.3.0", "按内存和 CPU 自动开启最高画质，分辨率不降低；设置里新增项目介绍和更新记录"},
             {"1.2.2", "边框和文字可以独立设置。模糊边框同时显示机身型号和拍摄参数，文字可以放在边框底部、移到照片上或隐藏"},
@@ -68,23 +65,24 @@ final class AboutPage extends LinearLayout {
 
     private final Button back;
 
-    AboutPage(Context context, Runnable onBack) {
+    AboutPage(Context context, EditorAppearance.Palette colors, Runnable onBack) {
         super(context);
+        this.colors = colors;
         setOrientation(VERTICAL);
-        setBackgroundColor(CANVAS);
+        setBackgroundColor(colors.canvas);
         setAccessibilityPaneTitle("关于");
 
         LinearLayout header = row();
-        header.setBackgroundColor(SURFACE);
+        header.setBackgroundColor(colors.surface);
         back = new Button(context);
         back.setText(R.string.settings_back_glyph);
         back.setTextSize(26);
-        back.setTextColor(INK);
-        back.setBackgroundColor(SURFACE);
+        back.setTextColor(colors.ink);
+        back.setBackgroundColor(colors.surface);
         back.setContentDescription("返回设置页");
         back.setOnClickListener(view -> onBack.run());
         header.addView(back, new LayoutParams(dp(52), -1));
-        TextView title = text("关于", 18, INK);
+        TextView title = text("关于", 18, colors.ink);
         title.setTypeface(null, Typeface.BOLD);
         title.setGravity(Gravity.CENTER);
         header.addView(title, new LayoutParams(0, -1, 1));
@@ -102,13 +100,13 @@ final class AboutPage extends LinearLayout {
         heading(content, "应用", 0);
         LinearLayout app = card(content);
         app.setPadding(dp(16), dp(12), dp(16), dp(14));
-        TextView name = text("照片水印", 20, INK);
+        TextView name = text("照片水印", 20, colors.ink);
         name.setTypeface(null, Typeface.BOLD);
         app.addView(name, new LayoutParams(-1, -2));
-        TextView edition = text("安卓版 " + BuildConfig.VERSION_NAME + " · 支持 Android 10 及以上", 13, MUTED);
+        TextView edition = text("安卓版 " + BuildConfig.VERSION_NAME + " · 支持 Android 10 及以上", 13, colors.muted);
         edition.setPadding(0, dp(3), 0, 0);
         app.addView(edition, new LayoutParams(-1, -2));
-        TextView intro = text(PROJECT_INTRO, 14, INK);
+        TextView intro = text(PROJECT_INTRO, 14, colors.ink);
         intro.setPadding(0, dp(10), 0, 0);
         app.addView(intro, new LayoutParams(-1, -2));
 
@@ -120,17 +118,17 @@ final class AboutPage extends LinearLayout {
         heading(content, "项目主页", 16);
         LinearLayout home = card(content);
         home.setPadding(dp(6), dp(6), dp(6), dp(10));
-        TextView link = text(PROJECT_URL, 14, ACCENT);
+        TextView link = text(PROJECT_URL, 14, colors.accent);
         link.setPadding(dp(10), dp(8), dp(10), dp(8));
         link.setContentDescription("打开项目主页 " + PROJECT_URL);
-        link.setBackground(new RippleDrawable(ColorStateList.valueOf(0x235345ba), null, shape(SURFACE, 0)));
+        link.setBackground(new RippleDrawable(ColorStateList.valueOf(colors.ripple), null, shape(colors.surface, 0)));
         link.setOnClickListener(view -> openProjectHome());
         link.setOnLongClickListener(view -> {
             copyAddress();
             return true;
         });
         home.addView(link, new LayoutParams(-1, -2));
-        TextView linkHint = text("点按打开项目主页，长按复制地址", 12, MUTED);
+        TextView linkHint = text("点按打开项目主页，长按复制地址", 12, colors.muted);
         linkHint.setPadding(dp(10), 0, dp(10), 0);
         home.addView(linkHint, new LayoutParams(-1, -2));
 
@@ -138,28 +136,28 @@ final class AboutPage extends LinearLayout {
         LinearLayout history = card(content);
         history.setPadding(dp(16), dp(12), dp(16), dp(4));
         for (String[] entry : CHANGELOG) {
-            TextView version = text(entry[0], 13, INK);
+            TextView version = text(entry[0], 13, colors.ink);
             version.setTypeface(null, Typeface.BOLD);
             version.setPadding(0, dp(6), 0, 0);
             history.addView(version, new LayoutParams(-1, -2));
-            TextView note = text(entry[1], 13, INK);
+            TextView note = text(entry[1], 13, colors.ink);
             note.setPadding(0, dp(1), 0, 0);
             history.addView(note, new LayoutParams(-1, -2));
         }
-        TextView more = text("更早版本见项目主页", 12, MUTED);
+        TextView more = text("更早版本见项目主页", 12, colors.muted);
         more.setPadding(0, dp(8), 0, 0);
         history.addView(more, new LayoutParams(-1, -2));
 
         heading(content, "开源许可", 16);
         LinearLayout licenses = card(content);
         licenses.setPadding(dp(16), dp(12), dp(16), dp(12));
-        licenses.addView(text("本项目采用 MIT 许可", 13, INK), new LayoutParams(-1, -2));
-        TextView thirdParty = text("第三方组件", 13, INK);
+        licenses.addView(text("本项目采用 MIT 许可", 13, colors.ink), new LayoutParams(-1, -2));
+        TextView thirdParty = text("第三方组件", 13, colors.ink);
         thirdParty.setTypeface(null, Typeface.BOLD);
         thirdParty.setPadding(0, dp(10), 0, 0);
         licenses.addView(thirdParty, new LayoutParams(-1, -2));
         for (String line : LICENSE_LINES) {
-            TextView item = text(line, 13, MUTED);
+            TextView item = text(line, 13, colors.muted);
             item.setPadding(0, dp(3), 0, 0);
             licenses.addView(item, new LayoutParams(-1, -2));
         }
@@ -193,13 +191,13 @@ final class AboutPage extends LinearLayout {
         builder.setSpan(new StyleSpan(Typeface.BOLD), 0, name.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         builder.setSpan(new AbsoluteSizeSpan(14, true), 0, name.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         builder.append(" · ").append(detail);
-        TextView view = text(builder, 13, INK);
+        TextView view = text(builder, 13, colors.ink);
         view.setPadding(0, dp(6), 0, 0);
         return view;
     }
 
     private void heading(LinearLayout parent, String label, int top) {
-        TextView view = text(label, 13, MUTED);
+        TextView view = text(label, 13, colors.muted);
         view.setTypeface(null, Typeface.BOLD);
         view.setPadding(dp(4), 0, 0, 0);
         LayoutParams params = new LayoutParams(-1, dp(28));
@@ -209,7 +207,7 @@ final class AboutPage extends LinearLayout {
 
     private LinearLayout card(LinearLayout parent) {
         LinearLayout card = column();
-        card.setBackground(shape(SURFACE, 14));
+        card.setBackground(shape(colors.surface, 14));
         card.setClipToOutline(true);
         parent.addView(card, new LayoutParams(-1, -2));
         return card;
@@ -217,7 +215,7 @@ final class AboutPage extends LinearLayout {
 
     private void divider(LinearLayout parent, int inset) {
         View line = new View(getContext());
-        line.setBackgroundColor(BORDER);
+        line.setBackgroundColor(colors.border);
         LayoutParams params = new LayoutParams(-1, dp(1));
         params.setMarginStart(dp(inset));
         params.setMarginEnd(dp(inset));
