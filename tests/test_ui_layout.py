@@ -918,17 +918,104 @@ def test_main_window_drags_preview_watermark_and_saves_quick_grade(display, tmp_
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 win.update()
-                images = [w.cget('image') for w in walk(win)
-                          if isinstance(w, tk.Label) and w.winfo_ismapped() and w.cget('image')]
+                compare = [w for w in walk(win) if isinstance(w, tk.Canvas) and w.winfo_ismapped()
+                           and w.bind('<Double-Button-1>') and w is not canvas]
+                images = [w.itemcget(item, 'image') for w in compare for item in w.find_all()
+                          if w.type(item) == 'image' and w.itemcget(item, 'image')]
                 if len(images) == 2:
                     break
                 time.sleep(.02)
             assert len(set(images)) == 2
+            native = next(w for w in walk(win) if isinstance(w, ttk.Button) and w.cget('text') == '1:1')
+            native.invoke()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                win.update()
+                if any(isinstance(w, ttk.Label) and w.cget('text') == '100%' for w in walk(win)):
+                    break
+                time.sleep(.02)
+            else:
+                pytest.fail('对比视图未切换到 100%')
+            assert all(w.bbox(w.find_all()[0])[2] > 0 for w in compare)
         finally:
             win.destroy()
 
     monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
     pw.select_paths_gui()
+
+
+def test_copy_edit_to_selected_photos_and_review_export(display, tmp_path, monkeypatch):
+    import threading
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+    from PIL import Image
+    import photo_watermark as pw
+    from preview_strip import PreviewStrip
+    from quick_grade_panel import QuickGradePanel
+
+    photos = [tmp_path / f'{label}.png' for label in 'ABC']
+    for file in photos:
+        Image.new('RGB', (640, 420), '#224466').save(file)
+    monkeypatch.setattr(filedialog, 'askopenfilenames', lambda **_: tuple(map(str, photos)))
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    monkeypatch.setattr(pw, 'DEFAULT_STYLE', 'compose')
+    monkeypatch.setattr(pw, 'GRADE_TEMPLATE', pw.color_grade.OFF_TEMPLATE)
+    monkeypatch.setattr(pw, 'update_ini_value', lambda *_: True)
+    finished = threading.Event()
+    observed = {}
+
+    def start_export(plan, _brand, edits):
+        observed.update(plan=plan, edits=edits)
+        finished.set()
+        return '完成'
+
+    def walk(parent):
+        for widget in parent.winfo_children():
+            yield widget
+            yield from walk(widget)
+
+    def inspect(win):
+        def control(kind, name):
+            return next(w for w in walk(win) if isinstance(w, kind) and w.cget('text') == name)
+
+        try:
+            win.update()
+            control(ttk.Button, '选择照片（可多选）').invoke()
+            dock = next(w for w in walk(win) if isinstance(w, ttk.Notebook))
+            dock.select(1)
+            win.update()
+            control(ttk.Radiobutton, '仅调整这张').invoke()
+            control(ttk.Button, '左上').invoke()
+            dock.select(2)
+            win.update()
+            control(ttk.Checkbutton, '调色仅用于当前照片').invoke()
+            panel = next(w for w in walk(win) if isinstance(w, QuickGradePanel))
+            next(w for w in walk(panel) if isinstance(w, ttk.Scale)).set(-.75)
+
+            strip = next(w for w in walk(win) if isinstance(w, PreviewStrip))
+            strip.canvas.event_generate('<Button-1>', x=10, y=strip.CANVAS_HEIGHT + 8, state=4)
+            assert strip.selection() == list(map(str, photos[:2]))
+            control(ttk.Button, '复制水印和调色到所选').invoke()
+            control(ttk.Button, '导出预览').invoke()
+            win.update()
+            dialog = next(w for w in win.winfo_children() if isinstance(w, tk.Toplevel))
+            assert dialog.title() == '导出预览'
+            assert any(isinstance(w, ttk.Label) and '预计 3 张成片' in w.cget('text') for w in walk(dialog))
+            control(ttk.Button, '关闭').invoke()
+            control(ttk.Button, '开始处理').invoke()
+            assert finished.wait(2)
+            keys = list(map(pw.photo_edit_key, photos))
+            assert observed['edits'][keys[0]]['positions']['compose_signature'] == 'top-left'
+            assert observed['edits'][keys[1]]['positions']['compose_signature'] == 'top-left'
+            assert observed['edits'][keys[1]]['grade'][0] == {'exposure': -.75}
+            assert observed['edits'][keys[2]]['positions'] == {}
+            assert observed['edits'][keys[2]]['grade'][0] == {}
+            assert len(observed['plan']) == 3
+        finally:
+            win.destroy()
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
+    pw.select_paths_gui(on_export=start_export)
 
 
 # ---------- 预览照片选择与提示（选 RAW 不再静默回退示例图） ----------

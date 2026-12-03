@@ -34,12 +34,14 @@ class PreviewStrip(ttk.Frame):
     CELL_WIDTH = 108
     CANVAS_HEIGHT = 76
 
-    def __init__(self, parent, on_select, *, vertical=False):
+    def __init__(self, parent, on_select, *, vertical=False, on_selection=None):
         super().__init__(parent, name='preview_strip')
         self.on_select = on_select
+        self.on_selection = on_selection
         self.vertical = vertical
         self.photos = []
         self.index = 0
+        self.selected = set()
         self._generation = 0
         self._images = OrderedDict()
         self._future = None
@@ -67,6 +69,8 @@ class PreviewStrip(ttk.Frame):
         if vertical:
             self.canvas.bind('<Up>', lambda _: self._step(-1))
             self.canvas.bind('<Down>', lambda _: self._step(1))
+            if on_selection:
+                self.canvas.bind('<Control-a>', self.select_all)
         self.canvas.bind('<MouseWheel>', self._on_wheel)
         self.bind('<Destroy>', self._close)
 
@@ -84,6 +88,7 @@ class PreviewStrip(ttk.Frame):
     def set_photos(self, photos):
         self.photos = list(photos)
         self.index = 0
+        self.selected = {0} if self.photos else set()
         self._generation += 1
         self._images.clear()
         if self.vertical:
@@ -93,6 +98,7 @@ class PreviewStrip(ttk.Frame):
             self.canvas.configure(scrollregion=(0, 0, self.CELL_WIDTH * len(self.photos), self.CANVAS_HEIGHT))
             self.canvas.xview_moveto(0)
         self._queue_paint()
+        self._notify_selection()
 
     def _on_scroll(self, start, end):
         self.scrollbar.set(start, end)
@@ -107,7 +113,19 @@ class PreviewStrip(ttk.Frame):
         self.canvas.focus_set()
         offset, step = ((self.canvas.canvasy(event.y), self.CANVAS_HEIGHT) if self.vertical
                         else (self.canvas.canvasx(event.x), self.CELL_WIDTH))
-        self.select_index(int(offset) // step)
+        index = int(offset) // step
+        if self.on_selection and 0 <= index < len(self.photos) and (event.state & 5):
+            if event.state & 1:
+                lo, hi = sorted((self.index, index))
+                self.selected.update(range(lo, hi + 1))
+            elif index in self.selected:
+                self.selected.remove(index)
+            else:
+                self.selected.add(index)
+            self._queue_paint()
+            self._notify_selection()
+            return 'break'
+        self.select_index(index)
 
     def _on_wheel(self, event):
         scroll = self.canvas.yview_scroll if self.vertical else self.canvas.xview_scroll
@@ -119,9 +137,11 @@ class PreviewStrip(ttk.Frame):
         return 'break'
 
     def select_index(self, index):
-        if not 0 <= index < len(self.photos) or index == self.index:
+        if not 0 <= index < len(self.photos):
             return
+        previous = self.index
         self.index = index
+        self.selected = {index}
         start, length, step, scroll = (
             (self.canvas.canvasy(0), self.canvas.winfo_height(), self.CANVAS_HEIGHT, self.canvas.yview_moveto)
             if self.vertical else
@@ -129,7 +149,22 @@ class PreviewStrip(ttk.Frame):
         if not start <= index * step < start + length - step:
             scroll(index / len(self.photos))
         self._queue_paint()
-        self.on_select(self.photos[index])
+        self._notify_selection()
+        if previous != index:
+            self.on_select(self.photos[index])
+
+    def selection(self):
+        return [self.photos[index] for index in sorted(self.selected)]
+
+    def select_all(self, _event=None):
+        self.selected = set(range(len(self.photos)))
+        self._queue_paint()
+        self._notify_selection()
+        return 'break'
+
+    def _notify_selection(self):
+        if self.on_selection:
+            self.on_selection()
 
     def _queue_paint(self):
         if self._paint_job is None:
@@ -181,9 +216,9 @@ class PreviewStrip(ttk.Frame):
         width = self.canvas.winfo_width()
         active = index == self.index
         colors = self._row_colors
-        row_color = 'selection' if active else 'field'
-        self.canvas.create_rectangle(2, y+3, width-3, y+72, width=0,
-                                     fill=colors[row_color])
+        row_color = 'selection' if index in self.selected or active else 'field'
+        self.canvas.create_rectangle(2, y+3, width-3, y+72, width=2 if active else 0,
+                                     fill=colors[row_color], outline=colors.get('accent', '#abb8ff'))
         thumb = self._images.get(path)
         if path in self._images:
             self._images.move_to_end(path)

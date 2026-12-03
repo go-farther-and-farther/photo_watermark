@@ -122,6 +122,7 @@ class WorkspaceTheme:
                       indicatorcolor=[('alternate', c['accent']), ('selected', c['accent'])])
         style.configure('WorkspaceMuted.TLabel', background=c['panel'], foreground=c['muted'])
         style.configure('WorkspaceError.TLabel', background=c['panel'], foreground=c['error'])
+        style.configure('Workspace.TPanedwindow', background=c['window'])
         style.configure('Workspace.TCombobox', fieldbackground=c['field'], arrowcolor=c['text'],
                         foreground=c['field_text'], selectbackground=c['selection'],
                         selectforeground=c['selection_text'])
