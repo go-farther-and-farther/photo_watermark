@@ -46,12 +46,13 @@ class PreviewStrip(ttk.Frame):
         self._paint_job = None
         self._poll_job = None
         self._loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix='缩略图')
+        self._row_colors = {'field': '#202837', 'selection': '#303e68',
+                            'field_text': '#f3f5fa', 'selection_text': '#f3f5fa'}
         self.canvas = tk.Canvas(self, height=self.CANVAS_HEIGHT, width=1, bg='#f5f7fa',
                                 highlightthickness=0, takefocus=True, xscrollincrement=self.CELL_WIDTH)
         if vertical:
             self.canvas.configure(bg='#181e29', width=205, yscrollincrement=self.CANVAS_HEIGHT)
             self.scrollbar = ttk.Scrollbar(self, orient='vertical', command=self.canvas.yview)
-            self.scrollbar.pack(side='right', fill='y')
             self.canvas.pack(side='left', fill='both', expand=True)
             self.canvas.configure(yscrollcommand=self._on_scroll)
         else:
@@ -73,6 +74,13 @@ class PreviewStrip(ttk.Frame):
     def reserved_height(self):
         return self.CANVAS_HEIGHT + self.scrollbar.winfo_reqheight() if not self.vertical and len(self.photos) > 1 else 0
 
+    def set_palette(self, colors):
+        """工作台配色变化时只重画缩略图周围的界面。"""
+        self._row_colors = colors
+        self.canvas.configure(background=colors['panel'])
+        self.scrollbar.configure(style='Workspace.TScrollbar')
+        self._queue_paint()
+
     def set_photos(self, photos):
         self.photos = list(photos)
         self.index = 0
@@ -88,6 +96,11 @@ class PreviewStrip(ttk.Frame):
 
     def _on_scroll(self, start, end):
         self.scrollbar.set(start, end)
+        if self.vertical:
+            if float(start) == 0.0 and float(end) == 1.0:
+                self.scrollbar.pack_forget()
+            elif not self.scrollbar.winfo_manager():
+                self.scrollbar.pack(side='right', fill='y', before=self.canvas)
         self._queue_paint()
 
     def _on_click(self, event):
@@ -167,8 +180,10 @@ class PreviewStrip(ttk.Frame):
         y = index * self.CANVAS_HEIGHT
         width = self.canvas.winfo_width()
         active = index == self.index
+        colors = self._row_colors
+        row_color = 'selection' if active else 'field'
         self.canvas.create_rectangle(2, y+3, width-3, y+72, width=0,
-                                     fill='#303e68' if active else '#202837')
+                                     fill=colors[row_color])
         thumb = self._images.get(path)
         if path in self._images:
             self._images.move_to_end(path)
@@ -177,8 +192,9 @@ class PreviewStrip(ttk.Frame):
         name = Path(path).name
         if len(name) > 15:
             name = name[:7] + '…' + name[-7:]
-        self.canvas.create_text(100, y+29, text=name, anchor='w', fill='#f3f5fa')
-        self.canvas.create_text(100, y+49, text=Path(path).suffix.upper()[1:], anchor='w', fill='#aab5c9')
+        self.canvas.create_text(100, y+29, text=name, anchor='w', fill=colors[row_color + '_text'])
+        self.canvas.create_text(100, y+49, text=Path(path).suffix.upper()[1:], anchor='w',
+                                fill=colors[row_color + '_text'])
 
     def _poll(self, generation, path):
         if not self._future.done():

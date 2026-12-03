@@ -4243,7 +4243,7 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
                 pv_state['photo_img'][st] = None
                 cv.itemconfig(pv_img_ids[st], image='')
                 # 未勾选 → 灰色标注；已勾选但渲染失败 → 红色提示
-                cap_lb.config(foreground='#c0392b' if checked else '#999999')
+                cap_lb.config(style='WorkspaceError.TLabel' if checked else 'WorkspaceMuted.TLabel')
                 continue
             # 删除“未勾选”占位文字
             ph_id = pv_placeholder_ids.get(st)
@@ -4257,7 +4257,7 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
                                             max_h=max(80, pv_grid_canvas_h - 5))
             pv_state['photo_img'][st] = photo  # 保持引用防止被回收
             cv.itemconfig(pv_img_ids[st], image=photo)
-            cap_lb.config(foreground='#1f3a5f' if checked else '#999999')
+            cap_lb.config(style='Workspace.TLabel' if checked else 'WorkspaceMuted.TLabel')
 
     def _clear_watermark_drag():
         drag = pv_state.pop('watermark_drag', None)
@@ -4443,30 +4443,27 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
             return
         win = tk.Toplevel(root)
         win.attributes('-fullscreen', True)
-        win.configure(bg='black')
+        theme.bind_colors(win, background='canvas')
         fs_state['win'] = win
         fs_state['idx'] = 0
         fs_state['img'] = None
 
         # 顶部工具栏
-        bar = tk.Frame(win, bg='#111111')
+        bar = ttk.Frame(win, style='Workspace.TFrame')
         bar.pack(fill='x')
-        tk.Label(bar, text='全屏预览', font=small_font, bg='#111111',
-                 fg='#aaaaaa').pack(side='left', padx=12, pady=6)
-        fs_style_lb = tk.Label(bar, text='', font=base_font, bg='#111111', fg='#ffffff')
+        ttk.Label(bar, text='全屏预览', font=small_font, style='WorkspaceMuted.TLabel').pack(
+            side='left', padx=12, pady=6)
+        fs_style_lb = ttk.Label(bar, text='', font=base_font, style='Workspace.TLabel')
         fs_style_lb.pack(side='left', padx=8, pady=6)
-        tk.Button(bar, text='◀ 上一个样式', command=fs_prev, bg='#2e5a8f', fg='white',
-                  activebackground='#3a6ea5', relief='flat', padx=10, pady=3,
-                  cursor='hand2').pack(side='left', padx=(24, 4), pady=6)
-        tk.Button(bar, text='下一个样式 ▶', command=fs_next, bg='#2e5a8f', fg='white',
-                  activebackground='#3a6ea5', relief='flat', padx=10, pady=3,
-                  cursor='hand2').pack(side='left', padx=4, pady=6)
-        tk.Button(bar, text='✕ 关闭 (ESC)', command=fs_close, bg='#8a2b2b', fg='white',
-                  activebackground='#a53a3a', relief='flat', padx=12, pady=3,
-                  cursor='hand2').pack(side='right', padx=12, pady=6)
+        ttk.Button(bar, text='◀ 上一个样式', command=fs_prev, style='Workspace.TButton').pack(
+            side='left', padx=(24, 4), pady=6)
+        ttk.Button(bar, text='下一个样式 ▶', command=fs_next, style='Workspace.TButton').pack(
+            side='left', padx=4, pady=6)
+        ttk.Button(bar, text='✕ 关闭 (ESC)', command=fs_close, style='Workspace.TButton').pack(
+            side='right', padx=12, pady=6)
 
         # 图片画布（铺满剩余空间）
-        cv = tk.Canvas(win, bg='black', highlightthickness=0)
+        cv = theme.bind_colors(tk.Canvas(win, highlightthickness=0), background='canvas')
         cv.pack(fill='both', expand=True)
         fs_state['cv'] = cv
         fs_state['img_id'] = cv.create_image(0, 0, image='', anchor='nw')
@@ -4795,35 +4792,12 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
     # ========== 界面布局 ==========
     from tkinter import ttk
 
-    try:
-        style = ttk.Style(root)
-        style.theme_use('clam')
-        style.layout('Horizontal.Workspace.TScale', style.layout('Horizontal.TScale'))
-        for element in ('Frame', 'Label', 'Labelframe', 'Labelframe.Label', 'Notebook',
-                        'Notebook.Tab', 'Checkbutton', 'Radiobutton', 'Button', 'Combobox', 'Entry', 'Scale'):
-            style.configure(f'Workspace.T{element}', background='#181e29', foreground='#f3f5fa',
-                            bordercolor='#303a4b', lightcolor='#181e29', darkcolor='#181e29')
-        style.configure('Workspace.TNotebook.Tab', padding=(18, 9))
-        style.configure('Workspace.TButton', padding=(7, 5))
-        style.configure('Workspace.TCombobox', fieldbackground='#202837', arrowcolor='#abb8ff',
-                        selectbackground='#202837', selectforeground='#f3f5fa')
-        style.configure('Workspace.TEntry', fieldbackground='#202837', insertcolor='#f3f5fa')
-        style.configure('Workspace.TLabelframe.Label', font=base_font)
-        for kind in ('Button', 'Checkbutton', 'Radiobutton', 'Notebook.Tab', 'Combobox'):
-            style.map(f'Workspace.T{kind}', background=[('selected', '#2d3b69'), ('active', '#29384e')],
-                      foreground=[('disabled', '#8c96a8'), ('selected', '#c4cdff'), ('!disabled', '#f3f5fa')])
-        style.map('Workspace.TCombobox', fieldbackground=[('readonly', '#202837')])
-        style.configure('WorkspacePrimary.TButton', background='#abb8ff', foreground='#111a3e',
-                        font=base_font, padding=(12, 6))
-        style.map('WorkspacePrimary.TButton', background=[('disabled', '#303a4b'), ('active', '#c4cdff')],
-                  foreground=[('disabled', '#aab5c9')])
-        style.configure('Header.TLabel', font=big_font, foreground='#2b579a')
-        style.configure('Sub.TLabel', font=small_font, foreground='#555555')
-        style.configure('Desc.TLabel', font=small_font, foreground='#4a4a4a')
-        style.configure('Primary.TButton', font=base_font, padding=(16, 9))
-        style.configure('Normal.TButton', font=base_font, padding=(14, 9))
-    except Exception:
-        style = None
+    from workspace_appearance import CONFIG_KEY, CONFIG_SECTION, WorkspaceTheme, open_appearance_window
+
+    theme = WorkspaceTheme(root, _ini_config.get(CONFIG_SECTION, CONFIG_KEY, fallback=''), base_font)
+    theme.style.configure('Desc.TLabel', font=small_font, foreground='#4a4a4a')
+    theme.style.configure('Primary.TButton', font=base_font, padding=(16, 9))
+    theme.style.configure('Normal.TButton', font=base_font, padding=(14, 9))
 
     # 主窗口全屏切换（⛶ 按钮 / F11）：进全屏时网格画布拉伸填满，退出还原
     # （函数在此提前定义；pv_cells 等名字在调用时解析，届时已构建完成）
@@ -4859,67 +4833,42 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
 
     root.bind('<F11>', lambda e: toggle_fullscreen())
 
-    # 标题区（深蓝现代风格）
-    root.configure(bg='#11151d')
-    header = tk.Frame(root, bg='#1e3a5f')
+    # 标题区
+    theme.bind_colors(root, background='window')
+    header = theme.bind_colors(tk.Frame(root), background='header')
     header.pack(fill='x')
-    # fill='x' 必须有：否则标题行收缩到内容宽度，右侧按钮会挤在标题旁边而不是贴窗口右缘
-    title_row = tk.Frame(header, bg='#1e3a5f')
-    title_row.pack(fill='x', pady=(10, 2))
-    tk.Label(title_row, text='照片水印', font=big_font,
-             bg='#1e3a5f', fg='#ffffff').pack(side='left', padx=(16, 0))
-    tk.Label(title_row, text=VERSION, font=small_font,
-             bg='#1e3a5f', fg='#a9c6ea').pack(side='left', padx=(10, 0))
+    title_row = theme.bind_colors(tk.Frame(header), background='header')
+    title_row.pack(fill='x', pady=(6, 5))
+    theme.bind_colors(tk.Label(title_row, text='照片水印', font=big_font),
+                      background='header', foreground='header_text').pack(side='left', padx=(16, 0))
+    theme.bind_colors(tk.Label(title_row, text=VERSION, font=small_font),
+                      background='header', foreground='header_text').pack(side='left', padx=(8, 0))
     btn_start = ttk.Button(title_row, text='开始处理', command=confirm_start,
                            style='WorkspacePrimary.TButton', state='disabled')
     btn_start.pack(side='right', padx=(10, 14))
-    # 设置：实体按钮（深蓝底上更醒目）
-    btn_settings = tk.Button(title_row, text="⚙ 设置", font=base_font,
-                             bg='#3d6ea8', fg='#ffffff', activebackground='#4a80bf',
-                             activeforeground='#ffffff', relief='flat', bd=0,
-                             cursor='hand2', padx=16, pady=5,
-                             command=open_settings)
-    btn_settings.pack(side='right', padx=(0, 24))
-    # EXIF 信息查看（快门数等）：独立窗口，与设置按钮并列
-    btn_exif = tk.Button(title_row, text="📷 EXIF", font=base_font,
-                         bg='#3d6ea8', fg='#ffffff', activebackground='#4a80bf',
-                         activeforeground='#ffffff', relief='flat', bd=0,
-                         cursor='hand2', padx=16, pady=5,
-                         command=open_exif_viewer)
-    btn_exif.pack(side='right')
-    # 清糊片（连拍选帧）：独立窗口，与超分并列
-    btn_blur = tk.Button(title_row, text="🧹 清糊片", font=base_font,
-                         bg='#3d6ea8', fg='#ffffff', activebackground='#4a80bf',
-                         activeforeground='#ffffff', relief='flat', bd=0,
-                         cursor='hand2', padx=16, pady=5,
-                         command=open_blur_tool)
-    btn_blur.pack(side='right')
-    # 多帧超分合成（连拍分组版）：独立窗口，与 EXIF 按钮并列
-    btn_sr = tk.Button(title_row, text="🔬 超分", font=base_font,
-                       bg='#3d6ea8', fg='#ffffff', activebackground='#4a80bf',
-                       activeforeground='#ffffff', relief='flat', bd=0,
-                       cursor='hand2', padx=16, pady=5,
-                       command=open_sr_tool)
-    btn_sr.pack(side='right')
-    btn_burst = tk.Button(title_row, text="连拍工作台", font=base_font,
-                          bg='#3d6ea8', fg='#ffffff', activebackground='#4a80bf',
-                          activeforeground='#ffffff', relief='flat', bd=0,
-                          cursor='hand2', padx=16, pady=5,
-                          command=open_burst_tool)
-    btn_burst.pack(side='right')
-    # 全屏切换（⛶ 按钮或 F11 快捷键），toggle_fullscreen 在网格构建后定义
-    btn_full = tk.Button(title_row, text="⛶ 全屏", font=base_font,
-                         bg='#3d6ea8', fg='#ffffff', activebackground='#4a80bf',
-                         activeforeground='#ffffff', relief='flat', bd=0,
-                         cursor='hand2', padx=16, pady=5,
-                         command=toggle_fullscreen)
-    btn_full.pack(side='right')
-    github = tk.Label(title_row, text='GitHub', bg='#1e3a5f', fg='#bcd0ea',
-                      cursor='hand2', padx=10, font=small_font)
+
+    def toolbar_button(text, action):
+        button = tk.Button(title_row, text=text, font=base_font, relief='flat', bd=0,
+                           cursor='hand2', padx=7 if compact_ui else 11, pady=5, command=action)
+        theme.bind_colors(button, background='panel', foreground='text', disabledforeground='muted',
+                          activebackground='hover', activeforeground='text')
+        button.pack(side='right', padx=(2, 0))
+        return button
+
+    ttk.Button(title_row, text='配色', style='Workspace.TButton',
+               command=lambda: open_appearance_window(theme, update_ini_value)).pack(side='right', padx=(6, 0))
+    btn_settings = toolbar_button('⚙ 设置', open_settings)
+    toolbar_button('📷 EXIF', open_exif_viewer)
+    btn_blur = toolbar_button('🧹 清糊片', open_blur_tool)
+    btn_sr = toolbar_button('🔬 超分', open_sr_tool)
+    btn_burst = toolbar_button('连拍工作台', open_burst_tool)
+    toolbar_button('⛶ 全屏', toggle_fullscreen)
+    github = theme.bind_colors(tk.Label(title_row, text='GitHub', font=small_font, cursor='hand2', padx=8),
+                               background='header', foreground='header_text')
     github.pack(side='right')
     github.bind('<Button-1>', lambda _: webbrowser.open(PROJECT_URL))
-    tk.Frame(header, height=2, bg='#2e5a8f').pack(fill='x')
-    frame = tk.Frame(root, padx=10, pady=10, bg='#11151d')
+    theme.bind_colors(tk.Frame(header, height=1), background='border').pack(fill='x')
+    frame = theme.bind_colors(tk.Frame(root, padx=8, pady=8), background='window')
     frame.pack(fill='both', expand=True)
     frame.rowconfigure(0, weight=1)
     frame.columnconfigure(1, weight=1)
@@ -4939,6 +4888,7 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
     btn_folder.pack(fill='x', pady=(5, 8))
     photo_strip = PreviewStrip(left_col, update_preview_photo, vertical=True)
     photo_strip.pack(fill='both', expand=True)
+    theme.subscribe(photo_strip.set_palette)
     ttk.Label(left_col, text='可拖入照片或文件夹', style='Workspace.TLabel').pack(anchor='w', pady=(6, 2))
 
     dock = ttk.Notebook(frame, style='Workspace.TNotebook')
@@ -5259,8 +5209,8 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
     pv_compare_frame = ttk.Frame(pv_panel, style='Workspace.TFrame')
     pv_compare_frame.rowconfigure(1, weight=1)
     pv_compare_frame.columnconfigure((0, 1), weight=1, uniform='compare')
-    pv_compare_before = tk.Label(pv_compare_frame, bg='#0b1018')
-    pv_compare_after = tk.Label(pv_compare_frame, bg='#0b1018')
+    pv_compare_before = theme.bind_colors(tk.Label(pv_compare_frame), background='canvas')
+    pv_compare_after = theme.bind_colors(tk.Label(pv_compare_frame), background='canvas')
     for col, (label, image) in enumerate((('原图', pv_compare_before), ('调整后', pv_compare_after))):
         ttk.Label(pv_compare_frame, text=label, style='Workspace.TLabel').grid(row=0, column=col, pady=(4, 8))
         image.grid(row=1, column=col, sticky='nsew', padx=4)
@@ -5276,13 +5226,14 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
     target_h = max(620, min(root.winfo_screenheight() - 40, full_h))
     pv_grid_canvas_h = max(100, min(210, (target_h - 259) // _rows0 - 43))
     pv_grid_canvas_w = 320
-    pv_grid_frame = tk.Frame(pv_panel, bg='#181e29')
+    pv_grid_frame = theme.bind_colors(tk.Frame(pv_panel), background='panel')
     pv_grid_frame.pack()
     _cell_frames = {}                      # style -> 格子 Frame（建一次，重排复用）
     for key, label, desc in styles:
         _cell = ttk.Frame(pv_grid_frame, style='Workspace.TFrame')
-        _cv = tk.Canvas(_cell, width=pv_grid_canvas_w, height=pv_grid_canvas_h, bg='#0b1018',
-                        highlightthickness=1, highlightbackground='#303a4b', bd=0)
+        _cv = theme.bind_colors(tk.Canvas(_cell, width=pv_grid_canvas_w, height=pv_grid_canvas_h,
+                                         highlightthickness=1, bd=0),
+                                background='canvas', highlightbackground='border', highlightcolor='accent')
         _cv.pack()
         _cap = ttk.Label(_cell, text=label, anchor='center', style='Workspace.TLabel')
         _cap.pack(fill='x')
@@ -5291,7 +5242,7 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
         _cell_frames[key] = _cell
     # 未勾选任何样式时的空态提示（替代原来的 7 个常驻格子/未勾选占位）
     _grid_hint = ttk.Label(pv_grid_frame, text='勾选上方样式后此处显示预览',
-                           style='Desc.TLabel', padding=(0, 30))
+                           style='WorkspaceMuted.TLabel', padding=(0, 30))
 
     def _place_grid(rows, cols, shown):
         """把参与预览的样式摆到 rows×cols 网格；空列表显示提示文案。"""
@@ -5389,7 +5340,7 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
     pv_panel.bind('<Configure>', _fit_preview_to_window)
 
     # ---- 单个视图：大图 + 样式下拉 ----
-    pv_single_frame = tk.Frame(pv_panel, bg='#181e29')
+    pv_single_frame = theme.bind_colors(tk.Frame(pv_panel), background='panel')
     _single_top = ttk.Frame(pv_single_frame, style='Workspace.TFrame')
     _single_top.pack(fill='x', pady=(0, 6))
     ttk.Label(_single_top, text="样式", style='Workspace.TLabel').pack(side='left', padx=(0, 4))
@@ -5407,8 +5358,9 @@ def select_paths_gui(on_process=None, *, on_export=None) -> tuple:
                                     command=lambda: _set_watermark_position(
                                         '' if pv_state['single_style'] == 'art' else 'bottom-right'))
     _style_code_single = {lbl: k for k, lbl, _ in styles}
-    pv_single_cv = tk.Canvas(pv_single_frame, width=620, height=560, bg='#0b1018',
-                             highlightthickness=1, highlightbackground='#303a4b', bd=0)
+    pv_single_cv = theme.bind_colors(tk.Canvas(pv_single_frame, width=620, height=560,
+                                              highlightthickness=1, bd=0),
+                                     background='canvas', highlightbackground='border', highlightcolor='accent')
     pv_single_cv.pack()
     pv_single_img_id = pv_single_cv.create_image(310, 280, image='')
     pv_single_cv.bind('<ButtonPress-1>', _start_watermark_drag)
