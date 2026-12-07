@@ -32,12 +32,23 @@ SCAN_EXTS = RAW_EXTS + JPG_EXTS
 
 DONE_FILENAME = '.sr_done.json'
 
+# 相位相关最低可信响应（低于此值多为换构图异景或严重失焦，FFT 峰值属于假卷绕）
+PHASE_RESP_MIN = 0.20
+# 单向接片/摇摄扫景拦截阈值：净位移占画幅宽 >5% 且轨迹单向度 >0.80
+PANO_NET_FRAC_LIMIT = 0.05
+PANO_MONO_LIMIT = 0.80
+# 焦点主体持续运动（如拍动物/飞鸟）：8x6 网格单块跨帧持续变化 >35% 且前25%焦点块中位变化 >10%
+FOCUS_PERSIST_TILE_LIMIT = 0.35
+FOCUS_MED_MOTION_LIMIT = 0.10
 # 内容运动判定阈值（与 sr_process.reconstruct 一致：gamma 灰度差 >0.06 视为差异区，
 # 差异区占比 >15% 的帧视为"内容在动"）
 MOTION_DIFF = 0.06
 MOTION_LIMIT = 0.15
-# 亚像素多样性：可用帧小数位移两两最大欧氏距离低于该值视为近零位移（仅降噪）
+# 亚像素多样性：可用帧小数位移两两最大欧氏距离低于该值视为近零位移（1x 净彩降噪）
 SUBPIXEL_SPREAD = 0.1
+# 快门感知默认同组最大间隔保底（秒）：含亚秒 EXIF 时取 max(0.65, 2.5*曝光秒)
+AUTO_GAP_SUBSEC_FLOOR = 0.65
+AUTO_GAP_INTSEC_FLOOR = 1.05
 # 合成门槛：不足 4 张不合成（中位数锚定也更稳）
 MIN_COMPOSE_FRAMES = 4
 
@@ -47,6 +58,7 @@ class Verdict:
     """一组的判定结果
 
     status: 'ok' | 'denoise_only' | 'no' | 'done'
+    recommended_scale: 自动推荐倍率（1.0 / 1.5 / 2.0；不可合成组为 0.0）
     """
     files: list
     start_time: float
@@ -54,6 +66,7 @@ class Verdict:
     reason: str
     suggested_frames: int = 0
     metrics: dict = field(default_factory=dict)
+    recommended_scale: float = 2.0
 
 
 
@@ -246,6 +259,27 @@ def record_group(output_dir, fingerprint, *, status, jpg=_UNSET, tif=_UNSET,
     tmp.replace(output_dir / DONE_FILENAME)
 
 
+def _parse_exposure_seconds(tag_val):
+    """解析 EXIF ExposureTime 标签值为曝光秒数（float），失败返回 None。"""
+    if tag_val is None:
+        return None
+    s = str(tag_val).strip()
+    if not s:
+        return None
+    if '/' in s:
+        a, b = s.split('/', 1)
+        try:
+            den = float(b)
+            return float(a) / den if den > 0 else None
+        except ValueError:
+            return None
+    try:
+        val = float(s)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
 def _read_timestamp(path):
     """读一张图的拍摄时间（含亚秒）；失败返回 None"""
     import exifread
@@ -255,9 +289,52 @@ def _read_timestamp(path):
     return ts + _exif_subsecond(path, exifread), path
 
 
-def scan_photos(folder, gap=2.0, min_frames=4, progress_cb=None, cancel_cb=None):
+def _read_timing_info(path):
+    """单次文件头解析读取 (时间戳, 路径, 曝光秒数或None, 是否含亚秒标签)。"""
+    import exifread
+    try:
+        with open(str(path), 'rb') as f:
+            tags = exifread.process_file(f, details=False, stop_tag='EXIF SubSecTimeDigitized')
+    except Exception:
+        return None
+    base_ts = None
+    for key in ('EXIF DateTimeOriginal', 'EXIF DateTimeDigitized', 'Image DateTime'):
+        if key in tags:
+            m = re.match(r'(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})',
+                         str(tags[key]))
+            if m:
+                base_ts = datetime.datetime(*map(int, m.groups())).timestamp()
+                break
+    if base_ts is None:
+        return None
+    subsec = 0.0
+    has_subsec = False
+    for key in ('EXIF SubSecTimeOriginal', 'EXIF SubSecTime', 'EXIF SubSecTimeDigitized'):
+        if key in tags:
+            v = str(tags[key]).strip()
+            if v.isdigit():
+                subsec = parse_exif_subsecond(v)
+                has_subsec = True
+                break
+    exp_sec = _parse_exposure_seconds(tags.get('EXIF ExposureTime'))
+    return base_ts + subsec, path, exp_sec, has_subsec
+
+
+def _pair_max_gap(prev_item, cur_item, explicit_gap):
+    """计算相邻两张照片同组允许的最大时间间隔（秒）。"""
+    if explicit_gap is not None and float(explicit_gap) > 0:
+        return float(explicit_gap)
+    exp_candidates = [x for x in (prev_item[2], cur_item[2]) if x is not None and x > 0]
+    exp_sec = max(exp_candidates) if exp_candidates else 0.0
+    floor = AUTO_GAP_SUBSEC_FLOOR if (prev_item[3] or cur_item[3]) else AUTO_GAP_INTSEC_FLOOR
+    return max(floor, 2.5 * exp_sec)
+
+
+def scan_photos(folder, gap=None, min_frames=4, progress_cb=None, cancel_cb=None):
     """第一层·快筛：EXIF 拍摄时间分组（线程池并行，不解码像素）
 
+    gap=None 或 <=0 时启用快门感知自适应间隔 max(0.65s, 2.5*ExposureTime)
+    （无亚秒标签的旧式整数秒 EXIF 自动放宽保底至 1.05s）；显式传入正数 gap 时按固定秒数切组。
     返回 (groups, singles_count)：groups = [(开始时间戳, [帧路径...]), ...] 按时间排序，
     只含去重后仍 ≥ min_frames 的组；不足的组计入 singles_count。
     """
@@ -270,7 +347,7 @@ def scan_photos(folder, gap=2.0, min_frames=4, progress_cb=None, cancel_cb=None)
     items = []
     pool = ThreadPoolExecutor(max_workers=8)
     try:
-        futures = [pool.submit(_read_timestamp, p) for p in files]
+        futures = [pool.submit(_read_timing_info, p) for p in files]
         done = 0
         for fut in as_completed(futures):
             done += 1
@@ -288,17 +365,18 @@ def scan_photos(folder, gap=2.0, min_frames=4, progress_cb=None, cancel_cb=None)
     groups, singles = [], 0
     cur = [items[0]] if items else []
     for it in items[1:]:
-        if it[0] - cur[-1][0] <= gap:
+        limit = _pair_max_gap(cur[-1], it, gap)
+        if it[0] - cur[-1][0] <= limit:
             cur.append(it)
         else:
-            files_g = dedup_raw_jpg([p for _, p in cur])
+            files_g = dedup_raw_jpg([p for _, p, *_ in cur])
             if len(files_g) >= min_frames:
                 groups.append((cur[0][0], files_g))
             else:
                 singles += len(files_g)
             cur = [it]
     if cur:
-        files_g = dedup_raw_jpg([p for _, p in cur])
+        files_g = dedup_raw_jpg([p for _, p, *_ in cur])
         if len(files_g) >= min_frames:
             groups.append((cur[0][0], files_g))
         else:
@@ -328,8 +406,129 @@ def auto_shift_limit(half_shape):
     return max(150, int(0.08 * 2 * max(half_shape)))
 
 
+def check_panorama_sweep(grays_ordered):
+    """检测按时间排列的半尺寸灰度序列是否属于单向接片或摇摄扫景。
+
+    与“前几张静止、最后1张手滑甩开”区分：真正的接片/摇摄要求至少 3 个步进
+    沿主方向持续推进（单步 >1% 画幅宽），且不能由单次偶然剧烈跳变独占总路程。
+    返回 (is_sweep, net_frac, mono_ratio)。
+    """
+    if len(grays_ordered) < 4:
+        return False, 0.0, 0.0
+    h, w = grays_ordered[0].shape[:2]
+    full_w = float(max(w * 2, 1))
+    steps = []
+    for idx in range(len(grays_ordered) - 1):
+        dx, dy, resp = estimate_shift(grays_ordered[idx], grays_ordered[idx + 1])
+        if resp >= 0.12:
+            steps.append((dx * 2.0, dy * 2.0))
+    if len(steps) < 3:
+        return False, 0.0, 0.0
+    step_lens = [math.hypot(dx, dy) for dx, dy in steps]
+    path_len = sum(step_lens)
+    sum_dx = sum(dx for dx, _ in steps)
+    sum_dy = sum(dy for _, dy in steps)
+    net_len = math.hypot(sum_dx, sum_dy)
+    net_frac = net_len / full_w
+    mono_ratio = net_len / max(path_len, 1e-6)
+    if net_len <= 1e-6:
+        return False, 0.0, 0.0
+    ux, uy = sum_dx / net_len, sum_dy / net_len
+    forward_steps = sum(
+        1 for (dx, dy), sl in zip(steps, step_lens)
+        if sl > 0.01 * full_w and (dx * ux + dy * uy) > 0.5 * sl
+    )
+    single_jump_dominated = max(step_lens) > 0.65 * path_len
+    is_sweep = (
+        net_frac > PANO_NET_FRAC_LIMIT
+        and mono_ratio > PANO_MONO_LIMIT
+        and forward_steps >= 3
+        and not single_jump_dominated
+    )
+    return is_sweep, net_frac, mono_ratio
+
+
+def check_focus_subject_motion(ref_g, aligned_others):
+    """检测对焦清晰主体是否跨多帧持续变形移动（如长焦拍动物/飞鸟，背景静止但主体动）。
+
+    aligned_others: 已对齐到 ref_g 的半尺寸灰度图列表（越界区填 <0）。
+    返回 (is_moving_subject, persist_max, focus_med)。
+    """
+    h, w = ref_g.shape[:2]
+    ny, nx = 6, 8
+    bh, bw = h // ny, w // nx
+    if bh < 8 or bw < 8 or not aligned_others:
+        return False, 0.0, 0.0
+
+    hp_ref = np.abs(ref_g - cv2.GaussianBlur(ref_g, (0, 0), 2.0))
+    tile_sharp = np.zeros((ny, nx), dtype=np.float64)
+    for r in range(ny):
+        for c in range(nx):
+            tile_sharp[r, c] = float(hp_ref[r * bh:(r + 1) * bh, c * bw:(c + 1) * bw].mean())
+    focus_tiles = tile_sharp >= np.percentile(tile_sharp, 75)
+
+    persistent_tile_map = np.zeros((ny, nx), dtype=np.float64)
+    focus_motions = []
+    valid_count = 0
+    for ali in aligned_others:
+        valid = ali >= 0
+        if int(valid.sum()) < 100:
+            continue
+        ratio = float(np.median(ref_g[valid]) / max(float(np.median(ali[valid])), 1e-6))
+        ali_norm = np.where(valid, np.clip(ali * ratio, 0.0, 1.0), -1.0).astype(np.float32)
+        diff_s = cv2.GaussianBlur(np.abs(ali_norm - ref_g), (0, 0), 1.5)
+        changed = (diff_s > 0.055) & valid
+
+        tm = np.zeros((ny, nx), dtype=np.float64)
+        for r in range(ny):
+            for c in range(nx):
+                v_sub = valid[r * bh:(r + 1) * bh, c * bw:(c + 1) * bw]
+                if int(v_sub.sum()) < bh * bw * 0.5:
+                    continue
+                c_sub = changed[r * bh:(r + 1) * bh, c * bw:(c + 1) * bw]
+                tm[r, c] = float(c_sub.sum() / v_sub.sum())
+        focus_motions.append(float(tm[focus_tiles].mean()))
+        persistent_tile_map += tm
+        valid_count += 1
+
+    if valid_count == 0:
+        return False, 0.0, 0.0
+    persistent_tile_map /= valid_count
+    persist_max = float(persistent_tile_map.max())
+    focus_med = float(np.median(focus_motions))
+    is_moving = (persist_max > FOCUS_PERSIST_TILE_LIMIT) and (focus_med > FOCUS_MED_MOTION_LIMIT)
+    return is_moving, persist_max, focus_med
+
+
+def _recommend_scale_and_cap(n_still_est, fracs):
+    """按可用静止帧数与 2x2 亚像素象限覆盖度推荐 (scale, max_frames_cap, 简短说明)。"""
+    quads = {(1 if fy >= 0.0 else 0, 1 if fx >= 0.0 else 0) for fx, fy in fracs}
+    q_count = len(quads)
+    spread = max((math.hypot(ax - bx, ay - by)
+                  for ax, ay in fracs for bx, by in fracs), default=0.0)
+    if n_still_est >= 10 and spread >= 0.45 and q_count >= 3:
+        return 2.0, 16, '推荐 2x 超分', q_count, spread
+    if n_still_est >= 8 and spread >= 0.35 and q_count >= 2:
+        return 1.5, 14, '推荐 1.5x 超分', q_count, spread
+    return 1.0, 12, '推荐 1x 净彩', q_count, spread
+
+
+def _is_unsupported_raw_error(exc):
+    """识别 LibRaw 不支持的压缩编码异常（如尼康高效率 HE/HE* RAW）。"""
+    name = type(exc).__name__
+    msg = str(exc)
+    if 'LibRaw' in name or 'Unsupported' in name:
+        return True
+    if 'Unsupported' in msg or 'unsupported' in msg:
+        return True
+    cause = getattr(exc, '__cause__', None)
+    if cause is not None and cause is not exc:
+        return _is_unsupported_raw_error(cause)
+    return False
+
+
 def _judge_sample(files, sample, start_time, max_shift, allow_extend):
-    """对给定帧子集做三指标判定；返回 Verdict。
+    """对给定帧子集做防误合闸门与三指标判定；返回 Verdict。
 
     allow_extend=True 且位移/运动剔除后可用帧不足门槛时返回 None——
     说明抽样不足以定论，调用方应换全组帧重估（组内其余帧可能够用），
@@ -338,36 +537,71 @@ def _judge_sample(files, sample, start_time, max_shift, allow_extend):
     # 抽样子集里选最锐者为参考；半尺寸灰度解码 + 高频能量
     grays, scored = {}, []
     for p in sample:
-        g = read_raw_as_gray(p, half_size=True)
+        try:
+            g = read_raw_as_gray(p, half_size=True)
+        except Exception as exc:
+            if _is_unsupported_raw_error(exc):
+                return Verdict(
+                    files, start_time, "no",
+                    "RAW 压缩格式暂不支持（如高效率 HE/HE* 编码，需无损压缩或未压缩 RAW）",
+                    recommended_scale=0.0,
+                )
+            raise
         grays[p] = g
         scored.append((float((g - cv2.GaussianBlur(g, (0, 0), 2.0)).std()), p))
+
+    # 前置闸门 1：单向接片 / 摇摄扫景检测（按时间序相邻帧轨迹判定）
+    ordered_grays = [grays[p] for p in sample]
+    is_sweep, net_frac, mono_ratio = check_panorama_sweep(ordered_grays)
+    if is_sweep:
+        return Verdict(
+            files, start_time, "no",
+            f"疑似接片或单向摇摄扫景（单向平移占画幅 {net_frac:.0%}），不适合超分合成",
+            metrics={"net_shift_frac": net_frac, "mono_ratio": mono_ratio},
+            recommended_scale=0.0,
+        )
+
     scored.sort(key=lambda x: -x[0])
     ref = scored[0][1]
     ref_g = grays[ref]
     if not max_shift:
         max_shift = auto_shift_limit(next(iter(grays.values())).shape)
 
-    # 指标一：位移范围（半尺寸相位相关 → 全尺寸 ×2），超限帧剔除
+    # 指标一：相位相关置信度 + 位移范围（半尺寸相位相关 → 全尺寸 ×2），超限/失配帧剔除
     shift_full = {ref: (0.0, 0.0)}
+    resps = {ref: 1.0}
     for p in sample:
         if p == ref:
             continue
-        dx, dy, _ = estimate_shift(ref_g, grays[p])
+        dx, dy, resp = estimate_shift(ref_g, grays[p])
         shift_full[p] = (dx * 2.0, dy * 2.0)
+        resps[p] = float(resp)
     dists = {p: math.hypot(*shift_full[p]) for p in sample}
     max_dist = max(dists.values())
-    usable = [p for p in sample if dists[p] <= max_shift]
+    usable = [p for p in sample if resps[p] >= PHASE_RESP_MIN and dists[p] <= max_shift]
     if len(usable) < MIN_COMPOSE_FRAMES:
         if allow_extend:
             return None
+        low_resp_cnt = sum(1 for p in sample if resps[p] < PHASE_RESP_MIN)
+        within_shift_cnt = sum(1 for p in sample if dists[p] <= max_shift)
+        if low_resp_cnt > 0 and within_shift_cnt >= MIN_COMPOSE_FRAMES:
+            return Verdict(
+                files, start_time, "no",
+                f"画面变动或换构图过大（相关性过低 {low_resp_cnt} 张），同景可用仅 {len(usable)} 张"
+                f"（需≥{MIN_COMPOSE_FRAMES}）",
+                metrics={"min_phase_resp": min(resps.values()), "max_shift_px": max_dist},
+                recommended_scale=0.0,
+            )
         return Verdict(files, start_time, "no",
                        f"抖动过大：已剔除位移>{max_shift:.0f}px 的帧，可用仅 {len(usable)} 张"
                        f"（需≥{MIN_COMPOSE_FRAMES}）",
-                       metrics={"max_shift_px": max_dist})
+                       metrics={"max_shift_px": max_dist},
+                       recommended_scale=0.0)
 
-    # 指标二：内容运动（按位移 warp 回参考帧后比差异区占比），超限帧剔除
+    # 指标二：全图内容运动（按位移 warp 回参考帧后比差异区占比），超限帧剔除
     h, w = ref_g.shape
     motion = {ref: 0.0}
+    aligned_map = {}
     for p in usable:
         if p == ref:
             continue
@@ -375,6 +609,7 @@ def _judge_sample(files, sample, start_time, max_shift, allow_extend):
                         [0, 1, -shift_full[p][1] / 2.0]])
         aligned = cv2.warpAffine(grays[p], M, (w, h), flags=cv2.INTER_LINEAR,
                                  borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
+        aligned_map[p] = aligned
         valid = aligned >= 0
         diff = np.abs(aligned - ref_g)
         motion[p] = float(((diff > MOTION_DIFF) & valid).sum() / max(valid.sum(), 1))
@@ -386,30 +621,50 @@ def _judge_sample(files, sample, start_time, max_shift, allow_extend):
         return Verdict(files, start_time, "no",
                        f"画面内容在动：剔除后可用仅 {len(still)} 张（需≥{MIN_COMPOSE_FRAMES}，"
                        f"差异区最大 {worst:.0%}）",
-                       metrics={"motion_frac": worst})
+                       metrics={"motion_frac": worst},
+                       recommended_scale=0.0)
 
-    # 指标三：亚像素多样性（小数位移两两最大欧氏距离）
+    # 前置闸门 2：焦点主体持续运动检测（拦截长焦拍动物/飞鸟等背景静但主体动的连拍）
+    still_aligned = [aligned_map[p] for p in still if p != ref and p in aligned_map]
+    is_subj_moving, persist_max, focus_med = check_focus_subject_motion(ref_g, still_aligned)
+    if is_subj_moving:
+        return Verdict(
+            files, start_time, "no",
+            f"焦点主体持续运动（局部连续变化 {persist_max:.0%}，如动物/飞鸟活动），建议保留单张",
+            metrics={"persist_tile_max": persist_max, "focus_motion_med": focus_med},
+            recommended_scale=0.0,
+        )
+
+    # 指标三：亚像素多样性与推荐合成档位（1x / 1.5x / 2x）
     fracs = []
     for p in still:
         dx, dy = shift_full[p]
         fracs.append((dx - round(dx), dy - round(dy)))
-    spread = max(math.hypot(ax - bx, ay - by)
-                 for ax, ay in fracs for bx, by in fracs)
+    estimated = len(sample) < len(files)
+    n_still_est = round(len(files) * len(still) / len(sample))
+    rec_scale, _cap_frames, rec_label, q_count, spread = _recommend_scale_and_cap(n_still_est, fracs)
+    suggested = min(16, n_still_est)
+
     if spread < SUBPIXEL_SPREAD:
         return Verdict(files, start_time, "denoise_only",
-                       "三脚架近零位移：合成只降噪、不增加细节",
-                       metrics={"subpixel_spread_px": spread})
+                       f"三脚架/近零位移：推荐 1x 原像素净彩（消除伪色与噪点，建议用 {suggested} 帧）",
+                       suggested_frames=suggested,
+                       metrics={"subpixel_spread_px": spread, "quadrants": q_count},
+                       recommended_scale=1.0)
 
-    estimated = len(sample) < len(files)
-    suggested = min(16, round(len(files) * len(still) / len(sample)))
     dropped = len(sample) - len(still)
     extra = f"，已剔除 {dropped} 帧" if dropped else ""
     sampling_note = f'抽查 {len(sample)}/{len(files)} 帧，估计' if estimated else ''
-    return Verdict(files, start_time, "ok",
-                   f"{sampling_note}建议用 {suggested} 帧{extra}（画面移动 {max_dist:.1f}px，帧间抖动差异 {spread:.2f}px）",
-                   suggested_frames=suggested,
-                   metrics={"max_shift_px": max_dist, "subpixel_spread_px": spread,
-                            "sampled_frames": len(sample), "suggested_is_estimate": estimated})
+    return Verdict(
+        files, start_time, "ok",
+        f"{rec_label} · {sampling_note}建议用 {suggested} 帧{extra}"
+        f"（画面移动 {max_dist:.1f}px，亚像素跨度 {spread:.2f}px）",
+        suggested_frames=suggested,
+        metrics={"max_shift_px": max_dist, "subpixel_spread_px": spread,
+                 "quadrants": q_count, "sampled_frames": len(sample),
+                 "suggested_is_estimate": estimated},
+        recommended_scale=rec_scale,
+    )
 
 
 def judge_group(files, done_registry=None, sample_frames=8, max_shift=0.0, start_time=0.0):
@@ -423,7 +678,8 @@ def judge_group(files, done_registry=None, sample_frames=8, max_shift=0.0, start
     n = len(files)
     if n < MIN_COMPOSE_FRAMES:
         return Verdict(files, start_time, "no",
-                       f"帧数不足（只有 {n} 张，需 ≥{MIN_COMPOSE_FRAMES}）")
+                       f"帧数不足（只有 {n} 张，需 ≥{MIN_COMPOSE_FRAMES}）",
+                       recommended_scale=0.0)
 
     if done_registry:
         hit = done_registry.get(group_fingerprint(files))
@@ -443,7 +699,7 @@ def judge_group(files, done_registry=None, sample_frames=8, max_shift=0.0, start
     return v
 
 
-def scan_and_judge(input_folder=None, output_dir=None, gap=2.0, min_frames=4,
+def scan_and_judge(input_folder=None, output_dir=None, gap=None, min_frames=4,
                    sample_frames=8, max_shift=0.0, progress_cb=None, cancel_cb=None,
                    files=None):
     """入口：快筛 + 逐组深判。返回 (verdicts, singles_count)。

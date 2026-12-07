@@ -1255,3 +1255,64 @@ def test_image_aspect_honors_exif_orientation(tmp_path):
     assert pw.image_aspect(str(bad)) is None
     assert pw.image_aspect(None) is None
     assert pw.image_aspect('') is None
+
+
+def test_sr_synth_modes_and_auto_per_group_routing(root, monkeypatch, tmp_path):
+    """验证自动推荐/1x净彩/1.5x/2x 模式徽章显示及自动按组分配目标倍率。"""
+    import sr_gui
+    import sr_process
+    from sr_suggest import Verdict
+
+    monkeypatch.setattr(sr_gui, '_exe_dir', str(tmp_path))
+    app = sr_gui.App(root)
+    assert app.var_mode.get() == '自动推荐'
+
+    g1 = [tmp_path / f'DSC_{i:04}.NEF' for i in range(1, 5)]
+    g2 = [tmp_path / f'DSC_{i:04}.NEF' for i in range(11, 20)]
+    g3 = [tmp_path / f'DSC_{i:04}.NEF' for i in range(31, 45)]
+    verdicts = [
+        Verdict(g1, 0, 'denoise_only', '三脚架净彩', suggested_frames=4, recommended_scale=1.0),
+        Verdict(g2, 0, 'ok', '折中超分', suggested_frames=9, recommended_scale=1.5),
+        Verdict(g3, 0, 'ok', '满血超分', suggested_frames=14, recommended_scale=2.0),
+    ]
+    app._populate(verdicts, 0, False)
+    assert app.checked == {1, 2, 3}
+    row_badges = [app.tree.item(str(i), 'values')[4] for i in (1, 2, 3)]
+    assert '1x 净彩' in row_badges[0]
+    assert '1.5x 超分' in row_badges[1]
+    assert '2x 超分' in row_badges[2]
+
+    app.var_dst.set(str(tmp_path))
+    captured = {}
+
+    def fake_batch(groups, out_dir, kwargs, **rest):
+        captured.update(groups=groups, kwargs=kwargs, rest=rest)
+        return {'ok': 3, 'skipped': 0, 'failed': 0, 'unsuitable': 0}
+
+    monkeypatch.setattr(sr_process, 'run_batch', fake_batch)
+
+    class ImmediateThread:
+        def __init__(self, target, **kwargs):
+            self.target = target
+        def start(self):
+            self.target()
+        def is_alive(self):
+            return False
+
+    monkeypatch.setattr(sr_gui.threading, 'Thread', ImmediateThread)
+    app._run()
+    gkw = captured['rest']['group_kwargs']
+    assert gkw['DSC_0001-DSC_0004']['scale'] == 1.0
+    assert gkw['DSC_0001-DSC_0004']['max_frames'] == 12
+    assert gkw['DSC_0011-DSC_0019']['scale'] == 1.5
+    assert gkw['DSC_0011-DSC_0019']['max_frames'] == 14
+    assert 'DSC_0031-DSC_0044' not in gkw and captured['kwargs']['scale'] == 2.0
+
+    # 手动切到固定 1x 原像素净彩模式：不再按组拆分，统一走 1.0x 原生网格
+    app.var_mode.set('1x 原像素净彩')
+    app._apply_mode()
+    captured.clear()
+    app._run()
+    assert captured['kwargs']['scale'] == 1.0
+    assert captured['kwargs']['master_scale'] is None
+    assert 'group_kwargs' not in captured['rest']

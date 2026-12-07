@@ -25,6 +25,7 @@ import rawpy
 
 from align import align_all_frames, align_frame, find_best_ref_frame, read_raw_as_gray
 from super_res import enhance_sharpness, denoise
+import sr_bayer
 import sr_moon
 
 
@@ -442,12 +443,12 @@ def _available_memory_bytes():
     return None
 
 
-def _frame_cache_bytes(width, height, frames):
-    """重建期同时缓存全部帧的占用（uint16 三通道）：45MP 一帧约 274MB。"""
-    return int(width) * int(height) * 3 * 2 * max(0, int(frames))
+def _frame_cache_bytes(width, height, frames, channels=3):
+    """重建期同时缓存全部帧的占用：三通道 uint16 约 274MB/45MP，拜耳单通道约 91MB/45MP。"""
+    return int(width) * int(height) * int(channels) * 2 * max(0, int(frames))
 
 
-def _frame_cache_note(width, height, frames, available_bytes):
+def _frame_cache_note(width, height, frames, available_bytes, channels=3):
     """缓存远超当前可用内存时给出可操作提示。
 
     只提醒，不减少帧数、不改母版尺寸、不阻止输出——用户明确要求这三项
@@ -455,7 +456,7 @@ def _frame_cache_note(width, height, frames, available_bytes):
     """
     if available_bytes is None:
         return None
-    need = _frame_cache_bytes(width, height, frames)
+    need = _frame_cache_bytes(width, height, frames, channels=channels)
     if need <= available_bytes * 0.5:
         return None
     gib = 1024 ** 3
@@ -616,22 +617,33 @@ _XYZ_TO_SRGB = np.array([[3.2406, -1.5372, -0.4986],
                          [-0.9689, 1.8758, 0.0415],
                          [0.0557, -0.2040, 1.0570]], np.float64)
 
+_BRADFORD = np.array([[0.8951, 0.2664, -0.1614],
+                      [-0.7502, 1.7135, 0.0367],
+                      [0.0389, -0.0685, 1.0296]], np.float64)
+_BRADFORD_INV = np.linalg.inv(_BRADFORD)
+
 
 def dng_camera_to_srgb(color_matrix, as_shot_neutral):
-    """按写进 DNG 的标签推 camera->线性sRGB 变换，与 Lightroom 同口径。
+    """按写进 DNG 的标签推 camera->线性sRGB 变换（Bradford 白点适应），与 Lightroom 同口径。
 
-    为什么不用 derive_camera_to_srgb 的实测仿射：那是用某一张参考帧拟合的，
-    夜景这种暗、色彩单一的画面拟合出来的映射偏差很大——内嵌预览和 JPG 会
-    洗完发灰/发紫，而 DNG 数据本身没问题（2026-11-11 实测：预览天空
-    [24.7,24.4,26.4]，同一 DNG 用 rawpy 按标签渲染是 [12.4,10.3,17.1]）。
-    DNG 标签（ColorMatrix1 + AsShotNeutral）本来就是给渲染器用的标准口径。
+    Adobe DNG 规范中 ColorMatrix1 将 XYZ 映射到未乘白平衡的相机原生 RGB，
+    故 inv(ColorMatrix1) @ as_shot_neutral 即现场光源在 XYZ 空间下的白点，
+    经 Bradford 锥体空间适应到 sRGB D65 白点后，严格满足 A @ as_shot_neutral == [1, 1, 1]。
     """
     m = np.asarray(color_matrix, np.float64)
     n = np.asarray(as_shot_neutral, np.float64).reshape(3)
     if m.shape != (3, 3) or not np.isfinite(m).all() or n.min() <= 0:
         return None
     try:
-        A = _XYZ_TO_SRGB @ np.linalg.inv(m) @ np.diag(1.0 / n)
+        m_inv = np.linalg.inv(m)
+        xyz_scene = m_inv @ n
+        xyz_d65 = np.linalg.inv(_XYZ_TO_SRGB) @ np.ones(3, np.float64)
+        cone_scene = _BRADFORD @ xyz_scene
+        cone_d65 = _BRADFORD @ xyz_d65
+        if np.any(np.abs(cone_scene) < 1e-8):
+            return None
+        adapt = _BRADFORD_INV @ np.diag(cone_d65 / cone_scene) @ _BRADFORD
+        A = _XYZ_TO_SRGB @ adapt @ m_inv
     except np.linalg.LinAlgError:
         return None
     return A, np.zeros(3, np.float64)
@@ -903,7 +915,7 @@ SHARP_GATE_MIN_KEEP = 6
 
 
 def select_best_frames(raw_files, shifts, ref_idx, max_frames=16, max_shift=150.0,
-                       sharp=None, sharp_gate=True):
+                       sharp=None, sharp_gate=True, phase_period=1.0):
     """选择最佳帧
 
     sharp（各帧 sharpness_score 得分，与 raw_files 同序）给出且 sharp_gate=True
@@ -950,11 +962,12 @@ def select_best_frames(raw_files, shifts, ref_idx, max_frames=16, max_shift=150.
         print(f"  警告: 过滤后只剩{len(candidates)}帧，放宽阈值")
         candidates = list(range(n))
 
-    # 从候选中选亚像素分布最均匀的
+    # 从候选中选相位分布最均匀的（拜耳直融取 phase_period=2.0 同步覆盖 2x2 色彩晶胞与亚像素）
     if len(candidates) <= max_frames:
         selected_indices = sorted(candidates)
     else:
-        phase_arr = np.mod(np.asarray(shifts, dtype=np.float64), 1.0)
+        period = float(phase_period) if phase_period and phase_period > 0 else 1.0
+        phase_arr = np.mod(np.asarray(shifts, dtype=np.float64), period)
         selected = [ref_idx]
         while len(selected) < max_frames:
             best_idx = -1
@@ -964,7 +977,7 @@ def select_best_frames(raw_files, shifts, ref_idx, max_frames=16, max_shift=150.
                     continue
                 min_dist = min(
                     np.linalg.norm(np.minimum(np.abs(phase_arr[i] - phase_arr[j]),
-                                              1.0 - np.abs(phase_arr[i] - phase_arr[j])))
+                                              period - np.abs(phase_arr[i] - phase_arr[j])))
                     for j in selected
                 )
                 if min_dist > best_min_dist:
@@ -1555,75 +1568,99 @@ def _fusion_tile(tile, sr_w, sr_h):
 
 def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camera_linear=False,
               blur_gate=True, use_homography=True, use_noise_weight=True,
-              use_local_align=True, use_exposure_weight=True, workers=0, metadata=None):
+              use_local_align=True, use_exposure_weight=True, workers=0, metadata=None,
+              bayer_direct=None):
     """
-    超分辨率重建 v2：SR 网格直接融合
-
-    旧版（reconstruct_legacy）先把每帧插值回参考帧网格再统一放大，
-    亚像素相位信息在"对齐回参考帧"那一步就被抹掉，融合只剩降噪。
-
-    这一版：
-      1. 全分辨率精修每帧位移（补偿半尺寸对齐的残差）
-      2. 估计并校正帧间光度增益/偏置（线性域仿射，跨曝光序列的归一
-         先于门控与融合）
-      3. 每帧按含小数部分的位移直接 remap 到超分网格——各帧采样
-         落在超分网格的不同亚相位上，融合才可能真正增加细节
-      4. 分块鲁棒融合：以逐像素中位数为锚压低离群帧（运动/鬼影），
-         替代旧版的高斯掩码
-      5. 对齐模型：相位相关 -> ECC 欧氏 -> ECC 单应（解析门控 + 残差验收，
-         不达标退回欧氏——任何情况都不差于纯欧氏）
-      6. 噪声感知加权：实测残差定权（锐帧多信、糊帧少信），截断 [0.5, 2]
-      7. 局部对齐（视差校正）：全局 warp 后分块相位相关精修残差平移，
-         最近物体的帧间分歧全局模型吃不掉（实测可达数像素），场修正残差
-         须优于全局（≤0.98×）才生效
-      8. 跨曝光融合：像素级良曝度权重（Mertens，原生亮度上取——亮像素信
-         不裁切的帧、暗像素信高增益帧）；组内亮度跨度 >0.3 档时曝光锚点
-         移到最暗可用帧（母版全部为除法校正，原生高光不被 16bit 削顶），
-         tone mapping 留给 LR/渲染
-
-    camera_linear=True 时帧按线性相机原生色彩空间解码（Linear DNG 用），
-    融合结果保持线性、不做任何显示变换。
+    超分辨率重建 v2/v3：支持拜耳 RAW 原生单通道核回归直融与三通道 SR 网格鲁棒融合
     """
     n = len(raw_files)
-
-    # 帧缓存：uint16（45MP 一帧 float32 要 540MB，16 帧装不下）
-    print("  读入帧缓存 (uint16)...")
-    _tc = time.time()
-
-    def _decode_one(f):
-        """解码 + 量化为 uint16；rawpy 的 postprocess 释放 GIL，可多线程并行。"""
-        try:
-            img = read_raw_full(f, camera_space=camera_linear)
-        except MemoryError:
-            raise _memory_shortage(0, n) from None
-        except Exception as exc:
-            raise RuntimeError(f"读帧失败: {f}（全尺寸解码，原因: {exc}）") from exc
-        out = (np.clip(img, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16)
-        del img
-        return out
-
-    # 第一帧串行：先拿尺寸做内存提示，也用它给并行闸定预算（45MP 单路峰值约 0.8GB）
-    first = _decode_one(raw_files[0])
-    # 先量化再提醒：质量档 24 帧 45MP 约 6.6GB，不能等 OOM 才让用户知道
-    note = _frame_cache_note(first.shape[1], first.shape[0], n, _available_memory_bytes())
-    if note:
-        print(note)
-    frames = [first]
-    nw = _frame_read_workers(workers, n, first.nbytes)
-    if nw > 1:
-        print(f"  读帧并行: 请求 {workers or '自动'}，实际 {nw}")
-        with ThreadPoolExecutor(max_workers=nw) as ex:
-            frames.extend(ex.map(_decode_one, raw_files[1:]))
+    scale = float(scale)
+    if bayer_direct is None:
+        use_bayer = bool(camera_linear) and n > 0 and all(sr_bayer.probe_bayer_raw(f) for f in raw_files)
     else:
-        for f in raw_files[1:]:
-            frames.append(_decode_one(f))
-    print(f"  [计时] 读帧 {time.time() - _tc:.1f}s")
+        use_bayer = bool(bayer_direct)
 
-    # 位移精修（平移+旋转）+ 光度校正参数
-    ref_u16 = frames[ref_idx]
-    h, w = ref_u16.shape[:2]
-    ref_gray = np.power(np.clip(np.mean(ref_u16, axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2)
-    ref_half = cv2.resize(ref_gray, (ref_gray.shape[1] // 2, ref_gray.shape[0] // 2))
+    _tc = time.time()
+    frames = None
+    bayer_frames = None
+
+    if use_bayer:
+        print("  读入原生拜耳马赛克帧缓存 (单通道 uint16，体积省 67%)...")
+
+        def _decode_bayer(f):
+            try:
+                return sr_bayer.read_bayer_frame(f)
+            except MemoryError:
+                raise _memory_shortage(0, n) from None
+            except Exception as exc:
+                raise RuntimeError(f"读帧失败: {f}（拜耳马赛克读取，原因: {exc}）") from exc
+
+        first_b = _decode_bayer(raw_files[0])
+        mh0, mw0 = first_b['mosaic'].shape[:2]
+        note = _frame_cache_note(mw0, mh0, n, _available_memory_bytes(), channels=1)
+        if note:
+            print(note)
+        bayer_frames = [first_b]
+        nw = _frame_read_workers(workers, n, first_b['mosaic'].nbytes)
+        if nw > 1:
+            print(f"  读帧并行: 请求 {workers or '自动'}，实际 {nw}")
+            with ThreadPoolExecutor(max_workers=nw) as ex:
+                bayer_frames.extend(ex.map(_decode_bayer, raw_files[1:]))
+        else:
+            for f in raw_files[1:]:
+                bayer_frames.append(_decode_bayer(f))
+        print(f"  [计时] 拜耳读帧 {time.time() - _tc:.1f}s")
+        h, w = bayer_frames[ref_idx]['mosaic'].shape[:2]
+        ref_gray = sr_bayer.bayer_frame_to_gray(bayer_frames[ref_idx], half_size=False)
+        ref_half = sr_bayer.bayer_frame_to_gray(bayer_frames[ref_idx], half_size=True)
+    else:
+        # 帧缓存：uint16（45MP 一帧 float32 要 540MB，16 帧装不下）
+        print("  读入帧缓存 (uint16)...")
+
+        def _decode_one(f):
+            """解码 + 量化为 uint16；rawpy 的 postprocess 释放 GIL，可多线程并行。"""
+            try:
+                img = read_raw_full(f, camera_space=camera_linear)
+            except MemoryError:
+                raise _memory_shortage(0, n) from None
+            except Exception as exc:
+                raise RuntimeError(f"读帧失败: {f}（全尺寸解码，原因: {exc}）") from exc
+            out = (np.clip(img, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16)
+            del img
+            return out
+
+        # 第一帧串行：先拿尺寸做内存提示，也用它给并行闸定预算（45MP 单路峰值约 0.8GB）
+        first = _decode_one(raw_files[0])
+        # 先量化再提醒：质量档 24 帧 45MP 约 6.6GB，不能等 OOM 才让用户知道
+        note = _frame_cache_note(first.shape[1], first.shape[0], n, _available_memory_bytes())
+        if note:
+            print(note)
+        frames = [first]
+        nw = _frame_read_workers(workers, n, first.nbytes)
+        if nw > 1:
+            print(f"  读帧并行: 请求 {workers or '自动'}，实际 {nw}")
+            with ThreadPoolExecutor(max_workers=nw) as ex:
+                frames.extend(ex.map(_decode_one, raw_files[1:]))
+        else:
+            for f in raw_files[1:]:
+                frames.append(_decode_one(f))
+        print(f"  [计时] 读帧 {time.time() - _tc:.1f}s")
+
+        # 位移精修（平移+旋转）+ 光度校正参数
+        ref_u16 = frames[ref_idx]
+        h, w = ref_u16.shape[:2]
+        ref_gray = np.power(np.clip(np.mean(ref_u16, axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2)
+        ref_half = cv2.resize(ref_gray, (ref_gray.shape[1] // 2, ref_gray.shape[0] // 2))
+
+    def _frame_gray_pair(idx):
+        if use_bayer:
+            fg_full = sr_bayer.bayer_frame_to_gray(bayer_frames[idx], half_size=False)
+            fg_h = sr_bayer.bayer_frame_to_gray(bayer_frames[idx], half_size=True)
+            return fg_full, fg_h
+        fg_full = np.power(np.clip(np.mean(frames[idx], axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2)
+        fg_h = cv2.resize(fg_full, (fg_full.shape[1] // 2, fg_full.shape[0] // 2))
+        return fg_full, fg_h
+
     gains = np.ones(n, dtype=np.float32)
     biases = np.zeros(n, dtype=np.float32)
     med_gamma = np.zeros(n, dtype=np.float32)   # 原生亮度中位数（曝光锚定用）
@@ -1645,10 +1682,9 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         帧与帧之间完全独立（只读 frames/ref_gray/ref_half），所以可以并行；
         每路峰值约 fg 一张半分辨率灰度的 1.2GB/8 量级，故按内存闸限流。
         """
-        fg = np.power(np.clip(np.mean(frames[i], axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2)
+        fg, fg_half = _frame_gray_pair(i)
         shift_i = _refine_shift(ref_gray, fg, shifts[i])
         gain_i, bias_i = _estimate_gain_bias(ref_gray, fg, shift_i)
-        fg_half = cv2.resize(fg, (fg.shape[1] // 2, fg.shape[0] // 2))
         med_i = float(np.median(fg_half))
         sigma_i = _noise_sigma_gamma(fg_half)
         # ECC 欧氏精修（半尺寸）: 捕捉帧间旋转，纯平移模型下 0.2° = 边缘 ~15px 错位
@@ -1800,6 +1836,35 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     if len(usable) < n:
         gc.collect()
 
+    # 焦点主体持续运动拦截（即使调用方绕过 sr_suggest 直接调 process/reconstruct 亦保护）
+    if use_deghost and ref_half.shape[0] >= 96 and ref_half.shape[1] >= 128:
+        from sr_suggest import check_focus_subject_motion
+        hh_m, hw_m = ref_half.shape
+        xs_m = np.arange(hw_m, dtype=np.float32)
+        ys_m = np.arange(hh_m, dtype=np.float32)
+        ali_halves = []
+        for i in usable:
+            if i == ref_idx:
+                continue
+            fh_i = (sr_bayer.bayer_frame_to_gray(bayer_frames[i], half_size=True)
+                    if use_bayer else
+                    cv2.resize(np.power(np.clip(np.mean(frames[i], axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2),
+                               (hw_m, hh_m)))
+            P32_m = (S2i @ warps[i] @ S2).astype(np.float32)
+            den_m = P32_m[2, 0] * xs_m[None, :] + P32_m[2, 1] * ys_m[:, None] + P32_m[2, 2]
+            ali_m = cv2.remap(fh_i,
+                              (P32_m[0, 0] * xs_m[None, :] + P32_m[0, 1] * ys_m[:, None] + P32_m[0, 2]) / den_m,
+                              (P32_m[1, 0] * xs_m[None, :] + P32_m[1, 1] * ys_m[:, None] + P32_m[1, 2]) / den_m,
+                              interpolation=cv2.INTER_LINEAR,
+                              borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
+            ali_halves.append(ali_m)
+        is_subj_mv, persist_mv, _ = check_focus_subject_motion(ref_half, ali_halves)
+        del ali_halves
+        if is_subj_mv:
+            raise ValueError(
+                f'焦点主体持续运动（局部连续变化 {persist_mv:.0%}，如动物/飞鸟活动），无法合成清晰母版。\n'
+                '建议: 该场景保留单张最佳帧。')
+
     # 局部对齐（视差校正）：全局 warp 后分块相位相关精修残差平移。
     # 最近物体的帧间分歧全局模型吃不掉（实测可达数像素），场修正残差
     # 半尺寸全图 RMS 须优于全局（≤0.98×）才采纳；不保证每个局部或真值误差都改善。
@@ -1810,8 +1875,12 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         for i in usable:
             if i == ref_idx:
                 continue
-            fg = np.power(np.clip(np.mean(frames[i], axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2)
-            fh = cv2.resize(fg, (fg.shape[1] // 2, fg.shape[0] // 2))
+            if use_bayer:
+                fh = sr_bayer.bayer_frame_to_gray(bayer_frames[i], half_size=True)
+                fg = None
+            else:
+                fg = np.power(np.clip(np.mean(frames[i], axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2)
+                fh = cv2.resize(fg, (fg.shape[1] // 2, fg.shape[0] // 2))
             P32 = (S2i @ warps[i] @ S2).astype(np.float32)
             xs = np.arange(hw, dtype=np.float32)
             ys = np.arange(hh, dtype=np.float32)
@@ -1903,7 +1972,8 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         crop_x0 = crop_y0 = 0
         crop_w, crop_h = w, h
 
-    sr_h, sr_w = crop_h * scale, crop_w * scale
+    sr_h = max(1, int(round(crop_h * scale)))
+    sr_w = max(1, int(round(crop_w * scale)))
     if metadata is not None:
         # 与融合使用同一份几何信息，验收不再按尺寸比例猜裁切偏移。
         metadata.update(
@@ -1918,6 +1988,36 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     print(f"  原始: {w}x{h}")
     print(f"  重叠区域: ({crop_x0},{crop_y0}) {crop_w}x{crop_h}")
     print(f"  超分输出: {sr_w}x{sr_h}")
+
+    if use_bayer:
+        _tf = time.time()
+        any_proj = any(proj[i] for i in usable)
+        if any_proj:
+            names = ','.join(raw_files[i].stem for i in usable if proj[i])
+            print(f"  透视warp生效帧: {names}")
+        bayer_tile = 512 if tile >= 512 else int(tile)
+        out_bayer = sr_bayer.reconstruct_bayer(
+            raw_files=raw_files,
+            warps=warps,
+            proj=proj,
+            fields=fields,
+            usable=usable,
+            ref_idx=ref_idx,
+            gains_u=gains_u,
+            biases_u=biases_u,
+            w_us=w_us,
+            wexp_active=wexp_active,
+            crop_xywh=(crop_x0, crop_y0, crop_w, crop_h),
+            scale=scale,
+            use_deghost=use_deghost,
+            tile=bayer_tile,
+            workers=workers,
+            bayer_frames=bayer_frames,
+        )
+        print(f"  [计时] 拜耳核回归直融 {time.time() - _tf:.1f}s")
+        del bayer_frames
+        gc.collect()
+        return out_bayer, (w, h)
 
     # 分块鲁棒融合（块间独立——多线程并行；remap/GaussianBlur 释放 GIL）
     out = np.zeros((sr_h, sr_w, 3), dtype=np.uint16)
@@ -2059,7 +2159,8 @@ def reconstruct_legacy(raw_files, shifts, ref_idx, scale, use_deghost):
     print(f"  原始: {w}x{h}")
     print(f"  重叠区域: ({crop_x0},{crop_y0}) {crop_w}x{crop_h}")
 
-    sr_h, sr_w = crop_h * scale, crop_w * scale
+    sr_h = max(1, int(round(crop_h * float(scale))))
+    sr_w = max(1, int(round(crop_w * float(scale))))
     print(f"  超分输出: {sr_w}x{sr_h}")
 
     sr_sum = np.zeros((sr_h, sr_w, 3), dtype=np.float64)
@@ -2351,13 +2452,16 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         # 好过跑到重建期报一句误导性的"画面内容大幅移动"
         raise ValueError(
             f"输入仅 {n} 帧：多帧合成至少需要 4 帧，请补充连拍或改用单张最佳帧")
+    scale = float(scale)
     print(f"  文件数: {n}")
+    est_full_w = 0
     if not max_shift:
         try:
             import rawpy
             with rawpy.imread(str(raw_files[0])) as _r:
                 _sz = _r.sizes
-            max_shift = max(150, int(0.08 * max(_sz.width, _sz.height)))
+            est_full_w = max(_sz.width, _sz.height)
+            max_shift = max(150, int(0.08 * est_full_w))
         except Exception:
             max_shift = 150.0   # 非 RAW 输入（JPG 组）：保底阈值
     print(f"  位移剔除上限: {max_shift}px（0=自动：画面最大边 8%，保底 150）")
@@ -2366,7 +2470,17 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     print("\n[1/4] 找最佳参考帧并对齐...")
     _t1 = time.time()
     ref_idx = find_best_ref_frame(raw_files, half_size=True, workers=threads)
-    shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True, workers=threads)
+    try:
+        _align_ret = align_all_frames(
+            raw_files, ref_idx, half_size=True, workers=threads, return_responses=True
+        )
+    except TypeError:
+        _align_ret = align_all_frames(raw_files, ref_idx, half_size=True, workers=threads)
+    if len(_align_ret) == 3:
+        shifts, sharp_scores, phase_resps = _align_ret
+    else:
+        shifts, sharp_scores = _align_ret
+        phase_resps = [1.0] * len(raw_files)
     from sr_archive import quality_ranking, ranking_text
     ranking_rows = quality_ranking(archive_sources, sharp_scores)
     ranking_path = Path(_output_base(output_path) + '_质量排序.txt')
@@ -2396,12 +2510,55 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         print(f"    {f.name}: dx={dx:+.2f} dy={dy:+.2f} dist={dist:.2f}px  "
               f"亚像素=({frac_x:.3f},{frac_y:.3f})")
 
-    # 选择最佳帧
+    # 前置防误合保护（即使直接调用 process 亦拦截异景帧与单向接片扫景）
+    if not use_legacy:
+        from sr_suggest import PHASE_RESP_MIN, PANO_NET_FRAC_LIMIT, PANO_MONO_LIMIT
+        valid_resp_idx = [i for i in range(len(raw_files))
+                          if i == ref_idx or phase_resps[i] >= PHASE_RESP_MIN]
+        if len(valid_resp_idx) < 4:
+            raise ValueError(
+                f"画面变动或换构图过大（相位相关性过低），同景有效帧仅 {len(valid_resp_idx)} 张（需≥4）"
+            )
+        if len(valid_resp_idx) >= 4:
+            span_ref = float(est_full_w) if est_full_w > 0 else max(float(max_shift) / 0.08, 320.0)
+            v_steps = [
+                (shifts[valid_resp_idx[k + 1]][0] - shifts[valid_resp_idx[k]][0],
+                 shifts[valid_resp_idx[k + 1]][1] - shifts[valid_resp_idx[k]][1])
+                for k in range(len(valid_resp_idx) - 1)
+            ]
+            s_lens = [float(np.hypot(dx, dy)) for dx, dy in v_steps]
+            p_len = sum(s_lens)
+            sum_dx = sum(dx for dx, _ in v_steps)
+            sum_dy = sum(dy for _, dy in v_steps)
+            n_len = float(np.hypot(sum_dx, sum_dy))
+            if n_len > 1e-6 and p_len > 1e-6:
+                ux, uy = sum_dx / n_len, sum_dy / n_len
+                fwd = sum(1 for (dx, dy), sl in zip(v_steps, s_lens)
+                          if sl > 0.01 * span_ref and (dx * ux + dy * uy) > 0.5 * sl)
+                if (n_len / span_ref > PANO_NET_FRAC_LIMIT
+                        and n_len / p_len > PANO_MONO_LIMIT
+                        and fwd >= 3
+                        and max(s_lens) <= 0.65 * p_len):
+                    raise ValueError(
+                        f"疑似接片或单向摇摄扫景（单向平移占画幅 {n_len / span_ref:.0%}），不适合超分合成"
+                    )
+        if len(valid_resp_idx) < len(raw_files):
+            dropped_low = [raw_files[i].name for i in range(len(raw_files)) if i not in set(valid_resp_idx)]
+            print(f"  [剔除] 相位相关性过低 ({len(dropped_low)} 帧): {', '.join(dropped_low)}")
+            raw_files = [raw_files[i] for i in valid_resp_idx]
+            shifts = [shifts[i] for i in valid_resp_idx]
+            sharp_scores = [sharp_scores[i] for i in valid_resp_idx] if sharp_scores else sharp_scores
+            ref_idx = valid_resp_idx.index(ref_idx)
+
+    # 选择最佳帧（平面 2x2 拜耳 RAW 采用周期 2.0 同步覆盖色彩晶胞与亚像素）
+    is_bayer_candidate = (not use_legacy and output_dng is not False
+                          and all(sr_bayer.probe_bayer_raw(f) for f in raw_files))
     print(f"\n[2/4] 选择最佳 {max_frames} 帧...")
     all_frames = list(raw_files)          # 主体 ROI 路径保留全组候选
     selected_indices, raw_files, shifts, ref_idx = select_best_frames(
         raw_files, shifts, ref_idx, max_frames, max_shift,
         sharp=sharp_scores, sharp_gate=sharp_gate,
+        phase_period=(2.0 if is_bayer_candidate else 1.0),
     )
     # select_best_frames 会缩短 raw_files 但不回传筛选后的锐度分——
     # selected_indices 是原始清单口径，按它映射回全量分数才能逐帧对应
@@ -2427,12 +2584,17 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     dng_meta = None
     as_shot_neutral = None
     use_dng = False
+    use_bayer_direct = False
     if output_dng is not False and et and not use_legacy:
         if all(Path(str(f)).suffix.lower() in RAW_EXTS for f in raw_files):
             dng_meta = extract_dng_metadata(raw_files[ref_idx])
             if dng_meta:
-                # 实测优先（与存储数据自洽：nocam 已除回 daylight，实测≈1/cam_mul）
-                as_shot_neutral = measure_as_shot_neutral(raw_files[ref_idx])
+                use_bayer_direct = all(sr_bayer.probe_bayer_raw(f) for f in raw_files)
+                if use_bayer_direct:
+                    as_shot_neutral = sr_bayer.extract_bayer_wb_neutral(raw_files[ref_idx])
+                if as_shot_neutral is None:
+                    # 非拜耳 RAW 兜底：实测比值优先，回退 1/cam_mul
+                    as_shot_neutral = measure_as_shot_neutral(raw_files[ref_idx])
                 if as_shot_neutral is None:
                     import rawpy as _rp
                     with _rp.imread(str(raw_files[ref_idx])) as _raw:
@@ -2485,8 +2647,9 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         print("  提示: DNG 母版不可用（JPG 组 / 缺 ExifTool / 元数据异常），输出 sRGB TIF")
 
     # 超分重建
-    print(f"\n[3/4] 超分辨率重建 (x{scale}, "
-          f"{'旧版对齐融合' if use_legacy else 'SR网格鲁棒融合'}"
+    mode_desc = ('旧版对齐融合' if use_legacy
+                 else ('引导式拜耳核回归直融' if (use_dng and use_bayer_direct) else 'SR网格鲁棒融合'))
+    print(f"\n[3/4] 超分辨率重建 (x{scale:g}, {mode_desc}"
           f"{', 线性相机域' if use_dng else ''})...")
     _t3 = time.time()
     if use_legacy:
@@ -2499,7 +2662,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                                                   use_local_align=use_local_align,
                                                   use_exposure_weight=exposure_weight,
                                                   workers=threads,
-                                                  metadata=(geometry if archive_ratio is not None else None))
+                                                  metadata=geometry,
+                                                  bayer_direct=(use_dng and use_bayer_direct))
     print(f"  [计时] 重建合计 {time.time() - _t3:.1f}s")
 
     base = _output_base(output_path)
@@ -2512,16 +2676,15 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         _tout = time.time()
         arr_u16 = (np.clip(sr_result, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
         print(f"  [计时] 量化 {time.time() - _tout:.1f}s")
-        # 预览先渲染（同帧实测仿射 nocam->线性sRGB，含 as-shot WB）：DNG 内嵌
-        # LR 默认渲染口径（不拉伸，Windows 图片看内嵌预览才不会与 LR 色彩不一致）；
-        # JPG 用旧管观感口径（拉伸提亮，独立交付物）
-        transform = derive_camera_to_srgb(ref_frame)
+        # 拜耳直融数据处于严格无烙印传感器原生域，直接采用 Bradford DNG 标准色彩矩阵渲染预览；
+        # 非拜耳回退分支仍兼容实测仿射变换。
+        if use_bayer_direct:
+            transform = dng_camera_to_srgb(dng_meta['matrix'], as_shot_neutral)
+        else:
+            transform = derive_camera_to_srgb(ref_frame)
         if transform is None:
-            transform = (np.eye(3), np.zeros(3))  # 极端兜底（仅观感退化，不阻断输出）
-        # JPG 与无损母版分别输出，归档只提示实际占用，不按比例牺牲像素。
-        # write_jpg=False：只出 DNG 母版（调色交给 Lightroom），省掉
-        # 锐化 + 全尺寸渲染 + JPEG 编码——45MP 组这段本来要 50s 上下。
-        jpg_path = base + f'_{scale}x.jpg' if write_jpg else None
+            transform = dng_camera_to_srgb(dng_meta['matrix'], as_shot_neutral) or (np.eye(3), np.zeros(3))
+        jpg_path = base + f'_{scale:g}x.jpg' if write_jpg else None
         preview = None
         if write_jpg:
             if rl_sharpen:
@@ -2544,7 +2707,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         mw, mh, ms = _master_output_size(out_w, out_h, scale, master_scale)
         if (mw, mh) == (out_w, out_h):
             master_u16 = arr_u16
-            master_label = f'{scale}x'
+            master_label = f'{scale:g}x'
         else:
             master_u16 = cv2.resize(arr_u16, (mw, mh), interpolation=cv2.INTER_AREA)
             master_label = f'{ms:g}x'
@@ -2591,7 +2754,14 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                 print(f"  对比: 单帧取 {med.name}（{quality_label}，同管线渲染）...")
                 # 放大到合成尺寸再渲染会造 ~900MB 的 float32 中间图；改为原生解码、
                 # 同一色彩变换与渲染口径，交由 _render_compare 统一缩放（内容尺度一致）
-                single = read_raw_camera_linear(med).astype(np.float32)
+                if use_bayer_direct:
+                    single = sr_bayer.build_reference_guide(med).astype(np.float32) / 65535.0
+                    c_xywh = geometry.get('crop_xywh')
+                    if c_xywh:
+                        cx0, cy0, cw, ch = [int(v) for v in c_xywh]
+                        single = single[cy0:cy0 + ch, cx0:cx0 + cw]
+                else:
+                    single = read_raw_camera_linear(med).astype(np.float32)
                 single_prev = render_srgb_preview(single, transform, stretch=True)
                 del single
                 cmp_png = _render_compare(
@@ -2607,7 +2777,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         elapsed = time.time() - t0
         print(f"\n{'=' * 60}")
         if write_jpg:
-            print(f"完成！ {orig_w}x{orig_h} → {out_w}x{out_h} (2x JPG) / "
+            print(f"完成！ {orig_w}x{orig_h} → {out_w}x{out_h} ({scale:g}x JPG) / "
                   f"{mw}x{mh} (DNG 母版)")
         else:
             print(f"完成！ {orig_w}x{orig_h} → {mw}x{mh} (DNG 母版，未出 JPG)")
@@ -2723,7 +2893,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             print(f"  TIFF: {tiff_path} ({tiff_size:.0f}MB)")
 
     # 保存 JPG（预览用；imencode+直写，中文路径安全，失败即抛清晰错误）
-    jpg_path = base + f'_{scale}x.jpg'
+    jpg_path = base + f'_{scale:g}x.jpg'
     _write_jpg(jpg_path, (np.clip(sr_result, 0, 1) * 255 + 0.5).astype(np.uint8))
 
     # 复制 EXIF 到 JPG：优先参考帧完整字段，回退 piexif 基础字段
@@ -2768,7 +2938,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
 
 def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
               log=None, progress=None, stop_requested=None, group_started=None,
-              portrait_gate=False):
+              portrait_gate=False, group_kwargs=None):
     """断点可恢复的逐组批量合成：GUI 与外部编排共用的主线入口。
 
     groups: [(标签, [帧文件路径...]), ...]。标签即成品文件名前缀（如 "组01_153833"），
@@ -2803,8 +2973,8 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
         out_dir = next(iter(parents))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    kwargs = dict(process_kwargs or {})
-    pfp = params_fingerprint({k: v for k, v in kwargs.items() if k != 'threads'})
+    base_kwargs = dict(process_kwargs or {})
+    per_group_map = dict(group_kwargs or {})
     summary = {'ok': 0, 'skipped': 0, 'failed': 0, 'unsuitable': 0,
                'seconds': 0.0, 'failures': [], 'stopped': False, 'remaining': 0}
     n = len(groups)
@@ -2818,6 +2988,10 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
             break
         if not label or '/' in label or '\\' in label:
             raise ValueError(f"组标签不合法（须为不含路径分隔符的文件名前缀）：{label!r}")
+        kwargs = dict(base_kwargs)
+        if label in per_group_map and per_group_map[label]:
+            kwargs.update(per_group_map[label])
+        pfp = params_fingerprint({ key: val for key, val in kwargs.items() if key != 'threads' })
         fp = group_fingerprint([Path(p) for p in files])
         reg = load_done_registry(out_dir)      # 每组重读：上一组刚原子改写过
         entry = reg.get(fp) or {}
@@ -2992,7 +3166,9 @@ def main():
     parser = argparse.ArgumentParser(description="手持多帧超分辨率合成")
     parser.add_argument("--input", "-i", required=True, help="RAW 文件夹")
     parser.add_argument("--output", "-o", default=None, help="输出路径，默认在原图旁按文件名范围命名")
-    parser.add_argument("--scale", "-s", type=int, default=2, help="倍率")
+    parser.add_argument("--scale", "-s", type=float, default=2.0, help="目标倍率（如 1.0 / 1.5 / 2.0）")
+    parser.add_argument("--mode", choices=('auto', '1x', '1.5x', '2x'), default=None,
+                        help="合成模式：auto / 1x(净彩) / 1.5x(折中) / 2x(满血)")
     parser.add_argument("--max-frames", "-n", type=int, default=None, help="最大使用帧数，默认随档位设置")
     parser.add_argument("--profile", choices=('performance', 'balanced', 'quality'), default='balanced',
                         help="性能/均衡/质量档位，默认均衡；不改变母版尺寸")
@@ -3030,11 +3206,17 @@ def main():
                         help="关闭主体成品的小波锐化/局部对比（只留去卷积）")
 
     args = parser.parse_args()
-    from sr_profiles import profile_kwargs
+    from sr_profiles import mode_kwargs, profile_kwargs
     profile = profile_kwargs(args.profile)
+    scale_val = args.scale
+    default_max_frames = profile['max_frames']
+    if args.mode is not None:
+        mk = mode_kwargs(args.mode)
+        scale_val = mk['scale']
+        default_max_frames = mk['max_frames']
     process(
-        args.input, args.output, args.scale,
-        args.max_frames if args.max_frames is not None else profile['max_frames'], args.max_shift,
+        args.input, args.output, scale_val,
+        args.max_frames if args.max_frames is not None else default_max_frames, args.max_shift,
         not args.no_deghost, args.sharpen, args.denoise, 5, args.legacy, args.tile,
         master_scale=args.master,
         output_dng=(False if args.no_dng else None),

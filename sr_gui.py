@@ -51,54 +51,64 @@ from ui_common import apply_theme, place_window
 import sr_suggest
 from sr_suggest import scan_and_judge
 from sr_archive import burst_name
-from sr_profiles import PROFILE_NAMES, PROFILE_HINTS, profile_kwargs
+from sr_profiles import (
+    MODE_DISPLAY_NAMES, MODE_HINTS, MODE_KEY_TO_DISPLAY,
+    PROFILE_HINTS, PROFILE_NAMES, mode_kwargs, normalize_mode, profile_kwargs,
+)
 
-# 判定 -> (表格显示, 着色 tag)
+# 判定 -> (表格默认显示, 着色 tag)
 STATUS_DISPLAY = {
-    'ok': ('✅ 可超分', 'ok'),
-    'denoise_only': ('🧊 仅降噪', 'denoise'),
-    'no': ('❌ 不可超分', 'no'),
+    'ok': ('🔬 推荐 2x 超分', 'ok'),
+    'denoise_only': ('✨ 推荐 1x 净彩', 'denoise'),
+    'no': ('❌ 不可合成', 'no'),
     'done': ('✔️ 已完成', 'done'),
 }
 
+
+def verdict_badge(v):
+    """根据 Verdict 状态与推荐倍率返回 (表格徽章文本, 颜色 tag)。"""
+    if v.status == 'done':
+        return STATUS_DISPLAY['done']
+    if v.status == 'no':
+        return STATUS_DISPLAY['no']
+    rec = float(getattr(v, 'recommended_scale', 2.0) or 1.0)
+    if v.status == 'denoise_only':
+        return ('✨ 推荐 1x 净彩', 'denoise')
+    if rec >= 1.8:
+        return ('🔬 推荐 2x 超分', 'ok')
+    if rec >= 1.3:
+        return ('📐 推荐 1.5x 超分', 'ok')
+    return ('✨ 推荐 1x 净彩', 'ok')
+
+
 USAGE_GUIDE = (
-    ('第一次使用：选照片 → 看判定 → 勾组合成',
-     '优先点“选择照片…”，选同一场景连续拍摄的至少4张，建议先试8–16张。选好后会自动分析，'
-     '只看你选的照片；检查表格里的判定，勾选要处理的组，再点“② 合成选中组”。'
-     '“选择文件夹…”用于按拍摄时间批量分组，会分析该文件夹内的照片。'),
-    ('档位怎么选',
-     '第一次用“均衡”。想先快点看效果，或电脑还要做其他事，选“性能”。'
-     '“质量”会花更多时间处理静态细节，但普通画面可能没有区别，局部效果也可能变差。'
-     '不要把档位高低当作清晰度保证。'),
-    ('母版倍率：决定最终照片有多大',
-     '1倍保留原像素数量；2倍是宽和高各放大2倍，像素数量变为4倍，文件会大不少。'
-     '日常保存可先试Z7的1–1.25倍、Z6的1–1.5倍；需要大幅输出或裁切再试更大倍率。'
-     '换档位不会改这个倍率，画面放大也不代表多出同样多的真实细节。'),
+    ('第一次使用：选照片 → 看推荐 → 点合成',
+     '优先点“选择照片…”，选同一场景连续拍摄的至少4张（建议4–16张）。选好后会自动分析，'
+     '表格会标出每组适合“1x 净彩”、“1.5x 超分”还是“2x 超分”，直接点“② 合成选中组”即可。'
+     '“选择文件夹…”会按快门速度自动把连拍归组，并跳过散照、接片扫景和主体走动的照片。'),
+    ('合成模式怎么选（对标摇摇乐）',
+     '日常保持“自动推荐”最省心：程序会根据可用张数和微移分布自动选最合适的倍率。\n'
+     '· 1x 原像素净彩：保持原尺寸直接融合，消除细密条纹的红绿伪色并大幅减少暗部噪点（适合4–8张短连拍或三脚架拍摄，体积小、速度最快）；\n'
+     '· 1.5x 折中超分：像素量变为约2.25倍，兼顾细节提升和文件体积；\n'
+     '· 2x 满血超分：像素量变为4倍（如4575万变约1.83亿），适合10张以上手持静态风景建筑。'),
+    ('处理档位：控制用时与张数上限',
+     '默认“均衡”即可。电脑同时还要做其他事或想先快速看效果可选“性能”（最多用8张）；'
+     '拍精细建筑静物且时间充裕可选“质量”。切换档位只改变计算步骤，不会偷偷缩小你的输出尺寸。'),
     ('DNG、JPG 和保存位置',
-     'DNG是供Lightroom继续调色的母版；JPG方便直接看图或分享。只用Lightroom时，'
-     '可展开“高级调整”，取消“出 JPG 预览”，更省处理时间，月亮照片也适用。'
-     '母版优先选“无损压缩”，打不开再试“无压缩”。成品默认放原图旁边，按起止文件名命名，'
-     '不会改写原片；需要其他位置可手动选择输出文件夹。'),
-    ('哪些照片适合一起处理',
-     '同一场景的风景、建筑、静物更适合；人物、动物、飞机等位置变化明显时，'
-     '可能出现重影或被跳过，单张更合适。默认会尝试跳过人像组，自动识别也可能误判或漏判。'
-     '三脚架拍摄、画面几乎不动时，主要收益可能是减少噪点。'),
+     'RAW连拍通过原生拜耳直融生成纯净DNG母版，色温、白平衡和镜头矫正在Lightroom里和原厂RAW一样自由调节，不会烙入锐化白边。'
+     '只用Lightroom调色时，可在“高级调整”里取消“出 JPG 预览”进一步节省时间。成品默认保存在原图旁，绝不修改原片。'),
+    ('哪些照片会自动跳过',
+     '程序会自动拦截横向接片扫景、中途换构图、人像组以及动物/飞鸟持续活动的连拍（这类照片单张更清晰）。'
+     '部分新型机身的高效率有损压缩RAW（HE/HE*）若暂不支持，也会在表格里明确提示，不会中断其他组。'),
     ('合成之后，先这样看结果',
-     '在Lightroom里先复位旧的曝光、阴影等调整，再用相同设置对比原图。放大看细小纹理、'
-     '高光和有移动物体的位置，不只看缩略图。JPG或缩略图的颜色与Lightroom显示可能不同，'
-     '先检查调色设置，不要只凭预览判断母版好坏。'),
+     '在Lightroom里用相同的曝光和锐化设置对比原图100%放大：1x净彩重点看暗部纯净度与细密织物/百叶窗伪色是否消失；'
+     '1.5x/2x超分重点看远景文字、砖墙枝叶纹理是否更扎实。'),
     ('想暂停、续跑，或比较两种设置',
-     '“本组完成后停止”会先完成当前组再停。下次用同一批照片和设置运行，已完成且成品完好的组会跳过；'
-     '排序TXT不见了会从记录补回，照片目录改名后也支持恢复。改变档位或倍率会重新处理，'
-     '同组同名成品可能被替换；要并排比较两版，请选不同的输出文件夹。'),
+     '“本组完成后停止”会安全写完当前组再停。下次用相同设置重跑会自动跳过已完成且完好的组；'
+     '更换合成模式或档位后会重新合成。若想保留两版并排对比，请浏览选择不同的输出文件夹。'),
     ('排名与原片保留',
-     '“优先标记RAW”只是保留建议，每组的“质量排序.txt”仍列出全部照片。分数接近时，'
-     '也要自己看主体是否清楚。程序不会自动删除原片；满意后再自行决定是否清理这组多余照片，'
-     '未成组的独立照片另行保留。'),
-    ('电脑忙或提示内存不足',
-     '大照片可能要等几分钟，进度和当前步骤会写在运行日志里。电脑还要做其他事时，'
-     '可选性能档，或在高级调整里把“并行数”填4；内存不足时减少每组使用张数。'
-     '线程多、照片多，都不代表一定更快或更好。'),
+     '“优先标记RAW”只作保留建议，每组的“质量排序.txt”会列出全部原片清晰度排名。'
+     '程序永远不会自动删除任何原片。'),
 )
 
 
@@ -198,20 +208,30 @@ class App:
         ttk.Label(self.root, text='默认保存到原图所在文件夹，按起止文件名命名；也可浏览选择其他位置。',
                   foreground='#555').pack(anchor='w', padx=12)
 
-        plan = ttk.LabelFrame(self.root, text=' 成品与原片 ', padding=(10, 6))
+        plan = ttk.LabelFrame(self.root, text=' 合成模式与成品 ', padding=(10, 6))
         plan.pack(fill='x', **pad)
-        profile_row = ttk.Frame(plan)
-        profile_row.grid(row=0, column=0, columnspan=6, sticky='ew', pady=(0, 6))
-        ttk.Label(profile_row, text='处理档位').pack(side='left', padx=4)
+        mode_row = ttk.Frame(plan)
+        mode_row.grid(row=0, column=0, columnspan=6, sticky='ew', pady=(0, 6))
+        ttk.Label(mode_row, text='合成模式').pack(side='left', padx=4)
+        saved_mode_raw = _cfg.get('run', 'synth_mode', fallback='auto')
+        try:
+            saved_mode_disp = MODE_KEY_TO_DISPLAY[normalize_mode(saved_mode_raw)]
+        except ValueError:
+            saved_mode_disp = '自动推荐'
+        self.var_mode = tk.StringVar(value=saved_mode_disp)
+        self.mode_picker = ttk.Combobox(
+            mode_row, textvariable=self.var_mode, values=MODE_DISPLAY_NAMES,
+            state='readonly', width=14,
+        )
+        self.mode_picker.pack(side='left', padx=(0, 12))
+        self.mode_picker.bind('<<ComboboxSelected>>', self._apply_mode)
+        self.var_mode_hint = tk.StringVar()
+        ttk.Label(mode_row, textvariable=self.var_mode_hint, foreground='#555',
+                  wraplength=680).pack(side='left', fill='x', expand=True)
+
         saved_profile = _cfg.get('run', 'quality_profile', fallback='均衡')
         self.var_profile = tk.StringVar(value=saved_profile if saved_profile in PROFILE_NAMES else '均衡')
-        selector = ttk.Combobox(profile_row, textvariable=self.var_profile, values=PROFILE_NAMES,
-                                state='readonly', width=6)
-        selector.pack(side='left', padx=(0, 12))
-        selector.bind('<<ComboboxSelected>>', self._apply_profile)
         self.var_profile_hint = tk.StringVar()
-        ttk.Label(profile_row, textvariable=self.var_profile_hint, foreground='#555',
-                  wraplength=680).pack(side='left', fill='x', expand=True)
         self.var_keep_raw = tk.IntVar(value=_keep_raw_cfg if _keep_raw_cfg in (1, 2) else 1)
         self.var_compression = tk.StringVar(value='无压缩' if _compression_cfg == 'none' else '无损压缩')
         self.var_master = tk.StringVar(value='2.0')
@@ -238,14 +258,16 @@ class App:
         ttk.Combobox(row, textvariable=self.var_compression, values=('无损压缩', '无压缩'),
                      state='readonly', width=9).pack(side='left')
 
-        row, self.master_hint = option_cell('母版倍率', 'Z7可从1–1.25倍试；Z6可试1–1.5倍')
-        ttk.Spinbox(row, from_=1.0, to=2.0, increment=0.1, width=4,
-                    textvariable=self.var_master).pack(side='left')
+        row, self.master_hint = option_cell('处理档位', '均衡适合日常；性能更快，质量更细')
+        selector = ttk.Combobox(row, textvariable=self.var_profile, values=PROFILE_NAMES,
+                                state='readonly', width=6)
+        selector.pack(side='left')
+        selector.bind('<<ComboboxSelected>>', self._apply_profile)
 
         self.var_archive = tk.BooleanVar(value=_archive_cfg)
         ttk.Checkbutton(plan, text='生成归档复核清单（原片不自动删除）',
                          variable=self.var_archive).grid(row=2, column=0, columnspan=6, sticky='w', pady=(8, 0))
-        ttk.Label(plan, text='1倍=原像素；1.5倍=2.25倍像素；2倍=4倍像素。50%仅为体积参考，不强制缩图。',
+        ttk.Label(plan, text='1x=原像素去伪色净彩；1.5x=2.25倍像素；2x=4倍像素。原生拜耳直融不烙锐化，原片一律保留。',
                   foreground='#555', wraplength=900).grid(row=3, column=0, columnspan=6, sticky='w', pady=(4, 0))
         self.var_advanced = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.root, text='高级调整（连拍分组、锐化、并行等）',
@@ -255,19 +277,19 @@ class App:
         f3.pack(fill='x', **pad)
         for column in range(3):
             f3.columnconfigure(column, weight=1, uniform='parameters')
-        self.var_gap = tk.DoubleVar(value=2.0)
+        self.var_gap = tk.StringVar(value='自动')
         self.var_min = tk.IntVar(value=4)
-        self.var_topk = tk.IntVar(value=12)
-        self.var_scale = tk.IntVar(value=2)
+        self.var_topk = tk.IntVar(value=16)
+        self.var_scale = tk.DoubleVar(value=2.0)
         self.var_sharpen = tk.DoubleVar(value=0.3)
         self.var_deghost = tk.BooleanVar(value=True)
         self.var_threads = tk.StringVar(value=str(_threads_cfg) if _threads_cfg > 0 else '自动')
         for index, (lab, var, w, tip) in enumerate([
-            ('组内最大间隔(秒)', self.var_gap, 6, '连拍组内相邻两帧的最大时间间隔；大于此间隔算新的一组'),
+            ('组内最大间隔(秒)', self.var_gap, 6, '默认“自动”按快门速度智能分段(≥0.65秒)；也可手填固定秒数'),
             ('每组最少帧数', self.var_min, 5, '少于此帧数的组不进表格（计入散照）'),
-            ('每组最多用帧', self.var_topk, 5, '先剔除明显糊片，再按位移和亚像素分布挑选；最佳保留原片单独标记'),
-            ('放大倍率', self.var_scale, 5, '输出 = 输入分辨率 × 倍率'),
-            ('锐化强度', self.var_sharpen, 5, '0-1，0 为不锐化'),
+            ('每组最多用帧', self.var_topk, 5, '先剔除明显糊片，再按2x2拜耳色彩与亚像素分布挑选'),
+            ('母版倍率上限', self.var_master, 5, '1.0~2.0；默认 2.0 不额外缩小合成母版，手填如 1.25 可限制体积'),
+            ('锐化强度', self.var_sharpen, 5, '0-1，仅用于普通图片流程；RAW 的 DNG 母版始终纯净不锐化'),
             ('并行数', self.var_threads, 5,
              f'本机 {os.cpu_count() or 4} 个逻辑处理器；自动或 0 按任务数和可用内存分配。\n'
              '可选择或手填；更多线程不一定更快，实际并行数在运行日志显示。'),
@@ -280,14 +302,17 @@ class App:
                 e = self.thread_picker = ttk.Combobox(
                     row, textvariable=var, width=w + 2, justify='center',
                     values=('自动', '4', '8', '12', '16', '24'))
+            elif var is self.var_gap:
+                e = ttk.Combobox(row, textvariable=var, width=w + 2, justify='center',
+                                 values=('自动', '0.5', '0.8', '1.5', '2.0'))
             else:
                 e = ttk.Entry(row, textvariable=var, width=w + 2, justify='center')
             e.pack(side='right', padx=(8, 0))
             ToolTip(e, tip)
-            advice = {'组内最大间隔(秒)': '仅文件夹分组使用，通常2秒；手选一批不拆组。',
-                      '每组最少帧数': '至少4张；建议一次连拍8–24张。',
-                      '每组最多用帧': '随档位设置，可手动覆盖；更多不一定更好。',
-                      '放大倍率': '内部融合网格建议2倍，最终尺寸由母版倍率决定。',
+            advice = {'组内最大间隔(秒)': '默认自动按快门切分，防误拼重拍；手选照片不拆组。',
+                      '每组最少帧数': '至少4张；4–8张适合1x净彩，10–16张适合2x超分。',
+                      '每组最多用帧': '随档位和模式设置，可手动覆盖；更多不一定更好。',
+                      '母版倍率上限': '默认2.0不额外缩图；需要压小母版体积时可手填。',
                       '锐化强度': '用于普通图片流程；RAW母版始终不烙锐化。',
                       '并行数': '自动优先速度；同时做其他事可手填4。'}[lab]
             ttk.Label(cell, text=advice, foreground='#666', wraplength=280).pack(anchor='w', pady=(2, 0))
@@ -383,7 +408,7 @@ class App:
         for cid, text, w, anchor in [
             ('check', '勾', 36, 'center'), ('gi', '组', 44, 'center'),
             ('time', '拍摄时间', 80, 'center'), ('frames', '帧数', 50, 'center'),
-            ('status', '判定', 100, 'center'), ('reason', '说明', 520, 'w'),
+            ('status', '推荐模式', 124, 'center'), ('reason', '说明', 500, 'w'),
         ]:
             self.tree.heading(cid, text=text)
             self.tree.column(cid, width=w, anchor=anchor, stretch=(cid == 'reason'))
@@ -409,6 +434,7 @@ class App:
         log_scroll.pack(side='right', fill='y')
         self.txt.configure(yscrollcommand=log_scroll.set)
         self._apply_profile()
+        self._apply_mode()
 
     def _show_usage_help(self):
         """打开只读、可滚动的使用说明，重复点击复用窗口，不改变参数或任务状态。"""
@@ -445,8 +471,20 @@ class App:
         place_window(window, self.root, (760, 640), (500, 360))
         return window
 
+    def _apply_mode(self, event=None):
+        """切换合成模式（自动推荐 / 1x / 1.5x / 2x），同步提示与默认目标倍率。"""
+        key = normalize_mode(self.var_mode.get())
+        self.var_mode_hint.set(MODE_HINTS[key])
+        if key != 'auto':
+            mk = mode_kwargs(key)
+            self.var_scale.set(mk['scale'])
+            if self.var_profile.get() == '均衡':
+                self.var_topk.set(mk['max_frames'])
+        else:
+            self.var_scale.set(2.0)
+
     def _apply_profile(self, event=None):
-        """切换计算档位，保留用户选择的母版尺寸、格式和并行数。"""
+        """切换计算档位，保留用户选择的合成模式、母版尺寸、格式和并行数。"""
         profile = profile_kwargs(self.var_profile.get())
         self.var_topk.set(profile['max_frames'])
         self.var_rl.set(profile['rl_sharpen'])
@@ -647,22 +685,41 @@ class App:
         self.checked = set()
         self.tree.delete(*self.tree.get_children())
         counts = {'ok': 0, 'denoise_only': 0, 'no': 0, 'done': 0}
+        tier_counts = {'2x': 0, '1.5x': 0, '1x': 0}
         for gi, v in enumerate(verdicts, 1):
-            label, tag = STATUS_DISPLAY[v.status]
-            if v.status == 'ok':
+            label, tag = verdict_badge(v)
+            if v.status in ('ok', 'denoise_only'):
                 self.checked.add(gi)
+                rec = float(getattr(v, 'recommended_scale', 2.0) or 1.0)
+                if v.status == 'denoise_only' or rec < 1.3:
+                    tier_counts['1x'] += 1
+                elif rec < 1.8:
+                    tier_counts['1.5x'] += 1
+                else:
+                    tier_counts['2x'] += 1
             tstr = datetime.datetime.fromtimestamp(v.start_time).strftime('%H:%M:%S') \
                 if v.start_time else '--:--:--'
             self.tree.insert('', 'end', iid=str(gi),
                              values=('☑' if gi in self.checked else '☐', gi, tstr,
                                      len(v.files), label, v.reason),
                              tags=(tag,))
-            counts[v.status] += 1
+            counts[v.status] = counts.get(v.status, 0) + 1
         tail = '（已取消，仅显示已判定的组）' if cancelled else ''
+        usable_total = counts['ok'] + counts['denoise_only']
         self.var_summary.set(
-            f"可超分 {counts['ok']} 组 · 仅降噪 {counts['denoise_only']} · "
-            f"不可 {counts['no']} · 已完成 {counts['done']}；另有 {singles} 张散照/小组 {tail}")
+            f"可合成 {usable_total} 组（2x:{tier_counts['2x']} · 1.5x:{tier_counts['1.5x']} · 1x净彩:{tier_counts['1x']}）"
+            f" · 不可合成 {counts['no']} · 已完成 {counts['done']}；另有 {singles} 张散照/小组 {tail}")
         self._sync_actions()
+
+    def _read_gap(self):
+        """解析组内最大间隔：'自动' 返回 None（启用快门感知自适应切组），手填须为正数。"""
+        raw = str(self.var_gap.get()).strip()
+        if raw in ('', '自动', 'auto'):
+            return None
+        val = float(raw)
+        if val <= 0:
+            raise ValueError('组内最大间隔必须大于 0 秒，或设为“自动”')
+        return val
 
     def _detect(self):
         src = self.var_src.get().strip()
@@ -673,12 +730,10 @@ class App:
         # Tkinter 变量只能在主线程访问：参数先取好再交给工作线程
         dst = self.var_dst.get().strip()
         try:
-            gap, min_frames = self.var_gap.get(), self.var_min.get()
-        except tk.TclError:
-            messagebox.showerror('参数错误', '组内最大间隔 / 每组最少帧数必须是数字', parent=self.root)
-            return
-        if gap <= 0:
-            messagebox.showerror('参数错误', '组内最大间隔必须大于 0 秒', parent=self.root)
+            gap = self._read_gap()
+            min_frames = self.var_min.get()
+        except (tk.TclError, ValueError):
+            messagebox.showerror('参数错误', '组内最大间隔请选“自动”或填正数；每组最少帧数必须是整数', parent=self.root)
             return
         self.txt.delete('1.0', 'end')
         self.tree.delete(*self.tree.get_children())
@@ -721,35 +776,35 @@ class App:
             return
         # Tkinter 变量只能在主线程访问：参数先取好再交给工作线程
         try:
-            scale = self.var_scale.get()
+            mode_key = normalize_mode(self.var_mode.get())
             topk = self.var_topk.get()
             sharpen = self.var_sharpen.get()
             threads = self._read_threads()
             keep_raw_count = self.var_keep_raw.get()
         except (tk.TclError, ValueError):
-            messagebox.showerror('参数错误', '倍率 / 帧数上限 / 锐化必须是数字；并行数请填自动或非负整数', parent=self.root)
-            return
-        if scale < 1:
-            messagebox.showerror('参数错误', '放大倍率至少为 1（1 = 不放大只降噪）', parent=self.root)
+            messagebox.showerror('参数错误', '合成模式 / 帧数上限 / 锐化必须是有效值；并行数请填自动或非负整数', parent=self.root)
             return
         use_dng = self.var_dng.get()
         try:
             master_v = float(self.var_master.get())
         except (ValueError, tk.TclError):
-            messagebox.showerror('参数错误', '母版倍率必须是 1.0 ~ 2.0 之间的数字', parent=self.root)
+            messagebox.showerror('参数错误', '母版倍率上限必须是 1.0 ~ 2.0 之间的数字', parent=self.root)
             return
         if not 1.0 <= master_v <= 2.0:
-            messagebox.showerror('参数错误', '母版倍率请在 1.0 ~ 2.0 之间（2.0 = 不缩的全尺寸母版）', parent=self.root)
+            messagebox.showerror('参数错误', '母版倍率上限请在 1.0 ~ 2.0 之间（2.0 = 不额外缩小的原生母版）', parent=self.root)
             return
-        # 2.0 == 输出倍率：process 视为不缩母版；命名标签与 process 的
-        # f'{ms:g}x' 口径一致（1.5→'1.5x'、1.2→'1.2x'、2.0 走全尺寸分支）
+        if mode_key == 'auto':
+            scale = 2.0
+        else:
+            scale = mode_kwargs(mode_key)['scale']
         master = None if master_v >= scale else master_v
         deghost = self.var_deghost.get()
         rl = self.var_rl.get()
         write_jpg = self.var_jpg.get()
         skip_portrait = self.var_portrait.get()
         enhance = self.var_enhance.get()
-        profile = profile_kwargs(self.var_profile.get())
+        profile_name = self.var_profile.get()
+        profile = profile_kwargs(profile_name)
         compare_out = self.var_compare.get()
         archive = self.var_archive.get()
         dng_compression = 'jpeg_lossless' if self.var_compression.get() == '无损压缩' else None
@@ -766,7 +821,8 @@ class App:
             _c2 = configparser.ConfigParser()
             _c2['run'] = {'threads': str(threads),
                           'archive': str(archive), 'keep_raw': str(keep_raw_count),
-                          'quality_profile': self.var_profile.get(),
+                          'synth_mode': mode_key,
+                          'quality_profile': profile_name,
                           'dng_compression': dng_compression or 'none',
                           'write_jpg': str(write_jpg),
                           'skip_portrait': str(skip_portrait)}
@@ -787,13 +843,23 @@ class App:
             try:
                 import contextlib
                 from sr_process import run_batch
-                # 标签跨次运行必须稳定（组号+开始时间）：断点恢复靠标签和
-                # 登记表对号。不再用 _unique_base 追 _2/_3——同名=同一组，
-                # 重跑本就该覆盖旧成品（成品验收通过才会被跳过）。
                 groups = []
+                per_group_kw = {}
                 for gi in sel:
                     v = self.verdicts[gi - 1]
-                    groups.append((burst_name(v.files), [Path(p) for p in v.files]))
+                    lbl = burst_name(v.files)
+                    groups.append((lbl, [Path(p) for p in v.files]))
+                    if mode_key == 'auto':
+                        g_mk = mode_kwargs('auto', recommended_scale=getattr(v, 'recommended_scale', 2.0))
+                        g_scale = g_mk['scale']
+                        g_master = None if master_v >= g_scale else master_v
+                        g_max = min(topk, g_mk['max_frames']) if profile_name == '均衡' else topk
+                        if (g_scale, g_master, g_max) != (scale, master, topk):
+                            per_group_kw[lbl] = {
+                                'scale': g_scale,
+                                'master_scale': g_master,
+                                'max_frames': g_max,
+                            }
                 kw = dict(scale=scale, max_frames=topk, use_deghost=deghost,
                           sharpen=sharpen, threads=threads, master_scale=master,
                           output_dng=use_dng, rl_sharpen=rl,
@@ -806,14 +872,17 @@ class App:
                 def _pb(done):
                     self.q.put(('pb', done))
 
-                # 恢复判定/登记/输出验收/失败汇总都在 run_batch（可测的主线逻辑）；
-                # redirect 只为把 process 的过程日志接进界面
+                run_extra = dict(
+                    log=self.q.put, progress=_pb, compare_out=compare_out,
+                    stop_requested=self._stop_after_group.is_set,
+                    portrait_gate=skip_portrait,
+                    group_started=lambda i, n, label: self.q.put(('group_started', i, n, label)),
+                )
+                if per_group_kw:
+                    run_extra['group_kwargs'] = per_group_kw
+
                 with contextlib.redirect_stdout(_LiveLog(self.q)):
-                    result = run_batch(
-                        groups, dst, kw, log=self.q.put, progress=_pb, compare_out=compare_out,
-                        stop_requested=self._stop_after_group.is_set,
-                        portrait_gate=skip_portrait,
-                        group_started=lambda i, n, label: self.q.put(('group_started', i, n, label)))
+                    result = run_batch(groups, dst, kw, **run_extra)
                 self.q.put(f'输出在: {dst}（登记表 .sr_done.json，中断后重跑只补没完成的组）')
                 self.q.put(('batch_done', result))
             except Exception:
@@ -854,7 +923,7 @@ class _LiveLog(io.StringIO):
             self._q.put(s.rstrip())
             text = s.strip()
             if (text.startswith(('[1/4]', '[2/4]', '[3/4]', '[4/4]'))
-                    or '并行:' in text or text.startswith('读入帧缓存')):
+                    or '并行:' in text or text.startswith(('读入帧缓存', '读入原生拜耳'))):
                 self._q.put(('status', text))
         return len(s)
 
