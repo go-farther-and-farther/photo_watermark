@@ -142,10 +142,16 @@ def align_frame(ref_img, target_img, dx, dy):
 
 def _read_gray_or_raise(path, half_size):
     """read_raw_as_gray 的带上下文包装：解码失败时指明是哪个文件（长连拍里
-    裸异常只有底层报错，定位不到坏帧）。"""
+    裸异常只有底层报错，定位不到坏帧）；遇到不支持的压缩 RAW 转为明确 ValueError。"""
     try:
         return read_raw_as_gray(path, half_size=half_size)
     except Exception as exc:
+        ename = type(exc).__name__
+        emsg = str(exc)
+        if 'Unsupported' in ename or 'Unsupported' in emsg or 'unsupported' in emsg:
+            raise ValueError(
+                f"RAW 压缩格式暂不支持（如高效率 HE/HE* 编码，需无损压缩或未压缩 RAW）: {path}"
+            ) from exc
         raise RuntimeError(f"读帧失败: {path}（原因: {exc}）") from exc
 
 
@@ -204,7 +210,7 @@ def find_best_ref_frame(raw_files, half_size=True, workers=0):
     return best_ref
 
 
-def align_all_frames(raw_files, ref_idx, half_size=True, workers=0):
+def align_all_frames(raw_files, ref_idx, half_size=True, workers=0, return_responses=False):
     """
     对齐所有帧到参考帧
 
@@ -213,11 +219,13 @@ def align_all_frames(raw_files, ref_idx, half_size=True, workers=0):
         ref_idx: 参考帧索引
         half_size: 是否用半尺寸做对齐（快）
         workers: 并行解码/相位相关的线程数（0=自动），结果与串行逐位一致
+        return_responses: 为 True 时额外返回各帧相位相关置信度列表 responses
 
     返回:
         shifts: [(dx, dy), ...] 每帧位移
         sharp:  [score, ...] 每帧单帧锐度（LapVar2x，与 raw_files 同序，
                 供选帧阶段的糊片门控使用；复用本函数已解码的灰度图，零额外成本）
+        (可选) responses: [resp, ...] 每帧相位相关响应度（参考帧固定为 1.0）
     """
     n = len(raw_files)
     if n == 0:
@@ -229,6 +237,7 @@ def align_all_frames(raw_files, ref_idx, half_size=True, workers=0):
 
     shifts = [(0.0, 0.0)] * n
     sharp = [0.0] * n
+    responses = [1.0] * n
     sharp[ref_idx] = sharpness_score(ref_gray)
 
     others = [i for i in range(n) if i != ref_idx]
@@ -253,6 +262,7 @@ def align_all_frames(raw_files, ref_idx, half_size=True, workers=0):
     for i, dx, dy, resp, score in results:
         shifts[i] = (dx, dy)
         sharp[i] = score
+        responses[i] = float(resp)
         dist = (dx**2 + dy**2)**0.5
         frac_x = abs(dx) % 1
         frac_y = abs(dy) % 1
@@ -260,4 +270,6 @@ def align_all_frames(raw_files, ref_idx, half_size=True, workers=0):
               f"亚像素=({frac_x:.3f},{frac_y:.3f})  响应={resp:.3f}")
 
     print()
+    if return_responses:
+        return shifts, sharp, responses
     return shifts, sharp
