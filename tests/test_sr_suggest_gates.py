@@ -94,7 +94,7 @@ class TestPanoramaAndConfidenceGates:
         assert '接片' in v.reason or '扫景' in v.reason
 
     def test_low_phase_correlation_mismatched_frames_rejected(self, tmp_path):
-        """换构图产生的异景帧（phaseCorrelate response < 0.22）必须剔除，不能靠假峰值混入。"""
+        """换构图产生的异景帧必须被剔除，不能混入合成。"""
         ref = _base_image(w=320, h=240, seed=101)
         files = []
         # 仅 2 张同景，其余 4 张完全不同场景（随机低相关图案）
@@ -111,6 +111,22 @@ class TestPanoramaAndConfidenceGates:
             files.append(p)
         v = sr_suggest.judge_group(files)
         assert v.status == 'no'
+
+    def test_low_contrast_valid_burst_not_falsely_killed_by_phase_gate(self, tmp_path):
+        """低对比度雾景/柔和场景（相位相关响应仅 ~0.08–0.17）真实同景可对齐时绝不能被误杀。"""
+        # 构造幅度仅 ±0.012 叠加轻微传感器噪声的低纹理场景，使 phaseCorrelate 响应落在 0.08~0.17 区间
+        rng = np.random.default_rng(8752)
+        raw_pattern = cv2.GaussianBlur(_base_image(w=320, h=240, seed=88), (0, 0), 4.0)
+        low_tex = np.clip(0.45 + 0.025 * (raw_pattern - 0.5), 0.0, 1.0).astype(np.float32)
+        shifts = [(0.0, 0.0), (1.4, -0.8), (-1.2, 1.5), (0.7, 1.1), (-0.8, -1.3), (1.1, 0.4)]
+        files = []
+        for i, (dx, dy) in enumerate(shifts):
+            noisy = np.clip(_warp(low_tex, dx, dy) + rng.normal(0.0, 0.008, low_tex.shape).astype(np.float32), 0.0, 1.0)
+            p = tmp_path / f"lowtex_{i:02d}.jpg"
+            _write_jpg_subsec(p, noisy, i * 0.15)
+            files.append(p)
+        v = sr_suggest.judge_group(files)
+        assert v.status in ('ok', 'denoise_only'), f"低纹理有效组被误杀: {v}"
 
 
 class TestFocusSubjectMotionGate:
@@ -171,6 +187,43 @@ class TestUnsupportedRawAndScaleRecommendation:
         v = sr_suggest.judge_group(files)
         assert v.status == 'no'
         assert '暂不支持' in v.reason or '压缩格式' in v.reason
+
+    def test_other_libraw_errors_propagate_instead_of_masquerading_as_unsupported(self):
+        """文件损坏、I/O 失败或内存不足等非格式支持类 LibRaw 异常不得伪装为压缩格式不支持。"""
+        assert sr_suggest._is_unsupported_raw_error(rawpy.LibRawFileUnsupportedError("HE*"))
+        assert not sr_suggest._is_unsupported_raw_error(rawpy.LibRawIOError("disk read failed"))
+        assert not sr_suggest._is_unsupported_raw_error(rawpy.LibRawDataError("corrupt nef"))
+        assert not sr_suggest._is_unsupported_raw_error(rawpy.LibRawUnsufficientMemoryError("oom"))
+        assert not sr_suggest._is_unsupported_raw_error(rawpy.LibRawNoThumbnailError("no thumb"))
+
+    def test_torus_subpixel_spread_wraparound_near_half_pixel(self):
+        """位移全部聚在 0.49~0.51（跨 round 0.5 跳变点，真实间距仅 0.02px）时应判为近零位移 1x，而非 0.98->1.5x。"""
+        # dx 分别为 0.49 (-> +0.49), 0.50 (-> +0.50/-0.50), 0.51 (-> -0.49)
+        tight_half_cluster = [
+            (0.49, 0.49), (-0.49, -0.49), (0.495, -0.495), (-0.495, 0.495),
+            (0.485, 0.49), (-0.49, 0.485), (0.49, -0.485), (-0.485, -0.49),
+            (0.50, 0.49), (-0.49, 0.50),
+        ]
+        rec_scale, _cap, _lbl, q_count, spread = sr_suggest._recommend_scale_and_cap(10, tight_half_cluster)
+        assert spread < 0.05, f"环面回绕失败: 真实间距 ~0.03px 被算成 {spread:.3f}"
+        assert q_count == 1, f"紧致簇不应跨象限分裂: q_count={q_count}"
+        assert rec_scale == 1.0
+
+    def test_strict_gates_false_allows_forced_composition_on_panorama_sweep(self, tmp_path):
+        """用户手动强制合成（strict_gates=False）时，接片/主体启发式门禁仅告警不抛 ValueError。"""
+        import sr_process
+        big = _base_image(w=360, h=200, seed=29)
+        files = []
+        for i in range(5):
+            p = tmp_path / f"force_pano_{i:02d}.jpg"
+            _write_jpg_subsec(p, big[:, i * 10:i * 10 + 240], i * 0.15)
+            files.append(p)
+        with pytest.raises(ValueError, match='接片|摇摄'):
+            sr_process.process(files=files, output_path=str(tmp_path / 'strict.tif'),
+                               scale=1.0, output_dng=False, write_jpg=True, strict_gates=True)
+        res = sr_process.process(files=files, output_path=str(tmp_path / 'forced.tif'),
+                                 scale=1.0, output_dng=False, write_jpg=True, strict_gates=False)
+        assert Path(res['master']).is_file()
 
     def test_recommended_scale_tiers_1x_15x_2x(self, tmp_path):
         """按有效静止帧数与 2x2 亚像素象限覆盖推荐 1.0 / 1.5 / 2.0 倍率。"""

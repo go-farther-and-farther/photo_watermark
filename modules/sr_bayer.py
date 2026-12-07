@@ -3,7 +3,7 @@
 """引导式拜耳核回归直融引擎（Guided Bayer Kernel Regression）。
 
 面向无硬件像素位移的平面 2x2 拜耳传感器（如 Nikon Z7 / Z7 II / Z6、松下 G100 等）：
-  1. 直接读取单通道 uint16 拜耳马赛克（省去多帧 LibRaw AHD 解拜耳，帧缓存体积降 67%）；
+  1. 直接读取单通道 uint16 拜耳马赛克（省去多帧 LibRaw AHD 解拜耳，读帧缓存省 67%，融合期常驻省 ~54%）；
   2. 逐 CFA 通道扣黑电平、归一化满井跨度、均衡 G1/G2，并按 EXIF flip 同步旋转图像与 CFA 相位；
   3. 分块执行两阶段重建：
      - 第一阶段：窄核重建高密度绿色骨干通道 G_hat（辅以 CFA 均衡低频结构防鬼影权重）；
@@ -50,6 +50,36 @@ def _decode_color_desc(color_desc) -> dict:
     if len(desc) < 3 or any(ch not in char_map for ch in desc[:4] if ch):
         return {}
     return {idx: char_map[ch] for idx, ch in enumerate(desc)}
+
+
+def _compute_as_shot_neutral(desc_str: str, cam_mul, black_per_ch, white_per_ch):
+    """统一推导计入逐通道满井跨度比的传感器原生 AsShotNeutral（消除多处重复公式）。
+
+    中性灰物理条件：r_mul * span_R * V_R = g_mul * span_G1 * V_G1 = b_mul * span_B * V_B。
+    返回 (as_shot_neutral_list, (r_mul, g_mul, b_mul))；若白平衡乘数无效返回 (None, None)。
+    """
+    cm = [float(x) for x in cam_mul]
+    r_idx = next((idx for idx, ch in enumerate(desc_str) if ch == 'R'), -1)
+    g_idx = next((idx for idx, ch in enumerate(desc_str) if ch == 'G'), -1)
+    b_idx = next((idx for idx, ch in enumerate(desc_str) if ch == 'B'), -1)
+    if min(r_idx, g_idx, b_idx) < 0 or max(r_idx, g_idx, b_idx) >= len(cm):
+        return None, None
+    r_mul, g_mul, b_mul = cm[r_idx], cm[g_idx], cm[b_idx]
+    if r_mul <= 1e-6 or g_mul <= 1e-6 or b_mul <= 1e-6:
+        return None, None
+
+    def _span(rc: int) -> float:
+        bl = float(black_per_ch[rc]) if rc < len(black_per_ch) else float(black_per_ch[0])
+        wl = (float(white_per_ch[rc])
+              if rc < len(white_per_ch) and float(white_per_ch[rc]) > bl
+              else float(max(white_per_ch)))
+        return max(wl - bl, 1.0)
+
+    span_r, span_g, span_b = _span(r_idx), _span(g_idx), _span(b_idx)
+    n_r = (g_mul * span_g) / (r_mul * span_r)
+    n_b = (g_mul * span_g) / (b_mul * span_b)
+    neutral = [float(np.clip(n_r, 0.1, 10.0)), 1.0, float(np.clip(n_b, 0.1, 10.0))]
+    return neutral, (float(r_mul), float(g_mul), float(b_mul))
 
 
 def probe_bayer_raw(raw_path) -> bool:
@@ -147,21 +177,19 @@ def prepare_bayer_data(raw_vis, raw_colors_vis, color_desc, black_per_ch,
         cfa_rgb = cfa0
 
     # 提取 R, G1, B 原生白平衡乘数并计入满井跨度比，算出精确无偏 AsShotNeutral
-    r_idx = next(idx for idx, ch in enumerate(desc_str) if ch == 'R')
-    b_idx = next(idx for idx, ch in enumerate(desc_str) if ch == 'B')
-    r_mul = cm[r_idx] if cm[r_idx] > 1e-6 else 1.0
-    g_mul = cm[g_ref_idx] if cm[g_ref_idx] > 1e-6 else 1.0
-    b_mul = cm[b_idx] if cm[b_idx] > 1e-6 else 1.0
-
-    # 中性灰满足 r_mul * span_R * V_R = g_mul * span_G * V_G = b_mul * span_B * V_B
-    n_r = (g_mul * rgb_spans[1]) / (r_mul * rgb_spans[0])
-    n_b = (g_mul * rgb_spans[1]) / (b_mul * rgb_spans[2])
-    as_shot_neutral = [float(np.clip(n_r, 0.1, 10.0)), 1.0, float(np.clip(n_b, 0.1, 10.0))]
+    as_shot_neutral, rgb_muls = _compute_as_shot_neutral(desc_str, cm, black_per_ch, white_per_ch)
+    if as_shot_neutral is None:
+        r_idx = next(idx for idx, ch in enumerate(desc_str) if ch == 'R')
+        b_idx = next(idx for idx, ch in enumerate(desc_str) if ch == 'B')
+        rgb_muls = (1.0, 1.0, 1.0)
+        n_r = rgb_spans[1] / rgb_spans[0]
+        n_b = rgb_spans[1] / rgb_spans[2]
+        as_shot_neutral = [float(np.clip(n_r, 0.1, 10.0)), 1.0, float(np.clip(n_b, 0.1, 10.0))]
 
     return {
         'mosaic': mosaic_u16,
         'cfa_rgb': cfa_rgb,
-        'cam_mul': (float(r_mul), float(g_mul), float(b_mul)),
+        'cam_mul': rgb_muls,
         'as_shot_neutral': as_shot_neutral,
     }
 
@@ -181,17 +209,8 @@ def extract_bayer_wb_neutral(raw_path) -> list[float] | None:
                 wl = [float(x) if float(x) > bl[i] else wl_g for i, x in enumerate(cwl[:4])]
             else:
                 wl = [wl_g] * 4
-            r_i = next(i for i, ch in enumerate(desc_str) if ch == 'R')
-            g_i = next(i for i, ch in enumerate(desc_str) if ch == 'G')
-            b_i = next(i for i, ch in enumerate(desc_str) if ch == 'B')
-            if cm[r_i] <= 1e-6 or cm[g_i] <= 1e-6 or cm[b_i] <= 1e-6:
-                return None
-            span_r = max(wl[r_i] - bl[r_i], 1.0)
-            span_g = max(wl[g_i] - bl[g_i], 1.0)
-            span_b = max(wl[b_i] - bl[b_i], 1.0)
-            n_r = (cm[g_i] * span_g) / (cm[r_i] * span_r)
-            n_b = (cm[g_i] * span_g) / (cm[b_i] * span_b)
-            return [float(np.clip(n_r, 0.1, 10.0)), 1.0, float(np.clip(n_b, 0.1, 10.0))]
+            neutral, _ = _compute_as_shot_neutral(desc_str, cm, bl, wl)
+            return neutral
     except Exception:
         return None
 
@@ -373,8 +392,8 @@ def _bounded_submit(executor, fn, items, limit):
             q.append(executor.submit(fn, it))
 
 
-def _build_lowfreq_struct(frame_dict: dict):
-    """从单帧 2x2 子平面构建抗奈奎斯特混叠的半尺寸低频亮度与色差图。"""
+def _build_lowfreq_struct(frame_dict: dict, *, need_chroma: bool = True, return_ref_hf: bool = False):
+    """构建抗奈奎斯特混叠的 1/4 分辨率低频亮度/色差图（省 87.5% 防鬼影驻留内存）；参考帧额外提取半尺寸边缘与高频引导图。"""
     mosaic = frame_dict['mosaic']
     cfa = frame_dict['cfa_rgb']
     n_r, _, n_b = frame_dict['as_shot_neutral']
@@ -399,21 +418,57 @@ def _build_lowfreq_struct(frame_dict: dict):
             else:
                 b_plane = sub
 
-    g_avg = np.float32(0.5) * (g_planes[0] + g_planes[1])
     # 2x2 全色元加权亮度在 0.5 cycle/px 处为零点，黑白细条纹不混叠为假低频波纹
     luma_cell = wr * r_plane + wg * (g_planes[0] + g_planes[1]) + wb * b_plane
     l_low = cv2.GaussianBlur(luma_cell, (0, 0), 1.2)
-    cr_low = cv2.GaussianBlur(r_plane - g_avg, (0, 0), 2.5)
-    cb_low = cv2.GaussianBlur(b_plane - g_avg, (0, 0), 2.5)
-    return l_low, cr_low, cb_low, g_planes[0], g_planes[1], g_avg
+    del luma_cell
+
+    grad_ref_h = hf_ref_h = None
+    if return_ref_hf:
+        gx = cv2.Sobel(l_low, cv2.CV_32F, 1, 0, ksize=3) * np.float32(0.125)
+        gy = cv2.Sobel(l_low, cv2.CV_32F, 0, 1, ksize=3) * np.float32(0.125)
+        grad_ref_h = np.hypot(gx, gy).astype(np.float32)
+        del gx, gy
+        g_avg = np.float32(0.5) * (g_planes[0] + g_planes[1])
+        hf_raw = (np.abs(g_planes[0] - g_planes[1])
+                  + np.float32(2.0) * np.abs(g_avg - cv2.GaussianBlur(g_avg, (0, 0), 1.5)))
+        hf_ref_h = cv2.GaussianBlur(hf_raw, (0, 0), 2.5).astype(np.float32)
+        del hf_raw
+    elif need_chroma:
+        g_avg = np.float32(0.5) * (g_planes[0] + g_planes[1])
+    else:
+        g_avg = None
+    del g_planes
+
+    hs, ws = l_low.shape[:2]
+    qh, qw = max(2, hs // 2), max(2, ws // 2)
+    l_q = cv2.resize(l_low, (qw, qh), interpolation=cv2.INTER_AREA)
+    del l_low
+
+    if need_chroma:
+        cr_low = cv2.GaussianBlur(r_plane - g_avg, (0, 0), 2.5)
+        cb_low = cv2.GaussianBlur(b_plane - g_avg, (0, 0), 2.5)
+        del r_plane, b_plane, g_avg
+        cr_q = cv2.resize(cr_low, (qw, qh), interpolation=cv2.INTER_AREA)
+        cb_q = cv2.resize(cb_low, (qw, qh), interpolation=cv2.INTER_AREA)
+        del cr_low, cb_low
+    else:
+        del r_plane, b_plane, g_avg
+        cr_q = cb_q = None
+
+    if return_ref_hf:
+        return (l_q, cr_q, cb_q), grad_ref_h, hf_ref_h
+    return (l_q, cr_q, cb_q)
 
 
 def _separable_gaussian_remap_coords(uf: np.ndarray, vf: np.ndarray, qinv, bufs=None):
-    """利用二维高斯核的可分离性 w(a,b)=wx(a)*wy(b)，将 2x2 邻域核回归恒等转换为单次双线性 cv2.remap 坐标与总权重。
+    """利用二维高斯核的可分离性 w(a,b)=wx(a)*wy(b)，将 2x2 邻域核回归转换为单次双线性 cv2.remap 坐标与总权重。
 
-    数学恒等式：
+    解析恒等关系：
       sum_{a,b in {0,1}} wx(a)*wy(b)*S(u0+a, v0+b)
       == (Sx * Sy) * BilinearInterp(S, u0 + wx(1)/Sx, v0 + wy(1)/Sy)
+    注：OpenCV cv2.remap(..., INTER_LINEAR) 内部将亚像素坐标定点量化到 1/32 px（CV_INTER_TAB_SIZE=32），
+    与 float64 直接求和存在最大约 ~1% 的定点插值近似，换取释放 GIL 的 C++ SIMD 吞吐。
     传入预分配 bufs 时全程原地复用 L3 缓存缓冲，零大数组堆分配。
     返回 (u0, v0, u_warped, v_warped, Sx_Sy)。
     """
@@ -482,7 +537,8 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
                       gains_u, biases_u, w_us, wexp_active,
                       crop_xywh, scale: float, use_deghost: bool = True,
                       tile: int = 512, workers: int = 0,
-                      bayer_frames: list | None = None) -> np.ndarray:
+                      bayer_frames: list | None = None,
+                      release_input: bool = False) -> np.ndarray:
     """在目标网格 (round(crop_h*scale), round(crop_w*scale), 3) 执行两阶段引导式拜耳核回归。
 
     返回 float32 [0, 1] 相机原生线性 RGB（纯净无锐化母版数据）。
@@ -520,10 +576,18 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
     frame_weights = (np.asarray(w_us, dtype=np.float32)
                      if w_us is not None else np.ones(n_u, dtype=np.float32))
 
-    # 预先构建各可用帧的 4 子平面视图、精确齐次逆变换矩阵与低频结构图
+    # 预先构建各可用帧的 4 子平面紧凑视图、精确齐次逆变换矩阵与 1/4 分辨率低频结构图
+    qh_lf, qw_lf = max(2, h_sub // 2), max(2, w_sub // 2)
+    q_scale_x = np.float32(float(qw_lf) / float(max(w_sub, 1)))
+    q_scale_y = np.float32(float(qh_lf) / float(max(h_sub, 1)))
+
     sub_views = []
     lf_maps = []
     inv_warps = []
+    grad_ref_h = hf_ref_h = None
+    need_lf_nonref = (use_deghost and n_u >= 2) or wexp_active
+    need_chr_nonref = bool(use_deghost and n_u >= 2)
+
     for j, i in enumerate(usable):
         W_mat = np.asarray(warps[i], dtype=np.float64)
         if W_mat.shape == (2, 3):
@@ -531,9 +595,22 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
         try:
             inv_W = np.linalg.inv(W_mat)
         except np.linalg.LinAlgError:
+            print(f"  [警告] 第 {i} 帧对齐矩阵奇异，二阶段色差逆映射回退单位阵")
             inv_W = np.eye(3, dtype=np.float64)
         inv_warps.append(inv_W if bool(proj[i]) else inv_W[:2])
+
         fd = bayer_frames[i]
+        is_ref_slot = (j == ref_pos_in_u)
+        if is_ref_slot and n_u >= 2:
+            lf_q, grad_ref_h, hf_ref_h = _build_lowfreq_struct(
+                fd, need_chroma=need_chr_nonref, return_ref_hf=True
+            )
+            lf_maps.append(lf_q)
+        elif need_lf_nonref:
+            lf_maps.append(_build_lowfreq_struct(fd, need_chroma=need_chr_nonref, return_ref_hf=False))
+        else:
+            lf_maps.append(None)
+
         mos = fd['mosaic']
         cfa = fd['cfa_rgb']
         g_subs, r_sub, b_sub = [], None, None
@@ -548,24 +625,15 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
                 else:
                     b_sub = entry
         sub_views.append((g_subs, r_sub, b_sub))
-        if (use_deghost and n_u >= 2) or wexp_active:
-            lf_maps.append(_build_lowfreq_struct(fd))
-        else:
-            lf_maps.append(None)
+        del mos
+        if release_input:
+            # 4 个连续子平面已完整接管全部像素，立即释放原整幅 mosaic 避免融合期双份驻留
+            fd['mosaic'] = None
 
-    # 参考帧低频梯度与高频混叠门限图（兼作边缘/平坦自适应核带宽引导图，兼顾纹理锐度与天空降噪）
-    if n_u >= 2:
-        if lf_maps[ref_pos_in_u] is None:
-            lf_maps[ref_pos_in_u] = _build_lowfreq_struct(ref_fd)
-        l_ref_h, cr_ref_h, cb_ref_h, g1_ref, g2_ref, g_avg_ref = lf_maps[ref_pos_in_u]
-        gx = cv2.Sobel(l_ref_h, cv2.CV_32F, 1, 0, ksize=3) * np.float32(0.125)
-        gy = cv2.Sobel(l_ref_h, cv2.CV_32F, 0, 1, ksize=3) * np.float32(0.125)
-        grad_ref_h = np.hypot(gx, gy).astype(np.float32)
-        hf_raw = (np.abs(g1_ref - g2_ref)
-                  + np.float32(2.0) * np.abs(g_avg_ref - cv2.GaussianBlur(g_avg_ref, (0, 0), 1.5)))
-        hf_ref_h = cv2.GaussianBlur(hf_raw, (0, 0), 2.5).astype(np.float32)
+    if n_u >= 2 and lf_maps[ref_pos_in_u] is not None:
+        l_ref_q, cr_ref_q, cb_ref_q = lf_maps[ref_pos_in_u]
     else:
-        l_ref_h = cr_ref_h = cb_ref_h = grad_ref_h = hf_ref_h = None
+        l_ref_q = cr_ref_q = cb_ref_q = None
 
     # 边缘/纹理窄核 vs 纯平坦区宽核（1x 传感器像素单位）：韦伯相对对比度引导，既保微纹理又降天空噪点
     if scale >= 1.8:
@@ -612,7 +680,9 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
         if n_u >= 2:
             hx_ref = np.float32(0.5) * (SX - np.float32(0.5))
             hy_ref = np.float32(0.5) * (SY - np.float32(0.5))
-            L_ref_t = cv2.remap(l_ref_h, hx_ref, hy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            qx_ref = (hx_ref + np.float32(0.5)) * q_scale_x - np.float32(0.5)
+            qy_ref = (hy_ref + np.float32(0.5)) * q_scale_y - np.float32(0.5)
+            L_ref_t = cv2.remap(l_ref_q, qx_ref, qy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             G_grad_t = cv2.remap(grad_ref_h, hx_ref, hy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             HF_ref_t = cv2.remap(hf_ref_h, hx_ref, hy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             hf_clean = np.maximum(HF_ref_t - np.float32(0.012), np.float32(0.0))
@@ -620,8 +690,8 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
             qinv_g_map = (detail_w * qinv_g_narrow
                           + (np.float32(1.0) - detail_w) * qinv_g_flat)
             if use_deghost:
-                CR_ref_t = cv2.remap(cr_ref_h, hx_ref, hy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-                CB_ref_t = cv2.remap(cb_ref_h, hx_ref, hy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                CR_ref_t = cv2.remap(cr_ref_q, qx_ref, qy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                CB_ref_t = cv2.remap(cb_ref_q, qx_ref, qy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
                 denom_luma = np.float32(0.008) + np.float32(0.15) * G_grad_t + np.float32(0.06) * L_ref_t
                 denom_chr = np.float32(0.012) + np.float32(0.08) * L_ref_t + np.float32(2.20) * HF_ref_t
         else:
@@ -656,16 +726,16 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
             bias_j = np.float32(biases_arr[j])
 
             if (use_deghost and n_u >= 2 and i != ref_idx) or wexp_active:
-                hx = np.float32(0.5) * (mx - np.float32(0.5))
-                hy = np.float32(0.5) * (my - np.float32(0.5))
-                l_j_raw = cv2.remap(lf_maps[j][0], hx, hy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                qx = (np.float32(0.5) * (mx - np.float32(0.5)) + np.float32(0.5)) * q_scale_x - np.float32(0.5)
+                qy = (np.float32(0.5) * (my - np.float32(0.5)) + np.float32(0.5)) * q_scale_y - np.float32(0.5)
+                l_j_raw = cv2.remap(lf_maps[j][0], qx, qy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             else:
-                l_j_raw = None
+                qx = qy = l_j_raw = None
 
             if use_deghost and n_u >= 2 and i != ref_idx:
                 l_j = l_j_raw * gain_j + bias_j
-                cr_j = cv2.remap(lf_maps[j][1], hx, hy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * gain_j
-                cb_j = cv2.remap(lf_maps[j][2], hx, hy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * gain_j
+                cr_j = cv2.remap(lf_maps[j][1], qx, qy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * gain_j
+                cb_j = cv2.remap(lf_maps[j][2], qx, qy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * gain_j
                 r_luma = np.abs(l_j - L_ref_t) / denom_luma
                 r_chr = np.maximum(np.abs(cr_j - CR_ref_t), np.abs(cb_j - CB_ref_t)) / denom_chr
                 r_eff = np.maximum(np.maximum(r_luma, r_chr) - np.float32(0.65), np.float32(0.0))

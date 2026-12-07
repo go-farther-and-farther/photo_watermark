@@ -1569,7 +1569,7 @@ def _fusion_tile(tile, sr_w, sr_h):
 def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camera_linear=False,
               blur_gate=True, use_homography=True, use_noise_weight=True,
               use_local_align=True, use_exposure_weight=True, workers=0, metadata=None,
-              bayer_direct=None):
+              bayer_direct=None, strict_gates=True):
     """
     超分辨率重建 v2/v3：支持拜耳 RAW 原生单通道核回归直融与三通道 SR 网格鲁棒融合
     """
@@ -1585,7 +1585,7 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     bayer_frames = None
 
     if use_bayer:
-        print("  读入原生拜耳马赛克帧缓存 (单通道 uint16，体积省 67%)...")
+        print("  读入原生拜耳马赛克帧缓存 (单通道 uint16，读帧缓存省 67%，融合常驻省 ~54%)...")
 
         def _decode_bayer(f):
             try:
@@ -1830,13 +1830,18 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
             raise ValueError(
                 f'输入帧数不足：仅 {n} 帧（多帧融合至少 {min_need} 帧，'
                 '对齐统计与中位数锚定在更少帧上不可用）。建议改用单张最佳帧。')
-        raise ValueError(
-            f'画面内容大幅移动（人物/动物等）：有效帧仅 {len(usable)} 张（需≥{min_need}），无法合成。\n'
-            '建议: 该场景改用单张最佳帧，或提高快门速度/缩小画面占比重拍。')
+        if not strict_gates:
+            order_by_motion = sorted(range(n), key=lambda idx: (idx != ref_idx, float(motion_frac[idx])))
+            usable = sorted(order_by_motion[:min_need])
+            print(f"  [强制合成] 静止帧不足 {min_need} 张，已保留差异最小的 {len(usable)} 帧交由像素级去鬼影处理")
+        else:
+            raise ValueError(
+                f'画面内容大幅移动（人物/动物等）：有效帧仅 {len(usable)} 张（需≥{min_need}），无法合成。\n'
+                '建议: 该场景改用单张最佳帧，或提高快门速度/缩小画面占比重拍。')
     if len(usable) < n:
         gc.collect()
 
-    # 焦点主体持续运动拦截（即使调用方绕过 sr_suggest 直接调 process/reconstruct 亦保护）
+    # 焦点主体持续运动拦截（即使调用方绕过 sr_suggest 直接调 process/reconstruct 亦保护；手动强制合成时仅提示不阻断）
     if use_deghost and ref_half.shape[0] >= 96 and ref_half.shape[1] >= 128:
         from sr_suggest import check_focus_subject_motion
         hh_m, hw_m = ref_half.shape
@@ -1861,9 +1866,11 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         is_subj_mv, persist_mv, _ = check_focus_subject_motion(ref_half, ali_halves)
         del ali_halves
         if is_subj_mv:
-            raise ValueError(
-                f'焦点主体持续运动（局部连续变化 {persist_mv:.0%}，如动物/飞鸟活动），无法合成清晰母版。\n'
-                '建议: 该场景保留单张最佳帧。')
+            if strict_gates:
+                raise ValueError(
+                    f'焦点主体持续运动（局部连续变化 {persist_mv:.0%}，如动物/飞鸟活动），无法合成清晰母版。\n'
+                    '建议: 该场景保留单张最佳帧。')
+            print(f"  [强制合成] 检测到局部连续变化 {persist_mv:.0%}，已跳过主体门禁拦截，启用像素级防鬼影")
 
     # 局部对齐（视差校正）：全局 warp 后分块相位相关精修残差平移。
     # 最近物体的帧间分歧全局模型吃不掉（实测可达数像素），场修正残差
@@ -1991,6 +1998,10 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
 
     if use_bayer:
         _tf = time.time()
+        usable_set = set(usable)
+        for idx_bf in range(len(bayer_frames)):
+            if idx_bf not in usable_set:
+                bayer_frames[idx_bf] = None
         any_proj = any(proj[i] for i in usable)
         if any_proj:
             names = ','.join(raw_files[i].stem for i in usable if proj[i])
@@ -2013,6 +2024,7 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
             tile=bayer_tile,
             workers=workers,
             bayer_frames=bayer_frames,
+            release_input=True,
         )
         print(f"  [计时] 拜耳核回归直融 {time.time() - _tf:.1f}s")
         del bayer_frames
@@ -2354,7 +2366,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             files=None, use_subject_roi=True, subject_deconv_iters=24,
             subject_enhance=True, compare_out=False, compare_long_side=2200,
             archive_ratio=None, keep_raw_count=1, dng_compression='jpeg_lossless',
-            write_jpg=True):
+            write_jpg=True, strict_gates=True):
     """output_dng：True/False 显式控制；None=自动（全 RAW 组 + ExifTool 可用则 DNG）。
 
     DNG 模式：线性相机域融合，输出 Linear DNG 母版 + sRGB JPG 预览，
@@ -2463,7 +2475,20 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
             est_full_w = max(_sz.width, _sz.height)
             max_shift = max(150, int(0.08 * est_full_w))
         except Exception:
-            max_shift = 150.0   # 非 RAW 输入（JPG 组）：保底阈值
+            try:
+                from PIL import Image
+                with Image.open(raw_files[0]) as _im:
+                    est_full_w = max(_im.size)
+            except Exception:
+                est_full_w = 0
+            max_shift = float(max(150, int(0.08 * est_full_w))) if est_full_w > 0 else 150.0
+    elif est_full_w <= 0:
+        try:
+            from PIL import Image
+            with Image.open(raw_files[0]) as _im:
+                est_full_w = max(_im.size)
+        except Exception:
+            est_full_w = 0
     print(f"  位移剔除上限: {max_shift}px（0=自动：画面最大边 8%，保底 150）")
 
     # 找最佳参考帧 + 对齐
@@ -2510,15 +2535,24 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         print(f"    {f.name}: dx={dx:+.2f} dy={dy:+.2f} dist={dist:.2f}px  "
               f"亚像素=({frac_x:.3f},{frac_y:.3f})")
 
-    # 前置防误合保护（即使直接调用 process 亦拦截异景帧与单向接片扫景）
+    # 前置防误合保护（复用 sr_suggest 组内自适应相位门限与单向接片判据；手动强制合成时仅告警不阻断）
     if not use_legacy:
-        from sr_suggest import PHASE_RESP_MIN, PANO_NET_FRAC_LIMIT, PANO_MONO_LIMIT
+        from sr_suggest import check_panorama_sweep_shifts, phase_response_threshold
+        resp_thr = phase_response_threshold(
+            [phase_resps[i] for i in range(len(raw_files)) if i != ref_idx]
+        )
         valid_resp_idx = [i for i in range(len(raw_files))
-                          if i == ref_idx or phase_resps[i] >= PHASE_RESP_MIN]
+                          if i == ref_idx or phase_resps[i] >= resp_thr]
         if len(valid_resp_idx) < 4:
-            raise ValueError(
-                f"画面变动或换构图过大（相位相关性过低），同景有效帧仅 {len(valid_resp_idx)} 张（需≥4）"
-            )
+            if strict_gates:
+                raise ValueError(
+                    f"画面变动或换构图过大（相位相关性过低，门限 {resp_thr:.3f}），"
+                    f"同景有效帧仅 {len(valid_resp_idx)} 张（需≥4）"
+                )
+            ranked_resp = sorted(range(len(raw_files)),
+                                 key=lambda idx: (idx != ref_idx, -float(phase_resps[idx])))
+            valid_resp_idx = sorted(ranked_resp[:min(len(raw_files), max(4, len(valid_resp_idx)))])
+            print(f"  [强制合成] 相位相关有效帧不足 4 张，已保留响应最高的 {len(valid_resp_idx)} 帧继续尝试")
         if len(valid_resp_idx) >= 4:
             span_ref = float(est_full_w) if est_full_w > 0 else max(float(max_shift) / 0.08, 320.0)
             v_steps = [
@@ -2526,31 +2560,22 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                  shifts[valid_resp_idx[k + 1]][1] - shifts[valid_resp_idx[k]][1])
                 for k in range(len(valid_resp_idx) - 1)
             ]
-            s_lens = [float(np.hypot(dx, dy)) for dx, dy in v_steps]
-            p_len = sum(s_lens)
-            sum_dx = sum(dx for dx, _ in v_steps)
-            sum_dy = sum(dy for _, dy in v_steps)
-            n_len = float(np.hypot(sum_dx, sum_dy))
-            if n_len > 1e-6 and p_len > 1e-6:
-                ux, uy = sum_dx / n_len, sum_dy / n_len
-                fwd = sum(1 for (dx, dy), sl in zip(v_steps, s_lens)
-                          if sl > 0.01 * span_ref and (dx * ux + dy * uy) > 0.5 * sl)
-                if (n_len / span_ref > PANO_NET_FRAC_LIMIT
-                        and n_len / p_len > PANO_MONO_LIMIT
-                        and fwd >= 3
-                        and max(s_lens) <= 0.65 * p_len):
+            is_sweep, net_frac, _ = check_panorama_sweep_shifts(v_steps, span_ref)
+            if is_sweep:
+                if strict_gates:
                     raise ValueError(
-                        f"疑似接片或单向摇摄扫景（单向平移占画幅 {n_len / span_ref:.0%}），不适合超分合成"
+                        f"疑似接片或单向摇摄扫景（单向平移占画幅 {net_frac:.0%}），不适合超分合成"
                     )
+                print(f"  [强制合成] 检测到疑似单向摇摄（占画幅 {net_frac:.0%}），已按手动选择跳过接片拦截")
         if len(valid_resp_idx) < len(raw_files):
             dropped_low = [raw_files[i].name for i in range(len(raw_files)) if i not in set(valid_resp_idx)]
-            print(f"  [剔除] 相位相关性过低 ({len(dropped_low)} 帧): {', '.join(dropped_low)}")
+            print(f"  [剔除] 相位相关性过低 (<{resp_thr:.3f}, {len(dropped_low)} 帧): {', '.join(dropped_low)}")
             raw_files = [raw_files[i] for i in valid_resp_idx]
             shifts = [shifts[i] for i in valid_resp_idx]
             sharp_scores = [sharp_scores[i] for i in valid_resp_idx] if sharp_scores else sharp_scores
             ref_idx = valid_resp_idx.index(ref_idx)
 
-    # 选择最佳帧（平面 2x2 拜耳 RAW 采用周期 2.0 同步覆盖色彩晶胞与亚像素）
+    # 选择最佳帧（平面 2x2 拜耳 RAW 采用周期 2.0 同步覆盖色彩晶胞与亚像素；探测结果复用于后续重建避免二次打开文件）
     is_bayer_candidate = (not use_legacy and output_dng is not False
                           and all(sr_bayer.probe_bayer_raw(f) for f in raw_files))
     print(f"\n[2/4] 选择最佳 {max_frames} 帧...")
@@ -2589,7 +2614,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
         if all(Path(str(f)).suffix.lower() in RAW_EXTS for f in raw_files):
             dng_meta = extract_dng_metadata(raw_files[ref_idx])
             if dng_meta:
-                use_bayer_direct = all(sr_bayer.probe_bayer_raw(f) for f in raw_files)
+                # 筛选后的 raw_files 是上方已探测集合的子集，直接复用结果免去每个文件重复 rawpy.imread
+                use_bayer_direct = bool(is_bayer_candidate)
                 if use_bayer_direct:
                     as_shot_neutral = sr_bayer.extract_bayer_wb_neutral(raw_files[ref_idx])
                 if as_shot_neutral is None:
@@ -2663,7 +2689,8 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
                                                   use_exposure_weight=exposure_weight,
                                                   workers=threads,
                                                   metadata=geometry,
-                                                  bayer_direct=(use_dng and use_bayer_direct))
+                                                  bayer_direct=(use_dng and use_bayer_direct),
+                                                  strict_gates=strict_gates)
     print(f"  [计时] 重建合计 {time.time() - _t3:.1f}s")
 
     base = _output_base(output_path)
@@ -3035,8 +3062,8 @@ def run_batch(groups, out_dir=None, process_kwargs=None, *, compare_out=False,
         elif entry.get('status') in ('failed', 'skipped'):
             say(f"[{k}/{n}] {label}: 上次未完成（{entry.get('error', '原因不明')}），重试")
 
-        # ---- 人像闸：人像连拍（漫展/合影）合成没有意义，先跳过 ----
-        if portrait_gate:
+        # ---- 人像闸：人像连拍（漫展/合影）合成没有意义，先跳过（手动强制勾选组除外） ----
+        if portrait_gate and kwargs.get('strict_gates', True):
             try:
                 from sr_portrait import group_is_portrait
                 is_port, pinfo = group_is_portrait(files)

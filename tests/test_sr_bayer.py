@@ -426,3 +426,39 @@ class TestDeghostAndTripodBoundary:
         assert rg_err < 0.025 and bg_err < 0.025, (
             f"(2,3) 大位移仿射逆映射色差失准: max|R-G|={rg_err:.4f}, max|B-G|={bg_err:.4f}"
         )
+
+    def test_release_input_and_quarter_res_lowfreq_resident_budget(self):
+        """融合期启用 release_input=True 时立即释放原 mosaic 且低频防鬼影图为 1/4 分辨率 3 元组。"""
+        h, w, n = 128, 160, 5
+        cfa = np.array([[0, 1], [1, 2]], dtype=np.uint8)
+        rng = np.random.default_rng(99)
+        img = rng.uniform(0.2, 0.8, (h, w, 3)).astype(np.float32)
+        b_frames = [_make_bayer_frame_dict(img, cfa_rgb=cfa) for _ in range(n)]
+
+        lf_nonref = sr_bayer._build_lowfreq_struct(b_frames[1], need_chroma=True, return_ref_hf=False)
+        assert len(lf_nonref) == 3
+        assert lf_nonref[0].shape == (h // 4, w // 4)
+        lf_ref, grad_h, hf_h = sr_bayer._build_lowfreq_struct(b_frames[0], need_chroma=True, return_ref_hf=True)
+        assert len(lf_ref) == 3 and grad_h.shape == (h // 2, w // 2) and hf_h.shape == (h // 2, w // 2)
+
+        out = sr_bayer.reconstruct_bayer(
+            raw_files=[None] * n,
+            warps=_translation_warps([(0.0, 0.0)] * n),
+            proj=[False] * n,
+            fields={},
+            usable=list(range(n)),
+            ref_idx=0,
+            gains_u=np.ones(n, dtype=np.float32),
+            biases_u=np.zeros(n, dtype=np.float32),
+            w_us=None,
+            wexp_active=False,
+            crop_xywh=(0, 0, w, h),
+            scale=1.0,
+            use_deghost=True,
+            tile=64,
+            workers=2,
+            bayer_frames=b_frames,
+            release_input=True,
+        )
+        assert out.shape == (h, w, 3)
+        assert all(fd['mosaic'] is None for fd in b_frames)

@@ -111,9 +111,9 @@ def estimate_shift(ref_gray, target_gray, crop_ratio=0.6):
     """
     h, w = ref_gray.shape
 
-    # 中心裁切
-    ch = int(h * crop_ratio)
-    cw = int(w * crop_ratio)
+    # 中心裁切（强制偶数尺寸，规避 OpenCV phaseCorrelate 内部 fftShift 在奇数长度下的 +0.5px 偏置）
+    ch = max(2, (int(h * crop_ratio) // 2) * 2)
+    cw = max(2, (int(w * crop_ratio) // 2) * 2)
     y0 = (h - ch) // 2
     x0 = (w - cw) // 2
 
