@@ -32,8 +32,11 @@ SCAN_EXTS = RAW_EXTS + JPG_EXTS
 
 DONE_FILENAME = '.sr_done.json'
 
-# 相位相关最低可信响应（低于此值多为换构图异景或严重失焦，FFT 峰值属于假卷绕）
-PHASE_RESP_MIN = 0.20
+# 相位相关组内自适应最低响应：仅剔除接近零相关的纯噪声/异景失配帧，避免误杀低纹理场景
+PHASE_RESP_FLOOR = 0.03
+PHASE_RESP_REL_CAP = 0.06
+PHASE_RESP_REL_RATIO = 0.12
+PHASE_RESP_MIN = PHASE_RESP_FLOOR  # 向下兼容常量别名
 # 单向接片/摇摄扫景拦截阈值：净位移占画幅宽 >5% 且轨迹单向度 >0.80
 PANO_NET_FRAC_LIMIT = 0.05
 PANO_MONO_LIMIT = 0.80
@@ -406,36 +409,41 @@ def auto_shift_limit(half_shape):
     return max(150, int(0.08 * 2 * max(half_shape)))
 
 
-def check_panorama_sweep(grays_ordered):
-    """检测按时间排列的半尺寸灰度序列是否属于单向接片或摇摄扫景。
+def phase_response_threshold(nonref_resps) -> float:
+    """计算组内自适应相位相关最低响应门限。
+
+    相位相关峰值天然随场景高频纹理对比度缩放（雾景/暗夜/柔和长焦整组可低至 0.06~0.16，
+    而真正的零相关异景/失焦帧多在 <=0.02）。按组内最高非参考帧响应的 12%（夹在 [0.03, 0.06]）
+    做粗筛，其余细粒度失配交由对齐后的内容差异与 ECC/模糊门控裁决。
+    """
+    vals = [float(r) for r in nonref_resps]
+    if not vals:
+        return PHASE_RESP_FLOOR
+    return max(PHASE_RESP_FLOOR, min(PHASE_RESP_REL_CAP, PHASE_RESP_REL_RATIO * max(vals)))
+
+
+def check_panorama_sweep_shifts(step_shifts, full_w: float):
+    """基于按时间序相邻帧全尺寸位移步进列表 [(dx, dy), ...] 检测单向接片或摇摄扫景。
 
     与“前几张静止、最后1张手滑甩开”区分：真正的接片/摇摄要求至少 3 个步进
     沿主方向持续推进（单步 >1% 画幅宽），且不能由单次偶然剧烈跳变独占总路程。
     返回 (is_sweep, net_frac, mono_ratio)。
     """
-    if len(grays_ordered) < 4:
+    full_w = float(max(full_w, 1.0))
+    if len(step_shifts) < 3:
         return False, 0.0, 0.0
-    h, w = grays_ordered[0].shape[:2]
-    full_w = float(max(w * 2, 1))
-    steps = []
-    for idx in range(len(grays_ordered) - 1):
-        dx, dy, resp = estimate_shift(grays_ordered[idx], grays_ordered[idx + 1])
-        if resp >= 0.12:
-            steps.append((dx * 2.0, dy * 2.0))
-    if len(steps) < 3:
-        return False, 0.0, 0.0
-    step_lens = [math.hypot(dx, dy) for dx, dy in steps]
+    step_lens = [math.hypot(dx, dy) for dx, dy in step_shifts]
     path_len = sum(step_lens)
-    sum_dx = sum(dx for dx, _ in steps)
-    sum_dy = sum(dy for _, dy in steps)
+    sum_dx = sum(dx for dx, _ in step_shifts)
+    sum_dy = sum(dy for _, dy in step_shifts)
     net_len = math.hypot(sum_dx, sum_dy)
     net_frac = net_len / full_w
     mono_ratio = net_len / max(path_len, 1e-6)
-    if net_len <= 1e-6:
+    if net_len <= 1e-6 or path_len <= 1e-6:
         return False, 0.0, 0.0
     ux, uy = sum_dx / net_len, sum_dy / net_len
     forward_steps = sum(
-        1 for (dx, dy), sl in zip(steps, step_lens)
+        1 for (dx, dy), sl in zip(step_shifts, step_lens)
         if sl > 0.01 * full_w and (dx * ux + dy * uy) > 0.5 * sl
     )
     single_jump_dominated = max(step_lens) > 0.65 * path_len
@@ -446,6 +454,20 @@ def check_panorama_sweep(grays_ordered):
         and not single_jump_dominated
     )
     return is_sweep, net_frac, mono_ratio
+
+
+def check_panorama_sweep(grays_ordered):
+    """检测按时间排列的半尺寸灰度序列是否属于单向接片或摇摄扫景。"""
+    if len(grays_ordered) < 4:
+        return False, 0.0, 0.0
+    _h, w = grays_ordered[0].shape[:2]
+    full_w = float(max(w * 2, 1))
+    steps = []
+    for idx in range(len(grays_ordered) - 1):
+        dx, dy, resp = estimate_shift(grays_ordered[idx], grays_ordered[idx + 1])
+        if resp >= 0.08:
+            steps.append((dx * 2.0, dy * 2.0))
+    return check_panorama_sweep_shifts(steps, full_w)
 
 
 def check_focus_subject_motion(ref_g, aligned_others):
@@ -500,12 +522,43 @@ def check_focus_subject_motion(ref_g, aligned_others):
     return is_moving, persist_max, focus_med
 
 
+def _circular_anchor_1d(vals):
+    """计算 [0, 1) 周期相位的一维圆均值锚点；对径对称抵消时退回首元素。"""
+    if not vals:
+        return 0.0
+    sc = sum(math.cos(2.0 * math.pi * v) for v in vals)
+    ss = sum(math.sin(2.0 * math.pi * v) for v in vals)
+    if math.hypot(sc, ss) < 1e-6:
+        return vals[0] % 1.0
+    return (math.atan2(ss, sc) / (2.0 * math.pi)) % 1.0
+
+
 def _recommend_scale_and_cap(n_still_est, fracs):
-    """按可用静止帧数与 2x2 亚像素象限覆盖度推荐 (scale, max_frames_cap, 简短说明)。"""
-    quads = {(1 if fy >= 0.0 else 0, 1 if fx >= 0.0 else 0) for fx, fy in fracs}
+    """按可用静止帧数与单位环面 T^2 上的亚像素跨度及平移不变 2x2 象限覆盖推荐档位。"""
+    if not fracs:
+        return 1.0, 12, '推荐 1x 净彩', 0, 0.0
+    # 1) 单位环面 T^2 = (R/Z)^2 最短回绕距离（解决 0.49 与 -0.49 真实间距 0.02 却被算成 0.98 的问题）
+    spread = 0.0
+    for i in range(len(fracs)):
+        ax, ay = fracs[i]
+        for j in range(i + 1, len(fracs)):
+            bx, by = fracs[j]
+            dx = (ax - bx + 0.5) % 1.0 - 0.5
+            dy = (ay - by + 0.5) % 1.0 - 0.5
+            d = math.hypot(dx, dy)
+            if d > spread:
+                spread = d
+
+    # 2) 以圆均值置于 (0.25, 0.25) 象限中心统计平移不变 2x2 象限覆盖（紧致簇不会因跨 0/0.5 边界虚增象限）
+    anc_x = _circular_anchor_1d([fx % 1.0 for fx, _ in fracs])
+    anc_y = _circular_anchor_1d([fy % 1.0 for _, fy in fracs])
+    quads = {
+        (1 if ((fy - anc_y + 0.25) % 1.0) >= 0.5 else 0,
+         1 if ((fx - anc_x + 0.25) % 1.0) >= 0.5 else 0)
+        for fx, fy in fracs
+    }
     q_count = len(quads)
-    spread = max((math.hypot(ax - bx, ay - by)
-                  for ax, ay in fracs for bx, by in fracs), default=0.0)
+
     if n_still_est >= 10 and spread >= 0.45 and q_count >= 3:
         return 2.0, 16, '推荐 2x 超分', q_count, spread
     if n_still_est >= 8 and spread >= 0.35 and q_count >= 2:
@@ -514,12 +567,18 @@ def _recommend_scale_and_cap(n_still_est, fracs):
 
 
 def _is_unsupported_raw_error(exc):
-    """识别 LibRaw 不支持的压缩编码异常（如尼康高效率 HE/HE* RAW）。"""
+    """仅识别 LibRaw 明确不支持的文件/压缩格式异常（如尼康 HE/HE*），放行损坏/IO/内存异常。"""
+    try:
+        import rawpy
+        if isinstance(exc, rawpy.LibRawFileUnsupportedError):
+            return True
+    except Exception:
+        pass
     name = type(exc).__name__
-    msg = str(exc)
-    if 'LibRaw' in name or 'Unsupported' in name:
+    msg = str(exc).lower()
+    if name == 'LibRawFileUnsupportedError' or 'unsupported' in name.lower():
         return True
-    if 'Unsupported' in msg or 'unsupported' in msg:
+    if 'unsupported' in msg and ('libraw' in name.lower() or 'raw' in msg or 'compression' in msg or 'file' in msg):
         return True
     cause = getattr(exc, '__cause__', None)
     if cause is not None and cause is not exc:
@@ -578,18 +637,20 @@ def _judge_sample(files, sample, start_time, max_shift, allow_extend):
         resps[p] = float(resp)
     dists = {p: math.hypot(*shift_full[p]) for p in sample}
     max_dist = max(dists.values())
-    usable = [p for p in sample if resps[p] >= PHASE_RESP_MIN and dists[p] <= max_shift]
+    resp_thr = phase_response_threshold([resps[p] for p in sample if p != ref])
+    usable = [p for p in sample if (p == ref or resps[p] >= resp_thr) and dists[p] <= max_shift]
     if len(usable) < MIN_COMPOSE_FRAMES:
         if allow_extend:
             return None
-        low_resp_cnt = sum(1 for p in sample if resps[p] < PHASE_RESP_MIN)
+        low_resp_cnt = sum(1 for p in sample if p != ref and resps[p] < resp_thr)
         within_shift_cnt = sum(1 for p in sample if dists[p] <= max_shift)
         if low_resp_cnt > 0 and within_shift_cnt >= MIN_COMPOSE_FRAMES:
             return Verdict(
                 files, start_time, "no",
                 f"画面变动或换构图过大（相关性过低 {low_resp_cnt} 张），同景可用仅 {len(usable)} 张"
                 f"（需≥{MIN_COMPOSE_FRAMES}）",
-                metrics={"min_phase_resp": min(resps.values()), "max_shift_px": max_dist},
+                metrics={"min_phase_resp": min(resps.values()), "phase_resp_thr": resp_thr,
+                         "max_shift_px": max_dist},
                 recommended_scale=0.0,
             )
         return Verdict(files, start_time, "no",

@@ -1316,3 +1316,65 @@ def test_sr_synth_modes_and_auto_per_group_routing(root, monkeypatch, tmp_path):
     assert captured['kwargs']['scale'] == 1.0
     assert captured['kwargs']['master_scale'] is None
     assert 'group_kwargs' not in captured['rest']
+
+
+def test_sr_manual_topk_override_and_forced_no_group(root, monkeypatch, tmp_path):
+    """自动模式+均衡档下用户手填最大帧数不被静默截断；手动勾选不建议组可触发 strict_gates=False 强制合成。"""
+    import types
+    import sr_gui
+    import sr_process
+    from sr_suggest import Verdict
+
+    monkeypatch.setattr(sr_gui, '_exe_dir', str(tmp_path))
+    app = sr_gui.App(root)
+    app.var_mode.set('自动推荐')
+    app._apply_mode()
+    app.var_profile.set('均衡')
+    app._apply_profile()
+
+    g_ok = [tmp_path / f'DSC_{i:04}.NEF' for i in range(1, 7)]
+    g_force = [tmp_path / f'DSC_{i:04}.NEF' for i in range(11, 17)]
+    g_unsupported = [tmp_path / f'DSC_{i:04}.NEF' for i in range(21, 25)]
+    app._populate([
+        Verdict(g_ok, 0, 'ok', '推荐 1x 净彩', suggested_frames=6, recommended_scale=1.0),
+        Verdict(g_force, 0, 'no', '焦点主体持续运动（局部连续变化 40%）', recommended_scale=0.0),
+        Verdict(g_unsupported, 0, 'no', 'RAW 压缩格式暂不支持（HE*）', recommended_scale=0.0),
+    ], 0, False)
+    assert app.checked == {1}
+
+    # 空格尝试勾选不支持的压缩格式组应被拒绝；勾选运动拦截组应允许强制尝试
+    app.tree.focus('3')
+    app._on_tree_click(types.SimpleNamespace(keysym='space', y=0))
+    assert 3 not in app.checked
+    app.tree.focus('2')
+    app._on_tree_click(types.SimpleNamespace(keysym='space', y=0))
+    assert app.checked == {1, 2}
+
+    # 用户手动将“每组最多用帧”改为 20（不同于自动默认 16），不应被 1x 档位的 12 截断
+    app.var_topk.set(20)
+    app.var_dst.set(str(tmp_path))
+    captured = {}
+
+    def fake_batch(groups, out_dir, kwargs, **rest):
+        captured.update(groups=groups, kwargs=kwargs, rest=rest)
+        return {'ok': 2, 'skipped': 0, 'failed': 0, 'unsuitable': 0}
+
+    monkeypatch.setattr(sr_process, 'run_batch', fake_batch)
+
+    class ImmediateThread:
+        def __init__(self, target, **kwargs):
+            self.target = target
+        def start(self):
+            self.target()
+        def is_alive(self):
+            return False
+
+    monkeypatch.setattr(sr_gui.threading, 'Thread', ImmediateThread)
+    app._run()
+    assert captured['kwargs']['max_frames'] == 20
+    gkw = captured['rest']['group_kwargs']
+    assert gkw['DSC_0001-DSC_0006']['max_frames'] == 20
+    assert gkw['DSC_0001-DSC_0006']['scale'] == 1.0
+    assert gkw['DSC_0011-DSC_0016']['strict_gates'] is False
+    assert gkw['DSC_0011-DSC_0016']['scale'] == 1.0
+    assert gkw['DSC_0011-DSC_0016']['max_frames'] == 20

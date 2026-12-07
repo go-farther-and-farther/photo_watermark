@@ -97,8 +97,9 @@ USAGE_GUIDE = (
     ('DNG、JPG 和保存位置',
      'RAW连拍通过原生拜耳直融生成纯净DNG母版，色温、白平衡和镜头矫正在Lightroom里和原厂RAW一样自由调节，不会烙入锐化白边。'
      '只用Lightroom调色时，可在“高级调整”里取消“出 JPG 预览”进一步节省时间。成品默认保存在原图旁，绝不修改原片。'),
-    ('哪些照片会自动跳过',
-     '程序会自动拦截横向接片扫景、中途换构图、人像组以及动物/飞鸟持续活动的连拍（这类照片单张更清晰）。'
+    ('哪些照片会自动跳过（也可手动强制合成）',
+     '程序默认不勾选横向接片扫景、中途换构图、人像组以及动物/飞鸟持续活动的连拍（这类照片通常单张更清晰）。'
+     '若遇到风吹树叶或角落行人被误拦、确认想强制尝试，可直接点击表格中该行打勾后再点合成（将自动跳过预筛拦截并启用像素级去鬼影）。'
      '部分新型机身的高效率有损压缩RAW（HE/HE*）若暂不支持，也会在表格里明确提示，不会中断其他组。'),
     ('合成之后，先这样看结果',
      '在Lightroom里用相同的曝光和锐化设置对比原图100%放大：1x净彩重点看暗部纯净度与细密织物/百叶窗伪色是否消失；'
@@ -170,6 +171,7 @@ class App:
         self._busy = False
         self._usage_window = None
         self._dst_auto = True       # 输出目录是自动填的才跟随源文件夹变化
+        self._auto_topk_default = 16  # 记录档位/模式自动填入的默认帧数上限，区分用户手动覆盖
         self._build()
         place_window(root, root.master, (1160, 820), (900, 680))
         self.root.protocol('WM_DELETE_WINDOW', self._on_close)
@@ -280,7 +282,6 @@ class App:
         self.var_gap = tk.StringVar(value='自动')
         self.var_min = tk.IntVar(value=4)
         self.var_topk = tk.IntVar(value=16)
-        self.var_scale = tk.DoubleVar(value=2.0)
         self.var_sharpen = tk.DoubleVar(value=0.3)
         self.var_deghost = tk.BooleanVar(value=True)
         self.var_threads = tk.StringVar(value=str(_threads_cfg) if _threads_cfg > 0 else '自动')
@@ -472,21 +473,30 @@ class App:
         return window
 
     def _apply_mode(self, event=None):
-        """切换合成模式（自动推荐 / 1x / 1.5x / 2x），同步提示与默认目标倍率。"""
+        """切换合成模式（自动推荐 / 1x / 1.5x / 2x），同步提示与默认帧数上限。"""
         key = normalize_mode(self.var_mode.get())
         self.var_mode_hint.set(MODE_HINTS[key])
         if key != 'auto':
             mk = mode_kwargs(key)
-            self.var_scale.set(mk['scale'])
             if self.var_profile.get() == '均衡':
                 self.var_topk.set(mk['max_frames'])
+                self._auto_topk_default = mk['max_frames']
         else:
-            self.var_scale.set(2.0)
+            if self.var_profile.get() == '均衡':
+                def_max = profile_kwargs('均衡')['max_frames']
+                self.var_topk.set(def_max)
+                self._auto_topk_default = def_max
 
     def _apply_profile(self, event=None):
         """切换计算档位，保留用户选择的合成模式、母版尺寸、格式和并行数。"""
         profile = profile_kwargs(self.var_profile.get())
-        self.var_topk.set(profile['max_frames'])
+        key = normalize_mode(self.var_mode.get())
+        if self.var_profile.get() == '均衡' and key != 'auto':
+            target_max = mode_kwargs(key)['max_frames']
+        else:
+            target_max = profile['max_frames']
+        self.var_topk.set(target_max)
+        self._auto_topk_default = target_max
         self.var_rl.set(profile['rl_sharpen'])
         self.var_deghost.set(True)
         self.var_enhance.set(True)
@@ -674,6 +684,14 @@ class App:
             self.checked.discard(gi)
             values[0] = '☐'
         else:
+            v = self.verdicts[gi - 1] if 0 < gi <= len(self.verdicts) else None
+            if v is not None and v.status == 'no':
+                if len(v.files) < 4 or '压缩格式暂不支持' in v.reason:
+                    self.var_status.set(f'第 {gi} 组无法强制合成：{v.reason}')
+                    return 'break'
+                self.var_status.set(
+                    f'已手动勾选第 {gi} 组（原判不建议）：合成时将跳过预筛拦截，启用防鬼影强制尝试合成'
+                )
             self.checked.add(gi)
             values[0] = '☑'
         self.tree.item(iid, values=values)
@@ -845,21 +863,33 @@ class App:
                 from sr_process import run_batch
                 groups = []
                 per_group_kw = {}
+                user_overrode_topk = (topk != self._auto_topk_default)
                 for gi in sel:
                     v = self.verdicts[gi - 1]
                     lbl = burst_name(v.files)
                     groups.append((lbl, [Path(p) for p in v.files]))
+                    g_override = {}
+                    forced_group = (getattr(v, 'status', '') == 'no')
+                    if forced_group:
+                        g_override['strict_gates'] = False
                     if mode_key == 'auto':
-                        g_mk = mode_kwargs('auto', recommended_scale=getattr(v, 'recommended_scale', 2.0))
+                        raw_rec = float(getattr(v, 'recommended_scale', 0.0) or 0.0)
+                        rec_sc = 1.0 if (forced_group or raw_rec <= 0.0) else raw_rec
+                        g_mk = mode_kwargs('auto', recommended_scale=rec_sc)
                         g_scale = g_mk['scale']
                         g_master = None if master_v >= g_scale else master_v
-                        g_max = min(topk, g_mk['max_frames']) if profile_name == '均衡' else topk
+                        if profile_name == '均衡' and not user_overrode_topk:
+                            g_max = min(topk, g_mk['max_frames'])
+                        else:
+                            g_max = topk
                         if (g_scale, g_master, g_max) != (scale, master, topk):
-                            per_group_kw[lbl] = {
+                            g_override.update({
                                 'scale': g_scale,
                                 'master_scale': g_master,
                                 'max_frames': g_max,
-                            }
+                            })
+                    if g_override:
+                        per_group_kw[lbl] = g_override
                 kw = dict(scale=scale, max_frames=topk, use_deghost=deghost,
                           sharpen=sharpen, threads=threads, master_scale=master,
                           output_dng=use_dng, rl_sharpen=rl,
