@@ -443,12 +443,15 @@ final class WatermarkRenderer {
         float row = h + bottom * (twoRows ? .34f : .5f);
         float cameraWidth = footer.parameters().isEmpty() ? w - 2 * inset : w * .48f - inset;
         float parameterWidth = footer.camera().isEmpty() ? w - 2 * inset : w * .47f - inset;
+        boolean strip = style == Style.STRIP;
         drawCameraHeading(canvas, footer.camera(), left + inset, row, cameraWidth,
-                bottom * Math.min(.43f * scale, twoRows ? .42f : .63f), textColor, Paint.Align.LEFT);
+                bottom * Math.min((strip ? .33f : .43f) * scale, twoRows ? .42f : .63f), textColor, Paint.Align.LEFT);
         drawText(canvas, footer.parameters(), left + w - inset, row, parameterWidth,
-                bottom * Math.min(.265f * scale, twoRows ? .34f : .52f), textColor, Typeface.DEFAULT, Paint.Align.RIGHT);
+                bottom * Math.min((strip ? .235f : .265f) * scale, twoRows ? .34f : .52f),
+                textColor, Typeface.DEFAULT, Paint.Align.RIGHT);
         drawText(canvas, footer.signature(), left + inset, h + bottom * (twoRows ? .74f : .50f), w - 2 * inset,
-                bottom * Math.min(.26f * scale, twoRows ? .34f : .58f), textColor, signatureFont, Paint.Align.LEFT);
+                bottom * Math.min((strip ? .235f : .26f) * scale, twoRows ? .34f : .58f),
+                textColor, signatureFont, Paint.Align.LEFT);
     }
 
     private Overlay prepareOverlay(PhotoLibrary.Metadata metadata, String signature, int w, int h, int side,
