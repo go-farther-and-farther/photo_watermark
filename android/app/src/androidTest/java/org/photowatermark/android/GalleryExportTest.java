@@ -332,6 +332,33 @@ public class GalleryExportTest {
         }
     }
 
+    @Test
+    public void customWatermarkFrameHasSameGeometryInPreviewAndExport() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        WatermarkRenderer renderer = new WatermarkRenderer(context.getAssets());
+        Bitmap source = Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888);
+        source.eraseColor(Color.BLUE);
+        var metadata = new PhotoLibrary.Metadata("Nikon", "Z 8", "30mm", Map.of());
+        var options = new WatermarkRenderer.TextOptions(WatermarkText.Position.CENTER,
+                100, false, 100, WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.AUTO)
+                .withFrameSize(new WatermarkFrame(8, 12).size(ExportSizing.Frame.STRIP));
+        try (PhotoLibrary.Photo photo = new PhotoLibrary.Photo(source, metadata, 240_000)) {
+            var preview = renderer.renderPreview(photo, WatermarkRenderer.Style.STRIP, "", ColorAdjustments.DEFAULT, options);
+            Bitmap result = renderer.render(photo, WatermarkRenderer.Style.STRIP, "", ColorAdjustments.DEFAULT, options);
+            Bitmap original = renderer.render(photo, WatermarkRenderer.Style.NONE, "", ColorAdjustments.DEFAULT, options);
+            try {
+                assertEquals(664, result.getWidth());
+                assertEquals(480, result.getHeight());
+                assertTrue(preview.bitmap().sameAs(result));
+                assertTrue(original.sameAs(source));
+            } finally {
+                preview.bitmap().recycle();
+                result.recycle();
+                original.recycle();
+            }
+        }
+    }
+
     private static boolean hasInk(Bitmap bitmap, int top, int bottom) {
         for (int y = top; y < bottom; y++) {
             for (int x = 0; x < bitmap.getWidth(); x++) {

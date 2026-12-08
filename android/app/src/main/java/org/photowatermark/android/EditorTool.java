@@ -42,6 +42,9 @@ enum EditorTool {
 
     static int panelHeight(EditorTool tool, TonePanelMode mode, boolean expanded,
                            int usableHeightDp, int availableHeightDp) {
+        if (tool == STYLE) {
+            return Math.min(availableHeightDp, Math.min(190, usableHeightDp / 3));
+        }
         return tool == FILTER ? mode.height(expanded, usableHeightDp, availableHeightDp)
                 : panelHeight(usableHeightDp, availableHeightDp);
     }

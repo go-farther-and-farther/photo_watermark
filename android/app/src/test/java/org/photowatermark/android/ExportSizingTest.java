@@ -37,6 +37,31 @@ public class ExportSizingTest {
     }
 
     @Test
+    public void customFrameUsesPhotoShortSideAndFitsWithinExportBudget() {
+        ExportSizing.FrameSize frame = new WatermarkFrame(12, 26).size(ExportSizing.Frame.BORDER);
+        long budget = ExportSizing.estimateBytes(4000, 3000, ExportSizing.Frame.BORDER);
+
+        assertEquals(360, frame.side(3000));
+        assertEquals(780, frame.bottom(3000));
+        int[] fit = ExportSizing.fitPhoto(4000, 3000, frame, budget, 12000);
+        assertTrue(fit[0] < 4000);
+        assertTrue(ExportSizing.estimateBytes(fit[0], fit[1], frame) <= budget);
+        int[] next = WatermarkRules.fitInside(4000, 3000, fit[0] + 1);
+        assertTrue(ExportSizing.estimateBytes(next[0], next[1], frame) > budget);
+    }
+
+    @Test
+    public void newFrameDefaultsAndBoundsKeepPercentageControlsConsistent() {
+        ExportSizing.FrameSize strip = WatermarkFrame.defaults(ExportSizing.Frame.STRIP).size(ExportSizing.Frame.STRIP);
+        assertEquals(30, strip.side(1000));
+        assertEquals(70, strip.bottom(1000));
+
+        ExportSizing.FrameSize card = new WatermarkFrame(30, -8).size(ExportSizing.Frame.PARAMETER_CARD);
+        assertEquals(0, card.side(1000));
+        assertEquals(40, card.bottom(1000));
+    }
+
+    @Test
     public void systemHeadroomCanOverrideAppMemoryClass() {
         assertEquals(48 * MIB, budget(512, 400, 256));
         assertEquals(ExportSizing.MIN_BUDGET, budget(512, 200, 256));

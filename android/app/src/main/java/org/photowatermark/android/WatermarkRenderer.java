@@ -56,11 +56,28 @@ final class WatermarkRenderer {
         boolean isParameterCard() {
             return this == PARAMETER_CARD || this == LEICA_CARD;
         }
+
+        Style group() {
+            return switch (frame) {
+                case STRIP -> STRIP;
+                case BORDER -> BORDER;
+                case BLUR -> BLUR;
+                case PARAMETER_CARD -> PARAMETER_CARD;
+                case OVERLAY -> TEXT;
+            };
+        }
     }
 
     record TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
                        WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink,
-                       CardOptions card, WatermarkText.Point customPoint, boolean onPhotoWithFrame) {
+                       CardOptions card, WatermarkText.Point customPoint, boolean onPhotoWithFrame,
+                       ExportSizing.FrameSize frameSize) {
+        TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
+                    WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink,
+                    CardOptions card, WatermarkText.Point customPoint, boolean onPhotoWithFrame) {
+            this(position, opacity, darkFrame, scale, content, font, ink, card, customPoint, onPhotoWithFrame, null);
+        }
+
         TextOptions(WatermarkText.Position position, int opacity, boolean darkFrame, int scale,
                     WatermarkText.Content content, WatermarkText.Font font, WatermarkText.Ink ink,
                     CardOptions card, WatermarkText.Point customPoint) {
@@ -81,7 +98,16 @@ final class WatermarkRenderer {
 
         TextOptions at(SignaturePlacement.Location location) {
             return new TextOptions(location.position(), opacity, darkFrame, scale, content, font, ink, card,
-                    location.pointOrDefault(), location.onPhotoWithFrame());
+                    location.pointOrDefault(), location.onPhotoWithFrame(), frameSize);
+        }
+
+        TextOptions withFrameSize(ExportSizing.FrameSize size) {
+            return new TextOptions(position, opacity, darkFrame, scale, content, font, ink, card,
+                    customPoint, onPhotoWithFrame, size);
+        }
+
+        ExportSizing.FrameSize frameSizeFor(Style style) {
+            return frameSize != null && style.frame != ExportSizing.Frame.OVERLAY ? frameSize : style.frame.size;
         }
     }
 
@@ -206,7 +232,7 @@ final class WatermarkRenderer {
         int w = photo.bitmap().getWidth();
         int h = photo.bitmap().getHeight();
         Overlay overlay = prepareOverlay(photo.metadata(), signature, w, h,
-                style.frame.side(Math.min(w, h)), style, options);
+                options.frameSizeFor(style).side(Math.min(w, h)), style, options);
         return new Preview(render(photo, style, signature, color, options, false, false), overlay);
     }
 
@@ -227,11 +253,16 @@ final class WatermarkRenderer {
         int w = source.getWidth();
         int h = source.getHeight();
         int shortSide = Math.min(w, h);
-        int side = style.frame.side(shortSide);
-        int bottom = style.frame.bottom(shortSide);
+        ExportSizing.FrameSize frame = options.frameSizeFor(style);
+        int side = frame.side(shortSide);
+        int bottom = frame.bottom(shortSide);
         CardContent card = style.isParameterCard() ? cardContent(style, photo.metadata(), signature, options.card()) : null;
         if (card != null) {
-            bottom = card.rows() == 0 ? 0 : Math.max(1, Math.round(shortSide * (card.rows() == 3 ? .19f : .145f)));
+            if (card.rows() == 0) {
+                bottom = 0;
+            } else if (options.frameSize() == null && card.rows() < 3) {
+                bottom = Math.max(1, Math.round(shortSide * .145f));
+            }
         }
         Bitmap result = Bitmap.createBitmap(w + side * 2, h + side + bottom, Bitmap.Config.ARGB_8888);
         Bitmap toned = source;
@@ -250,7 +281,8 @@ final class WatermarkRenderer {
                 drawBlurredBackground(canvas, toned, photoPaint);
                 canvas.save();
                 Path clip = new Path();
-                clip.addRoundRect(photoBox, shortSide * .022f, shortSide * .022f, Path.Direction.CW);
+                float radius = Math.min(side, shortSide * .022f);
+                clip.addRoundRect(photoBox, radius, radius, Path.Direction.CW);
                 canvas.clipPath(clip);
                 canvas.drawColor(Color.WHITE);
             }
@@ -385,7 +417,7 @@ final class WatermarkRenderer {
             }
             float room = width - inset - start;
             drawCameraHeading(canvas, camera, start, y, signature.isEmpty() ? room : room * .59f,
-                    footer * (rows == 3 ? .275f : .32f), ink, Paint.Align.LEFT);
+                    footer * (rows == 3 ? .275f : .32f), ink, Paint.Align.LEFT, CAMERA_TITLE);
             drawText(canvas, signature, width - inset, y, camera.isEmpty() ? room : room * .40f,
                     footer * .20f, ink, Typeface.DEFAULT, Paint.Align.RIGHT);
         }
@@ -417,6 +449,8 @@ final class WatermarkRenderer {
         int textColor = Math.round(options.opacity() * 2.55f) << 24 | options.ink().colorOn(light);
         Typeface signatureFont = options.font() == WatermarkText.Font.DEFAULT
                 ? Typeface.DEFAULT : textTypeface(options.font(), style);
+        Typeface cameraFont = options.font() == WatermarkText.Font.DEFAULT ? CAMERA_TITLE : signatureFont;
+        Typeface parameterFont = options.font() == WatermarkText.Font.DEFAULT ? Typeface.DEFAULT : signatureFont;
         float scale = options.scale() / 100f;
         if (style == Style.BLUR) {
             List<WatermarkText.CaptionRow> rows = footer.rows();
@@ -428,9 +462,9 @@ final class WatermarkRenderer {
                 float room = w - shortSide * .12f;
                 switch (row.role()) {
                     case CAMERA -> drawCameraHeading(canvas, row.text(), x, center, room,
-                            Math.min(bottom * .44f * scale, step * .91f), textColor, Paint.Align.CENTER);
+                            Math.min(bottom * .44f * scale, step * .91f), textColor, Paint.Align.CENTER, cameraFont);
                     case PARAMETERS -> drawText(canvas, row.text(), x, center, room,
-                            Math.min(bottom * .25f * scale, step * .69f), textColor, Typeface.DEFAULT, Paint.Align.CENTER);
+                            Math.min(bottom * .25f * scale, step * .69f), textColor, parameterFont, Paint.Align.CENTER);
                     case SIGNATURE -> drawText(canvas, row.text(), x, center, room,
                             Math.min(bottom * .29f * scale, step * .80f), textColor, signatureFont, Paint.Align.CENTER);
                 }
@@ -445,10 +479,11 @@ final class WatermarkRenderer {
         float parameterWidth = footer.camera().isEmpty() ? w - 2 * inset : w * .47f - inset;
         boolean strip = style == Style.STRIP;
         drawCameraHeading(canvas, footer.camera(), left + inset, row, cameraWidth,
-                bottom * Math.min((strip ? .33f : .43f) * scale, twoRows ? .42f : .63f), textColor, Paint.Align.LEFT);
+                bottom * Math.min((strip ? .33f : .43f) * scale, twoRows ? .42f : .63f),
+                textColor, Paint.Align.LEFT, cameraFont);
         drawText(canvas, footer.parameters(), left + w - inset, row, parameterWidth,
                 bottom * Math.min((strip ? .235f : .265f) * scale, twoRows ? .34f : .52f),
-                textColor, Typeface.DEFAULT, Paint.Align.RIGHT);
+                textColor, parameterFont, Paint.Align.RIGHT);
         drawText(canvas, footer.signature(), left + inset, h + bottom * (twoRows ? .74f : .50f), w - 2 * inset,
                 bottom * Math.min((strip ? .235f : .26f) * scale, twoRows ? .34f : .58f),
                 textColor, signatureFont, Paint.Align.LEFT);
@@ -475,7 +510,8 @@ final class WatermarkRenderer {
             float size = fontSize * (prepared.isEmpty() ? 1f
                     : row.role() == WatermarkText.Role.SIGNATURE ? .73f : .64f);
             if (size < 1f) continue;
-            Typeface face = switch (row.role()) {
+            Typeface face = options.font() != WatermarkText.Font.DEFAULT ? textTypeface(options.font(), style)
+                    : switch (row.role()) {
                 case CAMERA -> style == Style.ART ? textTypeface(WatermarkText.Font.PLAYFAIR, style) : CAMERA_TITLE;
                 case PARAMETERS -> Typeface.DEFAULT;
                 case SIGNATURE -> textTypeface(options.font(), style);
@@ -691,9 +727,9 @@ final class WatermarkRenderer {
     }
 
     private static void drawCameraHeading(Canvas canvas, String text, float x, float centerY, float width,
-                                          float size, int color, Paint.Align align) {
+                                          float size, int color, Paint.Align align, Typeface font) {
         if (text.isEmpty() || width <= 0 || size < 1) return;
-        TextPaint paint = textPaint(color, CAMERA_TITLE, size, align);
+        TextPaint paint = textPaint(color, font, size, align);
         fitCameraWidth(paint, text, width);
         drawText(canvas, text, x, centerY, width, paint);
     }

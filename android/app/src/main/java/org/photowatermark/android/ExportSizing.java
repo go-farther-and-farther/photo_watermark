@@ -9,14 +9,22 @@ final class ExportSizing {
     enum Frame {
         STRIP(0, .092f), OVERLAY(0, 0), BLUR(.06f, .12f), BORDER(.042f, .10f), PARAMETER_CARD(0, .19f);
 
-        private final float sideRatio;
-        private final float footerRatio;
+        final FrameSize size;
 
         Frame(float sideRatio, float footerRatio) {
-            this.sideRatio = sideRatio;
-            this.footerRatio = footerRatio;
+            size = new FrameSize(sideRatio, footerRatio);
         }
 
+        int side(int shortSide) {
+            return size.side(shortSide);
+        }
+
+        int bottom(int shortSide) {
+            return size.bottom(shortSide);
+        }
+    }
+
+    record FrameSize(float sideRatio, float footerRatio) {
         int side(int shortSide) {
             return scaled(shortSide, sideRatio);
         }
@@ -41,6 +49,10 @@ final class ExportSizing {
     }
 
     static int[] fitPhoto(int width, int height, Frame frame, long budget, int edgeLimit) {
+        return fitPhoto(width, height, frame.size, budget, edgeLimit);
+    }
+
+    static int[] fitPhoto(int width, int height, FrameSize frame, long budget, int edgeLimit) {
         int largest = Math.min(edgeLimit, Math.max(width, height));
         int[] target = WatermarkRules.fitInside(width, height, largest);
         if (estimateBytes(target[0], target[1], frame) <= budget) {
@@ -70,6 +82,10 @@ final class ExportSizing {
     }
 
     static long estimateBytes(int width, int height, Frame frame) {
+        return estimateBytes(width, height, frame.size);
+    }
+
+    static long estimateBytes(int width, int height, FrameSize frame) {
         int shortSide = Math.min(width, height);
         int side = frame.side(shortSide);
         int bottom = frame.bottom(shortSide);
