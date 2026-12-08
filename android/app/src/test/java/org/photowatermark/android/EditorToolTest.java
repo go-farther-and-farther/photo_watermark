@@ -34,6 +34,13 @@ public class EditorToolTest {
     }
 
     @Test
+    public void stylePanelMakesRoomForFrameControlsWithinViewport() {
+        assertEquals(190, EditorTool.panelHeight(EditorTool.STYLE, TonePanelMode.EXPANDABLE, false, 840, 600));
+        assertEquals(100, EditorTool.panelHeight(EditorTool.STYLE, TonePanelMode.EXPANDABLE, false, 300, 280));
+        assertEquals(92, EditorTool.panelHeight(EditorTool.STYLE, TonePanelMode.EXPANDABLE, false, 840, 92));
+    }
+
+    @Test
     public void textToolsFitTheApprovedPhoneLayoutAndLeaveRoomOnShortScreens() {
         assertEquals(216, EditorTool.textPanelHeight(744, 320));
         assertEquals(120, EditorTool.textPanelHeight(360, 260));

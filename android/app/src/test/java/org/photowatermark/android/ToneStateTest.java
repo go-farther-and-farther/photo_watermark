@@ -78,6 +78,6 @@ public class ToneStateTest {
         assertEquals(135, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.PINNED, false, 300, 280));
         assertEquals(90, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.EXPANDABLE, false, 300, 200));
         assertEquals(170, EditorTool.panelHeight(EditorTool.FILTER, TonePanelMode.EXPANDABLE, true, 300, 170));
-        assertEquals(144, EditorTool.panelHeight(EditorTool.STYLE, TonePanelMode.PINNED, false, 840, 600));
+        assertEquals(144, EditorTool.panelHeight(EditorTool.LAYOUT, TonePanelMode.PINNED, false, 840, 600));
     }
 }

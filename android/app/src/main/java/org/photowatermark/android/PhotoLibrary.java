@@ -79,6 +79,11 @@ final class PhotoLibrary {
 
     static Photo readForExport(ContentResolver resolver, Uri uri, ExportSizing.Frame frame,
                                long budget, int edgeLimit, RawDevelop develop) throws IOException {
+        return readForExport(resolver, uri, frame.size, budget, edgeLimit, develop);
+    }
+
+    static Photo readForExport(ContentResolver resolver, Uri uri, ExportSizing.FrameSize frame,
+                               long budget, int edgeLimit, RawDevelop develop) throws IOException {
         return readPhoto(resolver, uri,
                 (width, height) -> ExportSizing.fitPhoto(width, height, frame, budget, edgeLimit), develop);
     }
