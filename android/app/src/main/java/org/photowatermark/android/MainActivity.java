@@ -38,6 +38,7 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.ViewConfiguration;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityManager;
 import android.view.inputmethod.EditorInfo;
@@ -99,6 +100,7 @@ public final class MainActivity extends Activity {
             1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private final ArrayList<Uri> selected = new ArrayList<>();
     private final Map<Uri, CollageLayout.Crop> tileCrops = new HashMap<>();
+    private final Map<Uri, PhotoWatermarkInfo> photoWatermarkEdits = new HashMap<>();
     private final CollageUndo<Uri> collageUndo = new CollageUndo<>();
     private final SignaturePlacement<Uri> signaturePlacement = new SignaturePlacement<>();
     private SignaturePlacement.Change<Uri> signatureUndo;
@@ -175,6 +177,7 @@ public final class MainActivity extends Activity {
     private TextView photoLabel;
     private String photoCaption = "";
     private String photoDetails = "";
+    private PhotoWatermarkInfo readWatermarkInfo;
     private ThumbnailStrip thumbnailStrip;
     private Uri stylePreviewUri;
     private TextView exportStatus;
@@ -270,6 +273,13 @@ public final class MainActivity extends Activity {
                 selected.addAll(restored);
             }
             photoIndex = Math.min(saved.getInt("index"), Math.max(0, selected.size() - 1));
+            Bundle watermarkEdits = saved.getBundle("photo_watermark_edits");
+            if (watermarkEdits != null) {
+                for (Uri uri : selected) {
+                    String[] fields = watermarkEdits.getStringArray(uri.toString());
+                    if (fields != null) photoWatermarkEdits.put(uri, PhotoWatermarkInfo.fromFields(fields));
+                }
+            }
             replaceTile = saved.getString("replace_tile");
             Bundle positions = saved.getBundle("photo_signature_positions");
             if (positions != null) {
@@ -347,6 +357,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         out.putParcelableArrayList("selected", new ArrayList<>(selected));
+        Bundle watermarkEdits = new Bundle();
+        for (Uri uri : selected) {
+            PhotoWatermarkInfo info = photoWatermarkEdits.get(uri);
+            if (info != null) watermarkEdits.putStringArray(uri.toString(), info.fields());
+        }
+        out.putBundle("photo_watermark_edits", watermarkEdits);
         out.putInt("index", photoIndex);
         out.putString("replace_tile", replaceTile);
         if (folderImportRequest != 0) {
@@ -601,8 +617,7 @@ public final class MainActivity extends Activity {
         Button info = chipButton("详情", 12);
         info.setBackground(chipBackground(12, true));
         info.setContentDescription("照片详情");
-        info.setOnClickListener(v -> showDetails("照片信息", photoDetails.isEmpty()
-                ? photoLabel.getText() : photoCaption + "\n\n" + photoDetails));
+        info.setOnClickListener(v -> showPhotoDetails());
         navigation.addView(info, new LinearLayout.LayoutParams(dp(48), dp(48)));
         originalButton = originalComparisonButton("原图");
         originalButton.setBackground(chipBackground(12, true));
@@ -722,6 +737,77 @@ public final class MainActivity extends Activity {
     private void showDetails(String title, CharSequence details) {
         new AlertDialog.Builder(this).setTitle(title).setMessage(details)
                 .setPositiveButton("关闭", null).show();
+    }
+
+    private void showPhotoDetails() {
+        CharSequence details = photoDetails.isEmpty() ? photoLabel.getText() : photoCaption + "\n\n" + photoDetails;
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("照片信息").setMessage(details)
+                .setPositiveButton("关闭", null);
+        PhotoWatermarkInfo read = readWatermarkInfo;
+        if (!collageMode && read != null && !selected.isEmpty() && exportCancellation == null) {
+            Uri uri = selected.get(photoIndex);
+            dialog.setNeutralButton("编辑拍摄信息", (view, which) -> editPhotoWatermarkInfo(uri, read));
+        }
+        dialog.show();
+    }
+
+    private void editPhotoWatermarkInfo(Uri uri, PhotoWatermarkInfo read) {
+        String[] labels = {"相机品牌", "相机型号", "焦距", "光圈", "快门", "ISO"};
+        String[] hints = {"如 Nikon", "如 Z6 III", "如 100mm", "如 f/4", "如 1/125s", "如 ISO 100"};
+        String[] original = read.fields();
+        String[] values = photoWatermarkEdits.getOrDefault(uri, read).fields();
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(24), dp(8), dp(24), dp(8));
+        form.setFocusableInTouchMode(true);
+        form.addView(text("仅用于这张照片的水印文字", 13, colors.muted), spaced(-2, 0));
+        EditText[] fields = new EditText[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            LinearLayout line = row();
+            TextView label = text(labels[i], 14, colors.ink);
+            label.setGravity(Gravity.CENTER_VERTICAL);
+            line.addView(label, new LinearLayout.LayoutParams(dp(80), -1));
+            EditText field = new EditText(this);
+            field.setId(View.generateViewId());
+            label.setLabelFor(field.getId());
+            field.setSingleLine(true);
+            field.setTextSize(16);
+            field.setTextColor(colors.ink);
+            field.setHintTextColor(colors.muted);
+            field.setPadding(dp(10), 0, dp(10), 0);
+            field.setBackground(shape(colors.surface, colors.border, 8));
+            field.setHint(hints[i]);
+            field.setText(values[i]);
+            // 已读值按原样展示，长度限制只约束用户录入的水印文字。
+            field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(Math.max(64, original[i].length()))});
+            line.addView(field, new LinearLayout.LayoutParams(0, dp(44), 1));
+            form.addView(line, spaced(-2, 6));
+            fields[i] = field;
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(colors.background);
+        scroll.addView(form);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("编辑拍摄信息").setView(scroll)
+                .setNeutralButton("恢复读取值", null)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("应用", (view, which) -> {
+                    for (int i = 0; i < fields.length; i++) values[i] = fields[i].getText().toString();
+                    PhotoWatermarkInfo edited = PhotoWatermarkInfo.fromFields(values);
+                    if (edited.equals(read)) {
+                        photoWatermarkEdits.remove(uri);
+                    } else {
+                        photoWatermarkEdits.put(uri, edited);
+                    }
+                    stylePreviewUri = null;
+                    schedulePreview(false, 0);
+                }).create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        form.requestFocus();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            for (int i = 0; i < fields.length; i++) fields[i].setText(original[i]);
+        });
     }
 
     private void addEmptyCanvas(FrameLayout previewPanel) {
@@ -2084,6 +2170,7 @@ public final class MainActivity extends Activity {
             collageUndo.clear();
             selected.clear();
             tileCrops.clear();
+            photoWatermarkEdits.clear();
             signaturePlacement.clearOverrides();
             photoIndex = 0;
         }
@@ -2310,6 +2397,7 @@ public final class MainActivity extends Activity {
         if (photoChanged || !canPreview()) {
             photoDetails = "";
             photoCaption = "";
+            readWatermarkInfo = null;
         }
         if (!canPreview()) {
             preview.show(null, null, null);
@@ -2352,6 +2440,7 @@ public final class MainActivity extends Activity {
         // 和 color 一样在界面线程取值，保证显影参数与这次预览的调色参数来自同一时刻。
         RawDevelop develop = currentDevelop();
         Uri uri = selected.get(photoIndex);
+        PhotoWatermarkInfo watermarkInfo = photoWatermarkEdits.get(uri);
         boolean refreshStyleCards = !uri.equals(stylePreviewUri) || redevelop;
         String position = photoPosition();
         WatermarkRenderer.Style currentStyle = original ? WatermarkRenderer.Style.NONE : style;
@@ -2385,7 +2474,11 @@ public final class MainActivity extends Activity {
                         // 原图解码失败时退回已显影的结果，正常预览不受影响。
                     }
                 }
-                WatermarkRenderer.Preview image = renderer.renderPreview(shownPhoto, currentStyle, userText, color, text);
+                WatermarkRenderer.Preview image = renderer.renderPreview(shownPhoto.withWatermarkInfo(watermarkInfo),
+                        currentStyle, userText, color, text);
+                PhotoLibrary.Metadata metadata = cachedPhoto.metadata();
+                PhotoWatermarkInfo read = PhotoWatermarkInfo.fromReadValues(
+                        metadata.make(), metadata.model(), metadata.parameters());
                 String caption = getString(R.string.photo_label, position, cachedName);
                 String summary = caption;
                 String details = PhotoExif.previewNote(cachedPhoto.metadata().model(), cachedPhoto.metadata().parameters());
@@ -2395,9 +2488,9 @@ public final class MainActivity extends Activity {
                     String rawInfo = summary + "\n解码耗时 " + cachedPhoto.decodeMs() + " ms";
                     details = details.isEmpty() ? rawInfo : rawInfo + "\n" + details;
                 }
-                publishPreview(revision, image, new PreviewDetails(caption, summary, details), null);
+                publishPreview(revision, image, new PreviewDetails(caption, summary, details, read), null);
                 if (refreshStyleCards && !original && revision == previewRevision) {
-                    publishStyleCards(uri, revision, text);
+                    publishStyleCards(uri, revision, text, watermarkInfo);
                 }
             } catch (OutOfMemoryError error) {
                 showPreviewError(revision, "可用内存不足，无法生成预览");
@@ -2410,7 +2503,8 @@ public final class MainActivity extends Activity {
         worker.execute(previewTask);
     }
 
-    private void publishStyleCards(Uri uri, int revision, WatermarkRenderer.TextOptions options) {
+    private void publishStyleCards(Uri uri, int revision, WatermarkRenderer.TextOptions options,
+                                   PhotoWatermarkInfo watermarkInfo) {
         EnumMap<WatermarkRenderer.Style, Bitmap> cards = new EnumMap<>(WatermarkRenderer.Style.class);
         try {
             Bitmap source = cachedPhoto.bitmap();
@@ -2418,7 +2512,7 @@ public final class MainActivity extends Activity {
             Bitmap small = Bitmap.createScaledBitmap(source, size[0], size[1], true);
             try {
                 PhotoLibrary.Photo photo = new PhotoLibrary.Photo(small, cachedPhoto.metadata(),
-                        (long) size[0] * size[1]);
+                        (long) size[0] * size[1]).withWatermarkInfo(watermarkInfo);
                 for (WatermarkRenderer.Style style : styles) {
                     if (revision != previewRevision) break;
                     cards.put(style, renderer.render(photo, style, "", ColorAdjustments.DEFAULT, options));
@@ -2500,7 +2594,7 @@ public final class MainActivity extends Activity {
         worker.execute(previewTask);
     }
 
-    private record PreviewDetails(String caption, String summary, String details) {}
+    private record PreviewDetails(String caption, String summary, String details, PhotoWatermarkInfo readInfo) {}
 
     private void publishPreview(int revision, WatermarkRenderer.Preview image, PreviewDetails info,
                                 CollageLayout collageLayout) {
@@ -2515,6 +2609,7 @@ public final class MainActivity extends Activity {
             if (info != null) {
                 photoCaption = info.caption();
                 photoDetails = info.details();
+                readWatermarkInfo = info.readInfo();
                 photoLabel.setText(info.summary());
             }
         });
@@ -2526,6 +2621,7 @@ public final class MainActivity extends Activity {
                 preview.show(null, null, null);
                 syncFullscreenPreview();
                 photoDetails = "";
+                readWatermarkInfo = null;
                 previewMessage.setText(message);
                 previewMessage.setVisibility(View.VISIBLE);
             }
@@ -2568,7 +2664,7 @@ public final class MainActivity extends Activity {
         }
         SignaturePlacement.Snapshot<Uri> positions = signaturePlacement.snapshot();
         PhotoEdit edit = new PhotoEdit(style, userText, color, currentTextOptions(positions.shared()),
-                positions, currentDevelop());
+                positions, currentDevelop(), Map.copyOf(photoWatermarkEdits));
         progress.setMax(batch.size());
         progress.setProgress(0);
         setExportStatus(getString(R.string.export_progress, 0, batch.size()));
@@ -2725,7 +2821,7 @@ public final class MainActivity extends Activity {
 
     private record PhotoEdit(WatermarkRenderer.Style style, String signature, ColorAdjustments color,
                              WatermarkRenderer.TextOptions text, SignaturePlacement.Snapshot<Uri> positions,
-                             RawDevelop develop) {}
+                             RawDevelop develop, Map<Uri, PhotoWatermarkInfo> watermarkEdits) {}
 
     private ExportImage renderForExport(Uri uri, PhotoEdit edit, ExportOptions options, long budget) throws IOException {
         long firstPass = options.firstPassBudget(budget);
@@ -2753,7 +2849,8 @@ public final class MainActivity extends Activity {
         try (PhotoLibrary.Photo photo = PhotoLibrary.readForExport(getContentResolver(), uri,
                 edit.style().frame, budget, edgeLimit, edit.develop())) {
             WatermarkRenderer.TextOptions text = edit.text().at(edit.positions().forPhoto(uri));
-            Bitmap bitmap = renderer.render(photo, edit.style(), edit.signature(), edit.color(), text, true);
+            PhotoLibrary.Photo rendered = photo.withWatermarkInfo(edit.watermarkEdits().get(uri));
+            Bitmap bitmap = renderer.render(rendered, edit.style(), edit.signature(), edit.color(), text, true);
             return new ExportImage(bitmap, photo.pixelReductionPercent(), photo.metadata().shootingTags(), photo.decodeKind());
         }
     }

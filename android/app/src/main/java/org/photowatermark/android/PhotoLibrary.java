@@ -56,6 +56,13 @@ final class PhotoLibrary {
             return decodeKind != RawFormat.DecodeKind.NONE;
         }
 
+        Photo withWatermarkInfo(PhotoWatermarkInfo info) {
+            if (info == null) return this;
+            // 水印使用手填文字，导出仍可沿用原照片的 EXIF。
+            Metadata display = new Metadata(info.make(), info.model(), info.parameters(), metadata.shootingTags());
+            return new Photo(bitmap, display, sourcePixels, decodeKind, decodedWidth, decodedHeight, decodeMs, develop);
+        }
+
         double pixelReductionPercent() {
             return ExportSizing.pixelReductionPercent(sourcePixels, (long) bitmap.getWidth() * bitmap.getHeight());
         }
