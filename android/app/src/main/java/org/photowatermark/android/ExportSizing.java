@@ -7,7 +7,7 @@ final class ExportSizing {
     private static final long MAX_BUDGET = 768 * MIB;
 
     enum Frame {
-        STRIP(0, .092f), OVERLAY(0, 0), BLUR(.08f, .15f), BORDER(.042f, .10f), PARAMETER_CARD(0, .19f);
+        STRIP(0, .092f), OVERLAY(0, 0), BLUR(.08f, .15f), BORDER(.042f, .10f), PARAMETER_CARD(0, .15f);
 
         final FrameSize size;
 

@@ -548,6 +548,7 @@ public class EditorScreenTest {
                 canvas.getLocationOnScreen(canvasPosition);
                 settings.getLocationOnScreen(settingsPosition);
                 assertTrue(settingsPosition[1] >= canvasPosition[1] + canvas.getHeight());
+                assertEquals(root.getWidth(), canvas.getWidth());
                 assertTrue(canvas.isShown());
                 assertTrue(canvas.getHeight() > 0);
                 assertTrue(save.isShown());

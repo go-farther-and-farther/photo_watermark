@@ -19,7 +19,7 @@ record EditorAppearance(Preset preset, Custom custom) {
     enum Preset {
         MIST("雾紫", DEFAULT_CUSTOM),
         NIGHT("夜蓝", new Custom(0xff101522, 0xffb5c9ff, 0xff0b101a)),
-        GRAPHITE("石墨", new Custom(0xff171717, 0xffd4d1cf, 0xff101010)),
+        GRAPHITE("石墨", new Custom(0xff0d0d0f, 0xffececee, 0xff09090b)),
         SAND("暖砂", new Custom(0xfff4ece2, 0xff93462d, 0xff25201c)),
         PINE("松绿", new Custom(0xff14201c, 0xffa4d4ba, 0xff0d1814)),
         CUSTOM("自定义", DEFAULT_CUSTOM);
@@ -34,7 +34,7 @@ record EditorAppearance(Preset preset, Custom custom) {
     }
 
     static EditorAppearance restore(String key, int background, int accent, int viewfinder) {
-        Preset preset = Preset.MIST;
+        Preset preset = Preset.GRAPHITE;
         for (Preset value : Preset.values()) {
             if (value.name().equals(key)) preset = value;
         }
@@ -80,7 +80,7 @@ record EditorAppearance(Preset preset, Custom custom) {
             canvas = contrast(neutral, recessed) >= 4.5 ? recessed : background;
             int active = mix(surface, colors.accent(), dark ? .15 : .12);
             selected = contrast(neutral, active) >= 4.5 ? active : surface;
-            int preferredInk = dark ? 0xfff3f5fb : 0xff282439;
+            int preferredInk = dark ? 0xfff4f4f5 : 0xff282439;
             ink = readable(preferredInk, neutral, background, surface, canvas, selected);
             muted = readable(mix(surface, ink, dark ? .72 : .70), neutral, background, surface, canvas, selected);
             border = mix(surface, neutral, dark ? .17 : .13);

@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 
 final class WatermarkRules {
     private static final Pattern COMPANY_END = Pattern.compile(
-            "(?i)(?:[ ,]+(?:corporation|corp\\.?|inc\\.?|ltd\\.?|co\\.?|limited))+$");
+            "(?i)(?:[ ,]+(?:corporation|corp\\.?|inc\\.?|ltd\\.?|co\\.?|limited|ag|gmbh))+$");
     private static final Pattern NIKON_Z_GAP = Pattern.compile("(?i)^Z (?=[0-9])");
     private static final String[][] CAMERA_BRANDS = {
             {"Nikon"}, {"Canon"}, {"Sony"}, {"Fujifilm", "Fuji", "Fuji Photo Film"},
@@ -50,6 +50,10 @@ final class WatermarkRules {
 
     static List<String> parameterBadges(String parameters) {
         return parameters.isEmpty() ? List.of() : List.of(parameters.split("  "));
+    }
+
+    static String parameterLine(String parameters) {
+        return String.join("  ·  ", parameterBadges(parameters));
     }
 
     static int parameterCardColor(int color, int amount) {
