@@ -82,7 +82,10 @@ final class WatermarkRules {
             // 少数文件的厂商名和机型带有不同写法的同一品牌。
             int duplicate = cameraBrandPrefix(name, family);
             if (duplicate > 0) name = name.substring(duplicate).trim();
-            if ("Nikon".equals(family[0])) name = NIKON_Z_GAP.matcher(name).replaceFirst("Z");
+            if ("Nikon".equals(family[0])) {
+                name = NIKON_Z_GAP.matcher(name).replaceFirst("Z");
+                if ("Z5_2".equalsIgnoreCase(name)) name = "Z5 II";
+            }
             return name.isEmpty() ? family[0] : family[0] + " " + name;
         }
         return caption;

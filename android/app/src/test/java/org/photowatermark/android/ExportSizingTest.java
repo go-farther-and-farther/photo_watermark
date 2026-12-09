@@ -56,6 +56,11 @@ public class ExportSizingTest {
         assertEquals(30, strip.side(1000));
         assertEquals(70, strip.bottom(1000));
 
+        var blur = ExportSizing.Frame.BLUR;
+        assertEquals(blur.size, WatermarkFrame.defaults(blur).size(blur));
+        assertEquals(80, blur.side(1000));
+        assertEquals(150, blur.bottom(1000));
+
         ExportSizing.FrameSize card = new WatermarkFrame(30, -8).size(ExportSizing.Frame.PARAMETER_CARD);
         assertEquals(0, card.side(1000));
         assertEquals(40, card.bottom(1000));
