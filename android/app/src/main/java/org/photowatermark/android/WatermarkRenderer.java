@@ -6,12 +6,14 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorMatrixColorFilter;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.text.TextPaint;
 import android.text.TextUtils;
@@ -278,10 +280,10 @@ final class WatermarkRenderer {
 
             RectF photoBox = new RectF(side, side, side + w, side + h);
             if (style == Style.BLUR) {
-                drawBlurredBackground(canvas, toned, photoPaint);
+                float radius = Math.min(side, shortSide * .025f);
+                drawBlurredBackground(canvas, toned, photoPaint, photoBox, radius, shortSide);
                 canvas.save();
                 Path clip = new Path();
-                float radius = Math.min(side, shortSide * .022f);
                 clip.addRoundRect(photoBox, radius, radius, Path.Direction.CW);
                 canvas.clipPath(clip);
                 canvas.drawColor(Color.WHITE);
@@ -454,17 +456,23 @@ final class WatermarkRenderer {
         float scale = options.scale() / 100f;
         if (style == Style.BLUR) {
             List<WatermarkText.CaptionRow> rows = footer.rows();
-            float step = bottom / (float) (rows.size() + .2f);
+            float step = bottom / (rows.size() + .84f);
             for (int i = 0; i < rows.size(); i++) {
                 WatermarkText.CaptionRow row = rows.get(i);
-                float center = h + bottom * .5f + (i - (rows.size() - 1) * .5f) * step;
+                float center = h + bottom * .52f + (i - (rows.size() - 1) * .5f) * step;
                 float x = left + w * .5f;
                 float room = w - shortSide * .12f;
                 switch (row.role()) {
-                    case CAMERA -> drawCameraHeading(canvas, row.text(), x, center, room,
-                            Math.min(bottom * .44f * scale, step * .91f), textColor, Paint.Align.CENTER, cameraFont);
-                    case PARAMETERS -> drawText(canvas, row.text(), x, center, room,
-                            Math.min(bottom * .25f * scale, step * .69f), textColor, parameterFont, Paint.Align.CENTER);
+                    case CAMERA -> {
+                        if (options.font() == WatermarkText.Font.DEFAULT
+                                && drawBlurWordmark(canvas, metadata, row.text(), x, center, room,
+                                Math.min(bottom * .27f * scale, step * .72f), textColor)) break;
+                        drawCameraHeading(canvas, row.text(), x, center, room,
+                                Math.min(bottom * .37f * scale, step * .86f), textColor, Paint.Align.CENTER, cameraFont);
+                    }
+                    case PARAMETERS -> drawText(canvas, String.join("  ·  ", WatermarkRules.parameterBadges(row.text())),
+                            x, center, room, Math.min(bottom * .264f * scale, step * .69f),
+                            textColor, parameterFont, Paint.Align.CENTER);
                     case SIGNATURE -> drawText(canvas, row.text(), x, center, room,
                             Math.min(bottom * .29f * scale, step * .80f), textColor, signatureFont, Paint.Align.CENTER);
                 }
@@ -578,8 +586,36 @@ final class WatermarkRenderer {
                 textSize * .60f, Color.WHITE, Typeface.DEFAULT, Paint.Align.CENTER);
     }
 
-    private void drawBlurredBackground(Canvas canvas, Bitmap source, Paint photoPaint) {
-        int[] size = WatermarkRules.fitInside(canvas.getWidth(), canvas.getHeight(), 192);
+    private boolean drawBlurWordmark(Canvas canvas, PhotoLibrary.Metadata metadata, String title,
+                                     float x, float center, float room, float size, int color) {
+        if (size < 1 || room < 1) return false;
+        String brand = wordmarkBrand("", title);
+        String model = WatermarkRules.cardCameraLabel(title, metadata.make(), brand);
+        if (model.equals(title)) return false;
+        Bitmap wordmark = loadWordmark(brand);
+        if (wordmark == null) return false;
+        float logoWidth = Math.min(room * (model.isEmpty() ? .85f : .45f),
+                size * .93f * wordmark.getWidth() / wordmark.getHeight());
+        float logoHeight = logoWidth * wordmark.getHeight() / wordmark.getWidth();
+        float gap = model.isEmpty() ? 0f : size * .48f;
+        float modelRoom = room - logoWidth - gap;
+        TextPaint modelPaint = textPaint(color, CAMERA_TITLE, size, Paint.Align.LEFT);
+        fitCameraWidth(modelPaint, model, modelRoom);
+        String fitted = TextUtils.ellipsize(model, modelPaint, modelRoom, TextUtils.TruncateAt.END).toString();
+        if (fitted.isEmpty()) gap = 0;
+        float left = x - (logoWidth + gap + modelPaint.measureText(fitted)) * .5f;
+        RectF box = new RectF(left, center - logoHeight * .5f, left + logoWidth, center + logoHeight * .5f);
+        Paint logoPaint = new Paint(imagePaint);
+        logoPaint.setColorFilter(new PorterDuffColorFilter(color | 0xff000000, PorterDuff.Mode.SRC_IN));
+        logoPaint.setAlpha(Color.alpha(color));
+        canvas.drawBitmap(wordmark, null, box, logoPaint);
+        drawText(canvas, fitted, box.right + gap, center, modelRoom, modelPaint);
+        return true;
+    }
+
+    private void drawBlurredBackground(Canvas canvas, Bitmap source, Paint photoPaint,
+                                       RectF photoBox, float corner, int shortSide) {
+        int[] size = WatermarkRules.fitInside(canvas.getWidth(), canvas.getHeight(), 384);
         int w = size[0];
         int h = size[1];
         Bitmap small = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -594,14 +630,33 @@ final class WatermarkRenderer {
             int[] pixels = new int[w * h];
             int[] scratch = new int[pixels.length];
             small.getPixels(pixels, 0, w, 0, 0, w, h);
-            int radius = Math.max(1, Math.round(Math.min(w, h) * .032f));
+            int radius = Math.max(1, Math.round(Math.min(w, h) * .019f));
             for (int pass = 0; pass < 2; pass++) {
                 blurLines(pixels, scratch, w, h, 1, w, radius);
                 blurLines(scratch, pixels, h, w, w, 1, radius);
             }
             small.setPixels(pixels, 0, w, 0, 0, w, h);
+            thumb.drawColor(0x1a000000);
+            // 投影也在缩略图上画，导出大图时无需再分配原图尺寸的阴影遮罩。
+            float scaleX = (float) w / canvas.getWidth();
+            float scaleY = (float) h / canvas.getHeight();
+            RectF shadowBox = new RectF(photoBox.left * scaleX, photoBox.top * scaleY,
+                    photoBox.right * scaleX, photoBox.bottom * scaleY);
+            shadowBox.inset(.5f, .5f);
+            if (!shadowBox.isEmpty()) {
+                Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+                float edge = shortSide * Math.min(scaleX, scaleY);
+                shadow.setColor(Color.BLACK);
+                shadow.setShadowLayer(Math.max(.5f, edge * .019f), 0, edge * .009f, 0x68000000);
+                thumb.drawRoundRect(shadowBox, corner * scaleX, corner * scaleY, shadow);
+            }
             canvas.drawBitmap(small, null, new RectF(0, 0, canvas.getWidth(), canvas.getHeight()), imagePaint);
-            canvas.drawColor(0x4b000000);
+            if (photoBox.bottom < canvas.getHeight()) {
+                Paint shade = new Paint();
+                shade.setShader(new LinearGradient(0, photoBox.bottom, 0, canvas.getHeight(),
+                        Color.TRANSPARENT, 0x36000000, Shader.TileMode.CLAMP));
+                canvas.drawRect(0, photoBox.bottom, canvas.getWidth(), canvas.getHeight(), shade);
+            }
         } finally {
             small.recycle();
         }
@@ -652,8 +707,23 @@ final class WatermarkRenderer {
         String asset = brand + ".png";
         Bitmap bitmap = wordmarks.get(asset);
         if (bitmap == null) {
+            BitmapFactory.Options decoding = new BitmapFactory.Options();
+            decoding.inJustDecodeBounds = true;
             try (InputStream stream = assets.open(asset)) {
-                bitmap = BitmapFactory.decodeStream(stream);
+                BitmapFactory.decodeStream(stream, null, decoding);
+            } catch (IOException ignored) {
+                return null;
+            }
+            // 带艺术字标的底栏无需解码整张超大素材，避免批量预览占用过多内存。
+            decoding.inJustDecodeBounds = false;
+            decoding.inSampleSize = 1;
+            long pixels = (long) decoding.outWidth * decoding.outHeight;
+            while (pixels > 4_000_000) {
+                decoding.inSampleSize *= 2;
+                pixels /= 4;
+            }
+            try (InputStream stream = assets.open(asset)) {
+                bitmap = BitmapFactory.decodeStream(stream, null, decoding);
                 if (bitmap != null) {
                     wordmarks.put(asset, bitmap);
                 }

@@ -1,4 +1,4 @@
-# 照片水印安卓版 1.5.4
+# 照片水印安卓版 1.5.5
 
 开发预览，支持 Android 10 及以上。一次可选最多 50 张照片，逐张预览并批量导出。选图时可选择相册，或从文件导入相机 RAW 和系统可解码的图片（如 JPEG、PNG、HEIC、WebP）。成品保存到系统相册的「照片水印」，保存后可以打开系统分享面板。签名和编辑、导出设置保存在设备本机。
 
@@ -15,6 +15,7 @@
 - 标准水印文字可以统一更换字体，包含机型、拍摄参数和签名。「随样式」会给机型使用半粗无衬线标题，拍摄参数和签名保留各自的字重。默认排版会优先显示可读取的机型，例如 `NIKON Z 7` 显示为 `Nikon Z7`。字标已显示品牌时，机型旁只显示型号。
 - 「详情 → 编辑拍摄信息」可以修改相机品牌、型号、焦距、光圈、快门和 ISO。应用后水印预览和导出会采用这张照片的手填值，也可恢复自动读取值。原照片和保留的 EXIF 仍使用原始拍摄数据。
 - 模糊边框、纯色边框和白底参数条支持独立的文字设置。默认在边框底部显示机身、拍摄参数和已填写的签名。可用九宫格或「自定义」把文字移到照片内，也可以在「外观 → 内容」选「不显示文字」，只保留边框。
+- 模糊边框使用轻模糊背景与柔和投影。字体选「随样式」时，底栏按相机信息匹配已有品牌字标，机型和字标并排，拍摄参数用居中圆点分隔。未匹配的相机直接显示名称。
 - 批量选图时可在「位置」切换「跟随整批」和「仅此照片」。单张位置随当前批次保留，预览和导出都按每张照片的位置绘制。自由拖动贴近照片中线时显示对齐线，松手后可撤销一次，手势中断时恢复原位。
 - 「签名款式」可以给当前文字、字体、外观和位置命名保存，再一键套用。套用时位置按当前的「跟随整批」或「仅此照片」范围生效。
 - 「取色参数卡」从照片下缘取色，将已有的焦距、光圈、快门和 ISO 分开显示，并可同时排入机身名与签名。
@@ -45,7 +46,7 @@
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_1.5.4.apk`。`syncSelectedFonts` 从共用字体目录取出安卓内置的四份字库。首次构建需要访问 Gradle、Maven 和 LibRaw 下载站。CMake 会校验 LibRaw 下载的 SHA‑256，也可读取 `android/build/raw-deps/LibRaw-0.22.3.tar.gz` 中的同一份归档。SDK 自带的 NDK 不完整时，用项目属性 `rawNdkPath` 指向完整的一份（如 `build/raw-deps/android-ndk-r28c`）；路径含空格时用环境变量 `ORG_GRADLE_PROJECT_rawNdkPath` 传入。
+调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_1.5.5.apk`。`syncSelectedFonts` 从共用字体目录取出安卓内置的四份字库。首次构建需要访问 Gradle、Maven 和 LibRaw 下载站。CMake 会校验 LibRaw 下载的 SHA‑256，也可读取 `android/build/raw-deps/LibRaw-0.22.3.tar.gz` 中的同一份归档。SDK 自带的 NDK 不完整时，用项目属性 `rawNdkPath` 指向完整的一份（如 `build/raw-deps/android-ndk-r28c`）；路径含空格时用环境变量 `ORG_GRADLE_PROJECT_rawNdkPath` 传入。
 
 APK 内置 LibRaw 0.22.3，采用 CDDL 1.0，许可与归属见 `assets/licenses/libraw/`。对应源码为 [LibRaw 0.22.3 原始发布包](https://www.libraw.org/data/LibRaw-0.22.3.tar.gz)，本项目用 JNI 接入该版本。
 

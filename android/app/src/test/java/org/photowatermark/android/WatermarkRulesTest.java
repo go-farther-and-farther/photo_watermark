@@ -87,6 +87,7 @@ public class WatermarkRulesTest {
     public void displayTitleStandardizesBrandWithoutLosingModelIdentifiers() {
         assertEquals("Nikon Z7", WatermarkRules.cameraTitle("NIKON CORPORATION", "NIKON Z 7"));
         assertEquals("Nikon Z7_2", WatermarkRules.cameraTitle("Nikon", "Z 7_2"));
+        assertEquals("Nikon Z5 II", WatermarkRules.cameraTitle("NIKON CORPORATION", "NIKON Z5_2"));
         assertEquals("Canon EOS R6 Mark II", WatermarkRules.cameraTitle("Canon Inc.", "EOS R6 Mark II"));
         assertEquals("Sony ILCE-7M4", WatermarkRules.cameraTitle("SONY", "ILCE-7M4"));
         assertEquals("Fujifilm X-T5", WatermarkRules.cameraTitle("FUJI PHOTO FILM", "FUJIFILM X-T5"));
