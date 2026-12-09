@@ -28,6 +28,13 @@ public class WatermarkRulesTest {
     }
 
     @Test
+    public void parameterLineSeparatesOnlyPresentValues() {
+        assertEquals("50mm  ·  ISO 100", WatermarkRules.parameterLine(parameters(50, 0, 0, 100)));
+        assertEquals("ISO 100", WatermarkRules.parameterLine(parameters(0, 0, 0, 100)));
+        assertEquals("", WatermarkRules.parameterLine(""));
+    }
+
+    @Test
     public void parameterCardTintUsesSourceColorAndRemainsLight() {
         int warm = WatermarkRules.parameterCardColor(0xffdc501e, 20);
         int cool = WatermarkRules.parameterCardColor(0xff1e50dc, 20);
@@ -92,6 +99,7 @@ public class WatermarkRulesTest {
         assertEquals("Sony ILCE-7M4", WatermarkRules.cameraTitle("SONY", "ILCE-7M4"));
         assertEquals("Fujifilm X-T5", WatermarkRules.cameraTitle("FUJI PHOTO FILM", "FUJIFILM X-T5"));
         assertEquals("Panasonic DC-G100", WatermarkRules.cameraTitle("Panasonic", "DC-G100"));
+        assertEquals("Leica Q3", WatermarkRules.cameraTitle("LEICA CAMERA AG", "LEICA Q3"));
         assertEquals("Nikonos V", WatermarkRules.cameraTitle("Nikon", "Nikonos V"));
         assertEquals("", WatermarkRules.cameraTitle("", ""));
         assertEquals("NIKON Z 7", WatermarkRules.camera("NIKON CORPORATION", "NIKON Z 7"));

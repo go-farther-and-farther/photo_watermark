@@ -14,13 +14,23 @@ final class WatermarkStyleGlyph extends Drawable {
     private static final int LIGHT_INK = 0xfffff9ee;
     private static final int DARK_INK = 0xff514a56;
     private static final Typeface ART_FONT = Typeface.create("serif", Typeface.ITALIC);
-    private final WatermarkRenderer.Style style;
+    private WatermarkRenderer.Style style;
+    private boolean darkBorder;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path ridge = new Path();
 
-    WatermarkStyleGlyph(WatermarkRenderer.Style style, int width, int height) {
+    WatermarkStyleGlyph(WatermarkRenderer.Style style, boolean darkBorder, int width, int height) {
         this.style = style;
+        this.darkBorder = darkBorder && style == WatermarkRenderer.Style.BORDER;
         setBounds(0, 0, width, height);
+    }
+
+    void setStyle(WatermarkRenderer.Style style, boolean darkBorder) {
+        boolean dark = darkBorder && style == WatermarkRenderer.Style.BORDER;
+        if (this.style == style && this.darkBorder == dark) return;
+        this.style = style;
+        this.darkBorder = dark;
+        invalidateSelf();
     }
 
     @Override public void draw(Canvas canvas) {
@@ -37,22 +47,25 @@ final class WatermarkStyleGlyph extends Drawable {
             }
             case PARAMETER_CARD, LEICA_CARD -> {
                 boolean leica = style == WatermarkRenderer.Style.LEICA_CARD;
-                block(canvas, 1, 1, 57, 42, 4, leica ? 0xfffcfaf9 : 0xffeee9f5);
-                photo(canvas, 1, 1, 57, 29);
-                if (leica) {
-                    paint.setColor(0xffe72a34);
-                    canvas.drawCircle(8, 32, 2.4f, paint);
-                }
-                mark(canvas, leica ? 13 : 6, 31, 15, DARK_INK);
-                for (int x = 6; x < 48; x += 12) {
-                    block(canvas, x, 35, x + 10, 39, 2, leica ? 0xffedd1cf : 0xffb6a6cf);
-                }
+                block(canvas, 1, 1, 57, 42, 4, leica ? 0xfffcfaf9 : 0xffeee8e3);
+                photo(canvas, 1, 1, 57, 31);
+                mark(canvas, 6, 35, 14, DARK_INK);
+                block(canvas, 25, 33, 26, 39.5f, .4f, 0xffc9c6c3);
+                mark(canvas, 32, 33.5f, 20, DARK_INK);
+                mark(canvas, 41, 37, 11, DARK_INK);
             }
             case BORDER, BLUR -> {
                 boolean blur = style == WatermarkRenderer.Style.BLUR;
-                block(canvas, 1, 1, 57, 42, 4, blur ? 0xff78738a : PAPER);
+                block(canvas, 1, 1, 57, 42, 4, blur ? 0xff716e74 : darkBorder ? 0xff242426 : PAPER);
                 photo(canvas, 6, 5, 52, 33);
-                mark(canvas, 21, 37, 16, blur ? LIGHT_INK : DARK_INK);
+                int ink = blur || darkBorder ? LIGHT_INK : DARK_INK;
+                if (blur) {
+                    mark(canvas, 21, 35, 16, ink);
+                    mark(canvas, 17, 38, 24, ink);
+                } else {
+                    mark(canvas, 8, 37, 14, ink);
+                    mark(canvas, 33, 37, 17, ink);
+                }
             }
             case WORDMARK, TEXT, ART, CUSTOM, NONE -> {
                 photo(canvas, 1, 1, 57, 42);

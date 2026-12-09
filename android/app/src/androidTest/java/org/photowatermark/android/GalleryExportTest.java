@@ -91,36 +91,40 @@ public class GalleryExportTest {
     }
 
     @Test
-    public void leicaCardUsesTheLocalBadgeWhenPackaged() throws IOException {
+    public void leicaCardUsesTheRedBadgeOnlyForLeicaCameras() throws IOException {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String[] packs = context.getAssets().list("leica-card");
         org.junit.Assume.assumeTrue(packs != null && java.util.Arrays.asList(packs).contains("badge.webp"));
-        Bitmap input = Bitmap.createBitmap(500, 360, Bitmap.Config.ARGB_8888);
-        input.eraseColor(Color.DKGRAY);
-        PhotoLibrary.Metadata metadata = new PhotoLibrary.Metadata("Nikon", "Z 6", "1/250s", Map.of());
-        try (PhotoLibrary.Photo photo = new PhotoLibrary.Photo(input, metadata, 500L * 360)) {
-            Bitmap result = new WatermarkRenderer(context.getAssets()).render(photo,
-                    WatermarkRenderer.Style.LEICA_CARD, "", ColorAdjustments.DEFAULT,
-                    new WatermarkRenderer.TextOptions(WatermarkText.Position.BOTTOM_RIGHT, 80, false, 100,
-                            WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.WHITE));
-            try {
-                assertTrue(result.getHeight() > 360);
-                boolean hasBadgeRed = false;
-                for (int y = 360; y < result.getHeight(); y++) {
-                    for (int x = 0; x < 50; x++) {
-                        int color = result.getPixel(x, y);
-                        hasBadgeRed |= Color.red(color) > 170 && Color.green(color) < 85;
+        WatermarkRenderer renderer = new WatermarkRenderer(context.getAssets());
+        for (String make : new String[]{"Leica", "Nikon"}) {
+            Bitmap input = Bitmap.createBitmap(500, 360, Bitmap.Config.ARGB_8888);
+            input.eraseColor(Color.DKGRAY);
+            boolean leica = "Leica".equals(make);
+            var metadata = new PhotoLibrary.Metadata(leica ? "LEICA CAMERA AG" : "NIKON CORPORATION",
+                    leica ? "LEICA Q3" : "NIKON Z 6", "1/250s", Map.of());
+            try (PhotoLibrary.Photo photo = new PhotoLibrary.Photo(input, metadata, 500L * 360)) {
+                Bitmap result = renderer.render(photo, WatermarkRenderer.Style.LEICA_CARD, "", ColorAdjustments.DEFAULT,
+                        new WatermarkRenderer.TextOptions(WatermarkText.Position.BOTTOM_RIGHT, 80, false, 100,
+                                WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.WHITE));
+                try {
+                    assertTrue(result.getHeight() > 360);
+                    boolean hasBadgeRed = false;
+                    for (int y = 360; y < result.getHeight(); y++) {
+                        for (int x = 0; x < 50; x++) {
+                            int color = result.getPixel(x, y);
+                            hasBadgeRed |= Color.red(color) > 170 && Color.green(color) < 85;
+                        }
                     }
+                    assertEquals(leica, hasBadgeRed);
+                } finally {
+                    result.recycle();
                 }
-                assertTrue(hasBadgeRed);
-            } finally {
-                result.recycle();
             }
         }
     }
 
     @Test
-    public void parameterCardKeepsPhotoPixelsAndDrawsOnlyAvailableBadges() {
+    public void parameterCardKeepsPhotoPixelsAndCentersAvailableParametersWithoutPills() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         Bitmap input = Bitmap.createBitmap(400, 600, Bitmap.Config.ARGB_8888);
         int sourceColor = Color.rgb(220, 80, 30);
@@ -133,20 +137,18 @@ public class GalleryExportTest {
                             WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.WHITE));
             try {
                 assertEquals(400, result.getWidth());
-                assertEquals(658, result.getHeight());
+                assertEquals(660, result.getHeight());
                 assertEquals(sourceColor, result.getPixel(200, 599));
                 int background = WatermarkRules.parameterCardColor(sourceColor, 8);
-                assertEquals(background, result.getPixel(0, 629));
-                int runs = 0;
-                boolean inBadge = false;
-                for (int x = 0; x < result.getWidth(); x++) {
-                    boolean colored = result.getPixel(x, 629) != background;
-                    if (colored && !inBadge) {
-                        runs++;
+                int letters = 0;
+                for (int y = 620; y < 640; y++) {
+                    assertEquals(background, result.getPixel(25, y));
+                    assertEquals(background, result.getPixel(375, y));
+                    for (int x = 150; x < 250; x++) {
+                        if (Color.red(result.getPixel(x, y)) < 150) letters++;
                     }
-                    inBadge = colored;
                 }
-                assertEquals(2, runs);
+                assertTrue(letters > 20);
             } finally {
                 result.recycle();
             }

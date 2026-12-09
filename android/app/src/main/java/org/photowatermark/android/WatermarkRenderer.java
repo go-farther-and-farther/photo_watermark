@@ -195,14 +195,18 @@ final class WatermarkRenderer {
         }
     }
 
-    private record CardContent(String camera, String signature, String details, List<String> badges,
-                               Bitmap badge, LeicaAssets leica, CardOptions.Theme theme) {
-        boolean hasHeading() {
-            return badge != null || !camera.isEmpty() || !signature.isEmpty();
+    private record CardContent(String camera, String signature, String details, String parameters,
+                               Bitmap badge, LeicaAssets leica, boolean keepBadgeColor, CardOptions.Theme theme) {
+        boolean hasCamera() {
+            return badge != null || !camera.isEmpty();
         }
 
-        int rows() {
-            return (hasHeading() ? 1 : 0) + (details.isEmpty() ? 0 : 1) + (badges.isEmpty() ? 0 : 1);
+        boolean hasHeading() {
+            return hasCamera() || !signature.isEmpty();
+        }
+
+        boolean hasDetails() {
+            return !details.isEmpty() || !parameters.isEmpty();
         }
     }
 
@@ -259,13 +263,7 @@ final class WatermarkRenderer {
         int side = frame.side(shortSide);
         int bottom = frame.bottom(shortSide);
         CardContent card = style.isParameterCard() ? cardContent(style, photo.metadata(), signature, options.card()) : null;
-        if (card != null) {
-            if (card.rows() == 0) {
-                bottom = 0;
-            } else if (options.frameSize() == null && card.rows() < 3) {
-                bottom = Math.max(1, Math.round(shortSide * .145f));
-            }
-        }
+        if (card != null && !card.hasHeading() && !card.hasDetails()) bottom = 0;
         Bitmap result = Bitmap.createBitmap(w + side * 2, h + side + bottom, Bitmap.Config.ARGB_8888);
         Bitmap toned = source;
         // RAW 已在显影阶段做过曝光、色温、色偏，这里只补滑杆与已显影值的差。
@@ -274,7 +272,7 @@ final class WatermarkRenderer {
             toned = applyTone(source, effective, canChangeSource);
             Canvas canvas = new Canvas(result);
             boolean darkBorder = style == Style.BORDER && options.darkFrame();
-            canvas.drawColor(darkBorder ? 0xff10151c : Color.WHITE);
+            canvas.drawColor(darkBorder ? 0xff191919 : Color.WHITE);
             Paint photoPaint = new Paint(imagePaint);
             applyColor(photoPaint, effective);
 
@@ -371,19 +369,20 @@ final class WatermarkRenderer {
 
     private CardContent cardContent(Style style, PhotoLibrary.Metadata metadata, String signature, CardOptions options) {
         LeicaAssets leica = style == Style.LEICA_CARD ? leicaAssets() : null;
-        String brand = options.has(CardOptions.LOGO) && leica == null
-                ? wordmarkBrand(metadata.make(), metadata.model()) : "";
-        Bitmap badge = leica == null ? loadWordmark(brand) : options.has(CardOptions.LOGO) ? leica.badge() : null;
-        String camera = options.camera(metadata.model().isEmpty() && !options.manualCamera().isEmpty()
-                ? "" : WatermarkRules.cameraTitle(metadata.make(), metadata.model()));
+        String detected = WatermarkRules.cameraTitle(metadata.make(), metadata.model());
+        String camera = options.camera(metadata.model().isEmpty() && !options.manualCamera().isEmpty() ? "" : detected);
+        String brandTitle = detected.isEmpty() ? camera : detected;
+        String brand = options.has(CardOptions.LOGO) ? matchingWordmark(brandTitle, metadata.make()) : "";
+        boolean keepBadgeColor = leica != null && "leica".equals(brand);
+        Bitmap badge = keepBadgeColor ? leica.badge() : loadWordmark(brand);
         camera = WatermarkRules.cardCameraLabel(camera, metadata.make(), badge == null ? "" : brand);
         String lens = options.has(CardOptions.LENS) ? metadata.shootingTags().getOrDefault("LensModel", "") : "";
         String date = options.has(CardOptions.DATE) ? metadata.shootingTags().getOrDefault("DateTimeOriginal", "") : "";
         date = date.substring(0, Math.min(date.length(), 10)).replace(':', '-');
         String details = lens.isEmpty() ? date : date.isEmpty() ? lens : lens + "  ·  " + date;
         return new CardContent(camera, options.has(CardOptions.SIGNATURE) ? signature : "", details,
-                options.has(CardOptions.PARAMETERS) ? WatermarkRules.parameterBadges(metadata.parameters()) : List.of(),
-                badge, leica, options.theme());
+                options.has(CardOptions.PARAMETERS) ? WatermarkRules.parameterLine(metadata.parameters()) : "",
+                badge, leica, keepBadgeColor, options.theme());
     }
 
     private void drawParameterCard(Canvas canvas, Bitmap result, CardContent content, int width, int height, int footer) {
@@ -394,52 +393,48 @@ final class WatermarkRenderer {
         paint.setColor(dark ? 0xff181a1f : autoColor ? WatermarkRules.parameterCardColor(sample, 8) : 0xfffcfaf9);
         canvas.drawRect(0, height, width, height + footer, paint);
 
-        float inset = Math.min(width, height) * .04f;
+        int shortSide = Math.min(width, height);
+        float inset = shortSide * .055f;
         float inner = width - 2 * inset;
         int ink = dark ? 0xfff8f5f1 : 0xff201e25;
-        String camera = content.camera();
-        String signature = content.signature();
-        List<String> badges = content.badges();
-        int rows = content.rows();
-        float[] positions = rows == 3 ? new float[]{.21f, .50f, .78f}
-                : rows == 2 ? new float[]{.29f, .71f} : new float[]{.5f};
-        int row = 0;
+        int secondaryInk = dark ? 0xffbebabe : 0xff575451;
+        boolean split = content.hasHeading() && content.hasDetails();
+        float divider = inset + inner * .38f;
+        float gap = shortSide * .03f;
+        float headingWidth = split ? divider - gap - inset : inner;
+        float detailsWidth = split ? width - inset - divider - gap : inner;
+        float center = height + footer * .5f;
+        if (split) {
+            paint.setColor(dark ? 0xff46474a : 0xffc9c6c3);
+            paint.setStrokeWidth(Math.max(1f, shortSide * .0015f));
+            canvas.drawLine(divider, height + footer * .25f, divider, height + footer * .75f, paint);
+        }
         if (content.hasHeading()) {
-            float y = height + footer * positions[row++];
-            float start = inset;
+            float x = split ? inset : width * .5f;
+            Paint.Align align = split ? Paint.Align.LEFT : Paint.Align.CENTER;
+            boolean twoLines = content.hasCamera() && !content.signature().isEmpty();
+            float titleY = twoLines ? height + footer * .36f : center;
+            float size = footer * (content.badge() == null && !twoLines ? .34f : .29f);
             if (content.badge() != null) {
-                Bitmap badge = content.badge();
-                float edge = footer * (rows == 3 ? .31f : rows == 2 ? .44f : .66f);
-                float scale = Math.min(2 * edge / badge.getWidth(), edge / badge.getHeight());
-                float badgeWidth = scale * badge.getWidth();
-                float halfHeight = scale * badge.getHeight() / 2;
-                canvas.drawBitmap(badge, null, new RectF(start, y - halfHeight, start + badgeWidth, y + halfHeight),
-                        imagePaint);
-                start += badgeWidth + footer * .15f;
+                drawCameraMark(canvas, content.badge(), content.camera(), x, titleY, headingWidth,
+                        size, ink, !split, content.keepBadgeColor());
+            } else {
+                drawCameraHeading(canvas, content.camera(), x, titleY, headingWidth, size, ink, align, CAMERA_TITLE);
             }
-            float room = width - inset - start;
-            drawCameraHeading(canvas, camera, start, y, signature.isEmpty() ? room : room * .59f,
-                    footer * (rows == 3 ? .275f : .32f), ink, Paint.Align.LEFT, CAMERA_TITLE);
-            drawText(canvas, signature, width - inset, y, camera.isEmpty() ? room : room * .40f,
-                    footer * .20f, ink, Typeface.DEFAULT, Paint.Align.RIGHT);
+            drawText(canvas, content.signature(), x, twoLines ? height + footer * .68f : center,
+                    headingWidth, footer * (twoLines ? .19f : .25f),
+                    twoLines ? secondaryInk : ink, Typeface.DEFAULT, align);
         }
-        if (!content.details().isEmpty()) {
-            drawText(canvas, content.details(), inset, height + footer * positions[row++], inner,
-                    footer * .185f, ink, Typeface.DEFAULT, Paint.Align.LEFT);
-        }
-        if (badges.isEmpty()) {
-            return;
-        }
-        paint.setColor(dark ? 0xff31343b : autoColor ? WatermarkRules.parameterCardColor(sample, 20) : 0xfff6e7e6);
-        float y = height + footer * positions[row];
-        float radius = footer * (rows == 3 ? .12f : .15f);
-        float gap = inset * .46f;
-        float cell = (inner - gap * (badges.size() - 1)) / badges.size();
-        for (int i = 0; i < badges.size(); i++) {
-            float x = inset + i * (cell + gap);
-            canvas.drawRoundRect(x, y - radius, x + cell, y + radius, radius, radius, paint);
-            drawText(canvas, badges.get(i), x + cell / 2, y, cell * .88f, footer * .185f,
-                    ink, content.leica() == null ? Typeface.DEFAULT : content.leica().parameters(), Paint.Align.CENTER);
+        if (content.hasDetails()) {
+            float x = split ? width - inset : width * .5f;
+            Paint.Align align = split ? Paint.Align.RIGHT : Paint.Align.CENTER;
+            boolean twoLines = !content.parameters().isEmpty() && !content.details().isEmpty();
+            Typeface parameters = content.leica() == null ? Typeface.DEFAULT : content.leica().parameters();
+            drawParameterLine(canvas, content.parameters(), x, twoLines ? height + footer * .36f : center,
+                    detailsWidth, footer * .255f, ink, parameters, align);
+            drawText(canvas, content.details(), x, twoLines ? height + footer * .66f : center,
+                    detailsWidth, footer * (twoLines ? .19f : .25f),
+                    twoLines ? secondaryInk : ink, Typeface.DEFAULT, align);
         }
     }
 
@@ -470,7 +465,7 @@ final class WatermarkRenderer {
                         drawCameraHeading(canvas, row.text(), x, center, room,
                                 Math.min(bottom * .37f * scale, step * .86f), textColor, Paint.Align.CENTER, cameraFont);
                     }
-                    case PARAMETERS -> drawText(canvas, String.join("  ·  ", WatermarkRules.parameterBadges(row.text())),
+                    case PARAMETERS -> drawParameterLine(canvas, WatermarkRules.parameterLine(row.text()),
                             x, center, room, Math.min(bottom * .264f * scale, step * .69f),
                             textColor, parameterFont, Paint.Align.CENTER);
                     case SIGNATURE -> drawText(canvas, row.text(), x, center, room,
@@ -479,18 +474,19 @@ final class WatermarkRenderer {
             }
             return;
         }
-        float inset = shortSide * .035f;
+        float inset = shortSide * .055f;
         boolean hasMetadata = !footer.camera().isEmpty() || !footer.parameters().isEmpty();
         boolean twoRows = hasMetadata && !footer.signature().isEmpty();
         float row = h + bottom * (twoRows ? .34f : .5f);
-        float cameraWidth = footer.parameters().isEmpty() ? w - 2 * inset : w * .48f - inset;
-        float parameterWidth = footer.camera().isEmpty() ? w - 2 * inset : w * .47f - inset;
+        float inner = w - 2 * inset;
+        float cameraWidth = footer.parameters().isEmpty() ? inner : inner * .40f;
+        float parameterWidth = footer.camera().isEmpty() ? inner : inner * .55f;
         boolean strip = style == Style.STRIP;
         drawCameraHeading(canvas, footer.camera(), left + inset, row, cameraWidth,
-                bottom * Math.min((strip ? .33f : .43f) * scale, twoRows ? .42f : .63f),
+                bottom * Math.min((strip ? .39f : .45f) * scale, twoRows ? .44f : .64f),
                 textColor, Paint.Align.LEFT, cameraFont);
-        drawText(canvas, footer.parameters(), left + w - inset, row, parameterWidth,
-                bottom * Math.min((strip ? .235f : .265f) * scale, twoRows ? .34f : .52f),
+        drawParameterLine(canvas, WatermarkRules.parameterLine(footer.parameters()), left + w - inset, row, parameterWidth,
+                bottom * Math.min((strip ? .28f : .285f) * scale, twoRows ? .36f : .54f),
                 textColor, parameterFont, Paint.Align.RIGHT);
         drawText(canvas, footer.signature(), left + inset, h + bottom * (twoRows ? .74f : .50f), w - 2 * inset,
                 bottom * Math.min((strip ? .235f : .26f) * scale, twoRows ? .34f : .58f),
@@ -589,28 +585,35 @@ final class WatermarkRenderer {
     private boolean drawBlurWordmark(Canvas canvas, PhotoLibrary.Metadata metadata, String title,
                                      float x, float center, float room, float size, int color) {
         if (size < 1 || room < 1) return false;
-        String brand = wordmarkBrand("", title);
-        String model = WatermarkRules.cardCameraLabel(title, metadata.make(), brand);
-        if (model.equals(title)) return false;
+        String brand = matchingWordmark(title, metadata.make());
         Bitmap wordmark = loadWordmark(brand);
         if (wordmark == null) return false;
+        String model = WatermarkRules.cardCameraLabel(title, metadata.make(), brand);
+        drawCameraMark(canvas, wordmark, model, x, center, room, size, color, true, false);
+        return true;
+    }
+
+    private void drawCameraMark(Canvas canvas, Bitmap wordmark, String model, float x, float center,
+                                float room, float size, int color, boolean centered, boolean keepBadgeColor) {
+        if (size < 1 || room < 1) return;
         float logoWidth = Math.min(room * (model.isEmpty() ? .85f : .45f),
-                size * .93f * wordmark.getWidth() / wordmark.getHeight());
+                size * (centered || keepBadgeColor ? .93f : .78f) * wordmark.getWidth() / wordmark.getHeight());
         float logoHeight = logoWidth * wordmark.getHeight() / wordmark.getWidth();
-        float gap = model.isEmpty() ? 0f : size * .48f;
+        float gap = model.isEmpty() ? 0f : Math.min(room * .10f, size * (centered ? .48f : .36f));
         float modelRoom = room - logoWidth - gap;
         TextPaint modelPaint = textPaint(color, CAMERA_TITLE, size, Paint.Align.LEFT);
         fitCameraWidth(modelPaint, model, modelRoom);
         String fitted = TextUtils.ellipsize(model, modelPaint, modelRoom, TextUtils.TruncateAt.END).toString();
         if (fitted.isEmpty()) gap = 0;
-        float left = x - (logoWidth + gap + modelPaint.measureText(fitted)) * .5f;
+        float left = centered ? x - (logoWidth + gap + modelPaint.measureText(fitted)) * .5f : x;
         RectF box = new RectF(left, center - logoHeight * .5f, left + logoWidth, center + logoHeight * .5f);
         Paint logoPaint = new Paint(imagePaint);
-        logoPaint.setColorFilter(new PorterDuffColorFilter(color | 0xff000000, PorterDuff.Mode.SRC_IN));
+        if (!keepBadgeColor) {
+            logoPaint.setColorFilter(new PorterDuffColorFilter(color | 0xff000000, PorterDuff.Mode.SRC_IN));
+        }
         logoPaint.setAlpha(Color.alpha(color));
         canvas.drawBitmap(wordmark, null, box, logoPaint);
         drawText(canvas, fitted, box.right + gap, center, modelRoom, modelPaint);
-        return true;
     }
 
     private void drawBlurredBackground(Canvas canvas, Bitmap source, Paint photoPaint,
@@ -698,6 +701,11 @@ final class WatermarkRenderer {
             }
         }
         return "";
+    }
+
+    private static String matchingWordmark(String title, String make) {
+        String brand = wordmarkBrand("", title);
+        return WatermarkRules.cardCameraLabel(title, make, brand).equals(title) ? "" : brand;
     }
 
     private Bitmap loadWordmark(String brand) {
@@ -801,6 +809,15 @@ final class WatermarkRenderer {
         if (text.isEmpty() || width <= 0 || size < 1) return;
         TextPaint paint = textPaint(color, font, size, align);
         fitCameraWidth(paint, text, width);
+        drawText(canvas, text, x, centerY, width, paint);
+    }
+
+    private static void drawParameterLine(Canvas canvas, String text, float x, float centerY, float width,
+                                          float size, int color, Typeface font, Paint.Align align) {
+        if (text.isEmpty() || width <= 0 || size < 1) return;
+        TextPaint paint = textPaint(color, font, size, align);
+        float measured = paint.measureText(text);
+        if (measured > width) paint.setTextSize(size * width * .997f / measured);
         drawText(canvas, text, x, centerY, width, paint);
     }
 

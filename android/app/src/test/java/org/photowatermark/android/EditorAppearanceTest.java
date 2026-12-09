@@ -32,7 +32,11 @@ public class EditorAppearanceTest {
 
     @Test
     public void invalidThemeAndHexUseSafeDefaults() {
-        assertEquals(EditorAppearance.Preset.MIST, EditorAppearance.restore("removed", 0, 0, 0).preset());
+        assertEquals(EditorAppearance.Preset.GRAPHITE, EditorAppearance.restore("removed", 0, 0, 0).preset());
+        var defaults = EditorAppearance.restore("", 0, 0, 0);
+        assertEquals(EditorAppearance.Preset.GRAPHITE, defaults.preset());
+        assertEquals(0xff0d0d0f, defaults.palette().background);
+        assertEquals(EditorAppearance.Preset.MIST, EditorAppearance.restore("MIST", 0, 0, 0).preset());
         assertEquals(Integer.valueOf(0xff123abc), EditorAppearance.parseHex(" #123AbC "));
         assertNull(EditorAppearance.parseHex("#1234"));
         assertNull(EditorAppearance.parseHex("#zxy321"));
