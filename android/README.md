@@ -1,8 +1,22 @@
 # 照片水印安卓版 1.8.0
 
-开发预览，支持 Android 10 及以上。一次可选最多 50 张照片，逐张预览并批量导出。选图时可选择相册，或从文件导入相机 RAW 和系统可解码的图片（如 JPEG、PNG、HEIC、WebP）。成品保存到系统相册的「照片水印」，保存后可以打开系统分享面板。签名和编辑、导出设置保存在设备本机。
+**[下载 Android 1.8.0 开发预览版（APK）](https://github.com/go-farther-and-farther/photo_watermark/releases/download/android-v1.8.0/photo-watermark-android-1.8.0.apk)** · [版本说明与 SHA-256 校验值](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/android-v1.8.0) · [返回项目首页](../README.md)
+
+适用于 **Android 10 及以上**。下载后在手机上打开 `photo-watermark-android-1.8.0.apk`，按系统提示安装。这个公开包关闭了应用调试，沿用此前开发预览版的调试签名。已装同签名预览版的用户可直接覆盖安装。
 
 QQ 交流群 **960527149**，打开「设置 → 项目介绍」可点按复制群号。
+
+## 快速上手
+
+1. **选照片**　点「从相册选择」，或通过「文件 / RAW」打开相机原片。一次最多选 50 张。
+2. **做水印**　进入「样式 → 更多」挑选边框。想留下名字，在「文字」里填写签名。点「调色」可以用当前照片预览 12 种预设。
+3. **看成片**　点缩略图逐张检查，按住「原图」对照。点右上角「保存」，成片会出现在系统相册的「照片水印」中，保存后可直接分享。
+
+| [![玉兰和五个色点](../docs/images/android-palette.webp)](../docs/images/android-palette.webp) | [![林间小路和胶片齿孔](../docs/images/android-film.webp)](../docs/images/android-film.webp) | [![海边列车和橙色日期](../docs/images/android-stamp.webp)](../docs/images/android-stamp.webp) |
+| :---: | :---: | :---: |
+| **取色条** · 从照片提取五色 | **胶片** · 在齿孔旁印上参数 | **时间印** · 自动读日期或手填 |
+
+以上三张均由 1.8.0 导出。列车场景由 AI 生成，右下角日期是手填示例。支持 JPEG、PNG、HEIC、WebP 等系统可解码的图片。签名、编辑和导出设置保存在本机。
 
 ## 编辑
 
