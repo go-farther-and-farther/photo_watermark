@@ -19,7 +19,7 @@ record EditorAppearance(Preset preset, Custom custom) {
     enum Preset {
         MIST("雾紫", DEFAULT_CUSTOM),
         NIGHT("夜蓝", new Custom(0xff101522, 0xffb5c9ff, 0xff0b101a)),
-        GRAPHITE("石墨", new Custom(0xff0d0d0f, 0xffececee, 0xff09090b)),
+        GRAPHITE("石墨", new Custom(0xff0b0c0e, 0xffffbd69, 0xff0b0c0e)),
         SAND("暖砂", new Custom(0xfff4ece2, 0xff93462d, 0xff25201c)),
         PINE("松绿", new Custom(0xff14201c, 0xffa4d4ba, 0xff0d1814)),
         CUSTOM("自定义", DEFAULT_CUSTOM);

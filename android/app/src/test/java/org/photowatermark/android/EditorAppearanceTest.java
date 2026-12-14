@@ -35,7 +35,8 @@ public class EditorAppearanceTest {
         assertEquals(EditorAppearance.Preset.GRAPHITE, EditorAppearance.restore("removed", 0, 0, 0).preset());
         var defaults = EditorAppearance.restore("", 0, 0, 0);
         assertEquals(EditorAppearance.Preset.GRAPHITE, defaults.preset());
-        assertEquals(0xff0d0d0f, defaults.palette().background);
+        assertEquals(0xff0b0c0e, defaults.palette().background);
+        assertEquals(0xffffbd69, defaults.palette().accent);
         assertEquals(EditorAppearance.Preset.MIST, EditorAppearance.restore("MIST", 0, 0, 0).preset());
         assertEquals(Integer.valueOf(0xff123abc), EditorAppearance.parseHex(" #123AbC "));
         assertNull(EditorAppearance.parseHex("#1234"));
