@@ -1,121 +1,119 @@
 package org.photowatermark.android;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
-import android.graphics.Typeface;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 
 final class WatermarkStyleGlyph extends Drawable {
-    private static final int PAPER = 0xfffbf7ed;
-    private static final int LIGHT_INK = 0xfffff9ee;
-    private static final int DARK_INK = 0xff514a56;
-    private static final Typeface ART_FONT = Typeface.create("serif", Typeface.ITALIC);
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Path clip = new Path();
+    private final RectF target = new RectF();
+    private final int accent;
     private WatermarkRenderer.Style style;
-    private boolean darkBorder;
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path ridge = new Path();
+    private boolean dark;
+    private boolean selected;
+    private Bitmap tile;
 
-    WatermarkStyleGlyph(WatermarkRenderer.Style style, boolean darkBorder, int width, int height) {
-        this.style = style;
-        this.darkBorder = darkBorder && style == WatermarkRenderer.Style.BORDER;
-        setBounds(0, 0, width, height);
+    WatermarkStyleGlyph(int accent, int size) {
+        this.accent = accent;
+        setBounds(0, 0, size, size);
     }
 
-    void setStyle(WatermarkRenderer.Style style, boolean darkBorder) {
-        boolean dark = darkBorder && style == WatermarkRenderer.Style.BORDER;
-        if (this.style == style && this.darkBorder == dark) return;
+    void update(WatermarkRenderer.Style style, boolean dark, boolean selected, Bitmap tile) {
+        if (this.style == style && this.dark == dark && this.selected == selected && this.tile == tile) return;
         this.style = style;
-        this.darkBorder = dark;
+        this.dark = dark;
+        this.selected = selected;
+        this.tile = tile;
         invalidateSelf();
     }
 
+    // 给五种样式共用一份小图，和可回收的预览解码缓存分开。
+    static Bitmap thumbnail(Bitmap source) {
+        int edge = Math.min(source.getWidth(), source.getHeight());
+        int x = (source.getWidth() - edge) / 2;
+        int y = (source.getHeight() - edge) / 2;
+        Bitmap tile = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
+        new Canvas(tile).drawBitmap(source, new Rect(x, y, x + edge, y + edge),
+                new Rect(0, 0, 192, 192), new Paint(Paint.FILTER_BITMAP_FLAG));
+        return tile;
+    }
+
     @Override public void draw(Canvas canvas) {
+        if (style == null) return;
         Rect bounds = getBounds();
         int save = canvas.save();
         canvas.translate(bounds.left, bounds.top);
-        canvas.scale(bounds.width() / 58f, bounds.height() / 43f);
+        canvas.scale(bounds.width() / 72f, bounds.height() / 72f);
+        if (selected) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2);
+            paint.setColor(accent);
+            canvas.drawRoundRect(1, 1, 71, 71, 9, 9, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        canvas.translate(5, 5);
+        clip.reset();
+        clip.addRoundRect(0, 0, 62, 62, 5, 5, Path.Direction.CW);
+        canvas.clipPath(clip);
+        boolean black = style == WatermarkRenderer.Style.BORDER && dark;
+        int ink = black ? 0xffffffff : 0xff262629;
+        canvas.drawColor(black ? 0xff323236 : 0xfffafafa);
         switch (style) {
-            case STRIP -> {
-                block(canvas, 1, 1, 57, 42, 4, PAPER);
-                photo(canvas, 1, 1, 57, 33);
-                mark(canvas, 6, 37, 16, DARK_INK);
-                mark(canvas, 36, 37, 14, DARK_INK);
+            case STRIP, BORDER -> {
+                int side = style == WatermarkRenderer.Style.STRIP ? 0 : 5;
+                photo(canvas, side, side, 62 - side, side == 0 ? 54 : 50);
+                mark(canvas, 5, 56, 14, ink);
+                mark(canvas, 34, 56, 23, ink);
+            }
+            case BLUR -> {
+                photo(canvas, 0, 0, 62, 62);
+                canvas.drawColor(0x88000000);
+                photo(canvas, 6, 6, 56, 46);
+                mark(canvas, 23, 50, 16, -1);
+                mark(canvas, 17, 55, 28, -1);
             }
             case PARAMETER_CARD, LEICA_CARD -> {
-                boolean leica = style == WatermarkRenderer.Style.LEICA_CARD;
-                block(canvas, 1, 1, 57, 42, 4, leica ? 0xfffcfaf9 : 0xffeee8e3);
-                photo(canvas, 1, 1, 57, 31);
-                mark(canvas, 6, 35, 14, DARK_INK);
-                block(canvas, 25, 33, 26, 39.5f, .4f, 0xffc9c6c3);
-                mark(canvas, 32, 33.5f, 20, DARK_INK);
-                mark(canvas, 41, 37, 11, DARK_INK);
+                if (style == WatermarkRenderer.Style.PARAMETER_CARD) canvas.drawColor(0xffdce4dc);
+                photo(canvas, 0, 0, 62, 46);
+                mark(canvas, 5, 53, 17, ink);
+                paint.setColor(0xffaaaaaa);
+                canvas.drawRect(27, 49, 28, 59, paint);
+                mark(canvas, 33, 51, 24, ink);
+                mark(canvas, 40, 55, 17, ink);
             }
-            case BORDER, BLUR -> {
-                boolean blur = style == WatermarkRenderer.Style.BLUR;
-                block(canvas, 1, 1, 57, 42, 4, blur ? 0xff716e74 : darkBorder ? 0xff242426 : PAPER);
-                photo(canvas, 6, 5, 52, 33);
-                int ink = blur || darkBorder ? LIGHT_INK : DARK_INK;
-                if (blur) {
-                    mark(canvas, 21, 35, 16, ink);
-                    mark(canvas, 17, 38, 24, ink);
-                } else {
-                    mark(canvas, 8, 37, 14, ink);
-                    mark(canvas, 33, 37, 17, ink);
-                }
-            }
-            case WORDMARK, TEXT, ART, CUSTOM, NONE -> {
-                photo(canvas, 1, 1, 57, 42);
-                switch (style) {
-                    case WORDMARK -> {
-                        mark(canvas, 18, 30, 22, LIGHT_INK);
-                        mark(canvas, 23, 35, 12, LIGHT_INK);
-                    }
-                    case TEXT -> {
-                        mark(canvas, 37, 30, 13, 0xccfff9ee);
-                        mark(canvas, 41, 34, 9, 0xb3fff9ee);
-                    }
-                    case ART, CUSTOM -> {
-                        paint.setColor(LIGHT_INK);
-                        paint.setTypeface(style == WatermarkRenderer.Style.ART
-                                ? ART_FONT : Typeface.DEFAULT_BOLD);
-                        paint.setTextSize(style == WatermarkRenderer.Style.ART ? 13f : 11f);
-                        canvas.drawText("Aa", style == WatermarkRenderer.Style.ART ? 23 : 7, 33, paint);
-                    }
-                    default -> { }
+            default -> {
+                photo(canvas, 0, 0, 62, 62);
+                if (style != WatermarkRenderer.Style.NONE) {
+                    int offset = style == WatermarkRenderer.Style.WORDMARK ? 16 : 0;
+                    mark(canvas, 36 - offset, 50, 20, -1);
+                    mark(canvas, 27 - offset, 55, 29, -1);
                 }
             }
         }
         canvas.restoreToCount(save);
     }
 
-    private void photo(Canvas canvas, float left, float top, float right, float bottom) {
-        block(canvas, left, top, right, bottom, 3, 0xffd7bfb7);
-        float width = right - left;
-        float height = bottom - top;
-        paint.setColor(0xfff4d8ac);
-        canvas.drawCircle(left + .73f * width, top + .29f * height, .12f * height, paint);
-        ridge.reset();
-        ridge.moveTo(left + 2, bottom - 3);
-        ridge.lineTo(left + width * .31f, top + height * .42f);
-        ridge.lineTo(left + width * .52f, top + height * .73f);
-        ridge.lineTo(left + width * .75f, top + height * .52f);
-        ridge.lineTo(right - 2, bottom - 3);
-        ridge.close();
-        paint.setColor(0xff726d8b);
-        canvas.drawPath(ridge, paint);
+    private void photo(Canvas canvas, int l, int t, int r, int b) {
+        target.set(l, t, r, b);
+        if (tile == null) {
+            paint.setColor(0xff66676c);
+            canvas.drawRect(target, paint);
+            return;
+        }
+        int crop = Math.round(tile.getHeight() * (1 - target.height() / target.width()) / 2);
+        canvas.drawBitmap(tile, new Rect(0, crop, tile.getWidth(), tile.getHeight() - crop), target, paint);
     }
 
-    private void mark(Canvas canvas, float left, float top, float width, int color) {
-        block(canvas, left, top, left + width, top + 1.7f, 1, color);
-    }
-
-    private void block(Canvas canvas, float left, float top, float right, float bottom, float radius, int color) {
+    private void mark(Canvas canvas, int x, int y, int w, int color) {
         paint.setColor(color);
-        canvas.drawRoundRect(left, top, right, bottom, radius, radius, paint);
+        canvas.drawRoundRect(x, y, x + w, y + 1.8f, .5f, .5f, paint);
     }
 
     @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }

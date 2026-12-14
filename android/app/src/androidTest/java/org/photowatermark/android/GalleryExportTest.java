@@ -172,15 +172,17 @@ public class GalleryExportTest {
                 Bitmap result = new WatermarkRenderer(context.getAssets()).render(photo,
                         WatermarkRenderer.Style.STRIP, "", ColorAdjustments.DEFAULT,
                         new WatermarkRenderer.TextOptions(WatermarkText.Position.BOTTOM_RIGHT, 80, false, 100,
-                                WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.WHITE));
+                                WatermarkText.Content.DEFAULT, WatermarkText.Font.DEFAULT, WatermarkText.Ink.AUTO));
                 try {
-                    boolean foundInk = false;
-                    for (int y = input.getHeight(); y < result.getHeight() && !foundInk; y++) {
-                        for (int x = input.getWidth() / 2; x < result.getWidth() && !foundInk; x++) {
-                            foundInk = result.getPixel(x, y) == Color.BLACK;
+                    // 自动墨色在白底上为深灰，80% 不透明度和抗锯齿会继续抬高像素值。
+                    int letters = 0;
+                    int footerStart = input.getHeight() + (result.getWidth() - input.getWidth()) / 2;
+                    for (int y = footerStart; y < result.getHeight(); y++) {
+                        for (int x = result.getWidth() / 2; x < result.getWidth(); x++) {
+                            if (Color.red(result.getPixel(x, y)) < 150) letters++;
                         }
                     }
-                    assertTrue(foundInk);
+                    assertTrue("无机型仍应在右侧绘制曝光参数", letters > 20);
                 } finally {
                     result.recycle();
                 }
@@ -419,7 +421,7 @@ public class GalleryExportTest {
     }
 
     @Test
-    public void cameraHeadingIsIndependentOfSignatureFont() {
+    public void cameraAndExposureUseTheChosenWatermarkFont() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         WatermarkRenderer renderer = new WatermarkRenderer(context.getAssets());
         Bitmap input = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888);
@@ -438,7 +440,14 @@ public class GalleryExportTest {
                 Bitmap a = renderer.render(photo, style, "风景如画", ColorAdjustments.DEFAULT, first);
                 Bitmap b = renderer.render(photo, style, "风景如画", ColorAdjustments.DEFAULT, second);
                 try {
-                    assertTrue(style.label, a.sameAs(b));
+                    // 统一字体设置同时控制机型与曝光参数，只显示相机信息时换字体仍应生效。
+                    assertFalse(style.label, a.sameAs(b));
+                    Bitmap repeat = renderer.render(photo, style, "另一份签名", ColorAdjustments.DEFAULT, first);
+                    try {
+                        assertTrue(style.label, a.sameAs(repeat));
+                    } finally {
+                        repeat.recycle();
+                    }
                 } finally {
                     a.recycle();
                     b.recycle();

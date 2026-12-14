@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -103,13 +102,10 @@ final class TonePanel extends LinearLayout {
         this.state = state;
         this.listener = listener;
         setOrientation(VERTICAL);
-        setBackgroundColor(colors.background);
+        setBackgroundColor(colors.surface);
 
         handle = new FrameLayout(context);
-        View bar = new View(context);
-        bar.setBackground(shape(colors.border, colors.border, 2));
-        handle.addView(bar, new FrameLayout.LayoutParams(dp(32), dp(4), Gravity.CENTER));
-        handle.setOnTouchListener((view, event) -> {
+        View.OnTouchListener drag = (view, event) -> {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 dragStart = event.getRawY();
                 getParent().requestDisallowInterceptTouchEvent(true);
@@ -119,12 +115,21 @@ final class TonePanel extends LinearLayout {
                 if (event.getActionMasked() == MotionEvent.ACTION_UP) {
                     float delta = event.getRawY() - dragStart;
                     if (Math.abs(delta) >= dp(24)) listener.dragged(delta < 0);
-                    view.performClick();
+                    else view.performClick();
                 }
             }
             return true;
-        });
-        addView(handle, new LayoutParams(-1, dp(24)));
+        };
+        handle.setOnTouchListener(drag);
+        handle.setOnClickListener(v -> listener.expandToggled());
+        handle.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        expand = action("", 14, listener::expandToggled);
+        expand.setOnTouchListener(drag);
+        expand.setPadding(0, 0, dp(51), 0);
+        expand.setCompoundDrawables(null, null, EditorGlyph.icon(getContext(),
+                R.drawable.ic_down, colors.muted, dp(18)), null);
+        handle.addView(expand, new FrameLayout.LayoutParams(dp(120), -1, Gravity.CENTER));
+        addView(handle, new LayoutParams(-1, dp(22)));
 
         LinearLayout categories = row();
         categories.setPadding(dp(12), 0, dp(12), 0);
@@ -137,31 +142,18 @@ final class TonePanel extends LinearLayout {
             });
             item.addView(name, new LayoutParams(-1, 0, 1));
             View underline = new View(context);
-            item.addView(underline, new LayoutParams(-1, dp(2)));
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.addView(underline, new LayoutParams(dp(24), dp(2)));
             categories.addView(item, new LayoutParams(0, -1, 1));
             tabs.put(tab, new Tab(name, underline));
         }
-        expand = action("⌃", 16, listener::expandToggled);
-        expand.setBackground(new InsetDrawable(shape(colors.surface, colors.border, 14), dp(8)));
-        categories.addView(expand, new LayoutParams(dp(44), dp(44)));
-        addView(categories, new LayoutParams(-1, dp(44)));
-        addDivider();
-
-        LinearLayout actions = row();
-        actions.setPadding(dp(18), 0, dp(18), 0);
-        undo = action("撤销", 13, listener::undoRequested);
-        undo.setTextColor(colors.accent);
-        undo.setContentDescription("撤销调色");
-        actions.addView(undo, new LayoutParams(dp(56), -1));
-        redo = action("重做", 13, listener::redoRequested);
-        redo.setTextColor(colors.accent);
-        redo.setContentDescription("重做调色");
-        actions.addView(redo, new LayoutParams(dp(56), -1));
-        actions.addView(new View(context), new LayoutParams(0, 1, 1));
-        reset = action("重置", 13, listener::resetRequested);
-        reset.setContentDescription("重置调色");
-        actions.addView(reset, new LayoutParams(dp(60), -1));
-        addView(actions, new LayoutParams(-1, dp(40)));
+        undo = toolAction("撤销调色", R.drawable.ic_undo, listener::undoRequested);
+        redo = toolAction("重做调色", R.drawable.ic_redo, listener::redoRequested);
+        reset = toolAction("重置调色", R.drawable.ic_restore, listener::resetRequested);
+        for (Button action : new Button[]{undo, redo, reset}) {
+            categories.addView(action, new LayoutParams(dp(44), -1));
+        }
+        addView(categories, new LayoutParams(-1, dp(46)));
         addDivider();
 
         scroll = new ScrollView(context);
@@ -193,7 +185,7 @@ final class TonePanel extends LinearLayout {
     }
 
     void setExpanded(boolean expanded) {
-        expand.setText(expanded ? "⌄" : "⌃");
+        expand.setRotation(expanded ? 0 : 180);
         expand.setContentDescription(expanded ? "收起调色面板" : "展开调色面板");
     }
 
@@ -267,7 +259,7 @@ final class TonePanel extends LinearLayout {
             presetButtons.put(preset, button);
         }
         presets.addView(horizontal(chips), new LayoutParams(-1, dp(40)));
-        strength = addSlider(presets, "色调强度", 100, value -> {
+        strength = addSlider(presets, "色调强度", 100, false, value -> {
             state.strength(value);
             refreshStrength();
             listener.strengthChanged();
@@ -462,7 +454,7 @@ final class TonePanel extends LinearLayout {
         pages.forEach((item, page) -> page.setVisibility(item == group ? VISIBLE : GONE));
         tabs.forEach((item, tab) -> {
             tab.button().setSelected(item == group);
-            tab.button().setTextColor(item == group ? colors.ink : colors.muted);
+            tab.button().setTextColor(item == group ? colors.accent : colors.muted);
             tab.underline().setBackgroundColor(item == group ? colors.accent : Color.TRANSPARENT);
         });
         sections.forEach((item, page) -> page.setVisibility(item == section ? VISIBLE : GONE));
@@ -501,7 +493,8 @@ final class TonePanel extends LinearLayout {
 
     private void addControls(LinearLayout parent, ToneControl... controls) {
         for (ToneControl control : controls) {
-            Slider slider = addSlider(parent, control.label, control.max - control.min,
+            boolean besideWheel = control == ToneControl.GRADE_BLEND || control == ToneControl.GRADE_BALANCE;
+            Slider slider = addSlider(parent, control.label, control.max - control.min, besideWheel,
                     value -> change(control, value + control.min),
                     () -> change(control, control.defaultValue));
             sliders.put(control, slider);
@@ -532,18 +525,21 @@ final class TonePanel extends LinearLayout {
         slider.value().setText(label);
         slider.value().setContentDescription(control.label + " " + label + "，点按复位");
         slider.value().setEnabled(editing && value != control.defaultValue);
+        slider.value().setTextColor(value == control.defaultValue ? colors.ink : colors.accent);
     }
 
-    private Slider addSlider(LinearLayout parent, String label, int max, IntConsumer changed, Runnable reset) {
+    private Slider addSlider(LinearLayout parent, String label, int max, boolean narrow,
+                             IntConsumer changed, Runnable reset) {
         LinearLayout labels = row();
         TextView name = new TextView(getContext());
         name.setText(label);
         name.setTextColor(colors.ink);
         name.setTextSize(14);
-        labels.addView(name, new LayoutParams(0, -2, 1));
+        labels.addView(name, narrow ? new LayoutParams(0, -2, 1) : new LayoutParams(dp(72), -2));
         Button value = action("", 13, reset);
-        labels.addView(value, new LayoutParams(dp(64), -1));
-        parent.addView(labels, new LayoutParams(-1, dp(26)));
+        value.setBackground(shape(colors.canvas, colors.canvas, 8));
+        value.setTextColor(colors.ink);
+        parent.addView(labels, new LayoutParams(-1, dp(narrow ? 32 : 46)));
 
         SeekBar slider = new SeekBar(getContext());
         slider.setMax(max);
@@ -558,7 +554,14 @@ final class TonePanel extends LinearLayout {
             @Override public void onStartTrackingTouch(SeekBar bar) { listener.editStarted(); }
             @Override public void onStopTrackingTouch(SeekBar bar) { listener.editFinished(); }
         });
-        parent.addView(slider, new LayoutParams(-1, dp(26)));
+        if (narrow) {
+            parent.addView(slider, new LayoutParams(-1, dp(36)));
+        } else {
+            LayoutParams track = new LayoutParams(0, -1, 1);
+            track.rightMargin = dp(8);
+            labels.addView(slider, track);
+        }
+        labels.addView(value, new LayoutParams(dp(56), dp(32)));
         editable.add(slider);
         return new Slider(slider, value);
     }
@@ -587,6 +590,14 @@ final class TonePanel extends LinearLayout {
         button.setSelected(selected);
         button.setTextColor(selected ? colors.ink : colors.muted);
         button.setBackground(shape(selected ? colors.surface : colors.canvas, selected ? colors.border : colors.canvas, 16));
+    }
+
+    private Button toolAction(String label, int icon, Runnable onClick) {
+        Button button = action("", 13, onClick);
+        button.setContentDescription(label);
+        button.setPadding(dp(12), 0, 0, 0);
+        button.setCompoundDrawables(EditorGlyph.icon(getContext(), icon, colors.ink, dp(20)), null, null, null);
+        return button;
     }
 
     private Button action(String label, int size, Runnable action) {

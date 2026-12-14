@@ -32,6 +32,12 @@ record PhotoWatermarkInfo(String make, String model, String focal, String apertu
                 iso.matches("[0-9]+") ? "ISO " + iso : iso);
     }
 
+    String summary(String filename) {
+        String title = WatermarkRules.cameraTitle(make, model);
+        if (title.isBlank()) return filename;
+        return focal.isBlank() ? title : title + "  ·  " + focal.replace("mm", " mm").replace("  mm", " mm");
+    }
+
     String[] fields() {
         return new String[]{make, model, focal, aperture, shutter, iso};
     }

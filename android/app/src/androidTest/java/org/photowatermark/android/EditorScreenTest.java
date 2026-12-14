@@ -40,6 +40,51 @@ import static org.junit.Assert.assertTrue;
 
 public class EditorScreenTest {
     @Test
+    public void singlePhotoKeepsCanvasStableAndFullPreviewReturnsToTheSameTool() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        ContentResolver resolver = context.getContentResolver();
+        Bitmap input = Bitmap.createBitmap(480, 720, Bitmap.Config.ARGB_8888);
+        Uri source = PhotoLibrary.saveImage(resolver, input, "自动测试_画布_" + UUID.randomUUID(),
+                ExportOptions.DEFAULT, Map.of());
+        input.recycle();
+        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        String previousStyle = prefs.getString("style", null);
+        boolean previousMode = prefs.getBoolean("collage", false);
+        MainActivity editor = (MainActivity) instrumentation.startActivitySync(editingIntent(context)
+                .putExtra(Intent.EXTRA_STREAM, source));
+        try {
+            View root = editor.findViewById(android.R.id.content);
+            ImageView canvas = (ImageView) control(root, "照片水印预览");
+            instrumentation.waitForIdleSync();
+            int height = canvas.getHeight();
+            assertTrue(height > 0);
+            assertFalse(control(root, "已选照片").isShown());
+            for (String label : List.of("底部参数条", "纯色边框", "模糊边框", "参数卡", "无边框")) {
+                instrumentation.runOnMainSync(() -> control(root, "水印样式：" + label).performClick());
+                instrumentation.waitForIdleSync();
+                assertEquals(label, height, canvas.getHeight());
+            }
+            long deadline = SystemClock.uptimeMillis() + 5000;
+            while (canvas.getDrawable() == null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
+            instrumentation.runOnMainSync(() -> {
+                assertNotNull(canvas.getDrawable());
+                control(root, "全屏预览").performClick();
+                assertTrue(control(root, "轻触返回编辑").isShown());
+                assertFalse(control(root, "样式工具").isShown());
+                editor.onBackPressed();
+                assertOnlyPanel(root, EditorTool.STYLE);
+                assertTrue(control(root, "水印样式：无边框").isSelected());
+            });
+        } finally {
+            instrumentation.runOnMainSync(editor::finish);
+            instrumentation.waitForIdleSync();
+            prefs.edit().putString("style", previousStyle).putBoolean("collage", previousMode).commit();
+            resolver.delete(source, null, null);
+        }
+    }
+
+    @Test
     public void draggingSignatureSavesRelativePositionAcrossToolChanges() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();
@@ -196,7 +241,8 @@ public class EditorScreenTest {
                 assertEquals("NIGHT", prefs.getString("editor_theme", ""));
                 assertEquals(0xff101522, editor.getWindow().getStatusBarColor());
                 editor.onBackPressed();
-                assertTrue(control(root, "查看第 1 张照片").isShown());
+                assertFalse(control(root, "已选照片").isShown());
+                assertTrue(control(root, "全屏预览").isShown());
                 assertOnlyPanel(root, EditorTool.TEXT);
             });
         } finally {
@@ -218,6 +264,13 @@ public class EditorScreenTest {
         }
     }
 
+    // 使用合成的分享请求进入编辑态，界面测试不需要真实的相册授权。
+    private static Intent editingIntent(Context context) {
+        return new Intent(context, MainActivity.class).setAction(Intent.ACTION_SEND)
+                .setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, Uri.parse("content://example.invalid/photo"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
     @Test
     public void tonePanelMovesBetweenModesAndReturnsToPreviousTool() {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
@@ -225,7 +278,7 @@ public class EditorScreenTest {
         SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
         String previous = prefs.getString("tone_panel_mode", null);
         prefs.edit().remove("tone_panel_mode").commit();
-        Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent intent = editingIntent(context);
         MainActivity editor = (MainActivity) instrumentation.startActivitySync(intent);
         try {
             View root = editor.findViewById(android.R.id.content);
@@ -235,7 +288,8 @@ public class EditorScreenTest {
                 View expand = control(root, "展开调色面板");
                 assertTrue(expand.performClick());
                 assertTrue(control(root, "收起调色面板").isShown());
-                assertFalse(control(root, "导出设置").isShown());
+                assertFalse(control(root, "样式工具").isShown());
+                assertTrue(control(root, "导出设置").isShown());
                 editor.onBackPressed();
                 assertTrue(control(root, "导出设置").isShown());
                 assertTrue(option(root, "颜色").performClick());
@@ -272,16 +326,27 @@ public class EditorScreenTest {
 
     private static void chooseDialogItem(Instrumentation instrumentation, String label) {
         instrumentation.waitForIdleSync();
-        AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
-        assertNotNull(root);
-        for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label)) {
-            AccessibilityNodeInfo option = node.isClickable() ? node : node.getParent();
-            if (option != null && option.isClickable() && option.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        // 窗口切换时，主线程空闲可能早于无障碍树就绪。
+        long deadline = SystemClock.uptimeMillis() + 4000;
+        while (SystemClock.uptimeMillis() < deadline) {
+            AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
+            if (root != null && clickDialogItem(root, label)) {
                 instrumentation.waitForIdleSync();
                 return;
             }
+            SystemClock.sleep(50);
         }
         throw new AssertionError(label);
+    }
+
+    private static boolean clickDialogItem(AccessibilityNodeInfo root, String label) {
+        for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label)) {
+            AccessibilityNodeInfo option = node.isClickable() ? node : node.getParent();
+            if (option != null && option.isClickable() && option.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Test
@@ -292,8 +357,7 @@ public class EditorScreenTest {
         String previousMode = prefs.getString("tone_panel_mode", null);
         String previousCurves = prefs.getString("tone_curves", null);
         prefs.edit().putString("tone_panel_mode", "EXPANDABLE").remove("tone_curves").commit();
-        MainActivity editor = (MainActivity) instrumentation.startActivitySync(new Intent(context, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        MainActivity editor = (MainActivity) instrumentation.startActivitySync(editingIntent(context));
         try {
             View root = editor.findViewById(android.R.id.content);
             instrumentation.runOnMainSync(() -> {
@@ -359,8 +423,12 @@ public class EditorScreenTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try {
             View root = editor.findViewById(android.R.id.content);
-            instrumentation.runOnMainSync(() -> assertTrue(control(root, "从画布选择照片").performClick()));
-            chooseDialogItem(instrumentation, "照片浏览 · 文件夹 / RAW");
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(control(root, "从画布选择照片").isShown());
+                assertFalse(control(root, "样式工具").isShown());
+                assertFalse(control(root, "已选照片").isShown());
+                assertTrue(control(root, "照片浏览").performClick());
+            });
             instrumentation.runOnMainSync(() -> {
                 assertTrue(control(root, "选择文件夹").isShown());
                 assertFalse(control(root, "照片水印预览").isShown());
@@ -500,6 +568,10 @@ public class EditorScreenTest {
             instrumentation.runOnMainSync(() -> {
                 View root = editor.findViewById(android.R.id.content);
                 assertTrue(control(root, "保存全部 2 张到相册").isEnabled());
+                assertTrue(option(root, "保存 2 张").isShown());
+                assertTrue(control(root, "收起已选照片 1 / 2").performClick());
+                assertFalse(control(root, "已选照片").isShown());
+                assertTrue(control(root, "展开已选照片 1 / 2").performClick());
                 View secondThumbnail = control(root, "查看第 2 张照片");
                 assertTrue(secondThumbnail.isShown());
                 assertTrue(secondThumbnail.performClick());
@@ -507,7 +579,7 @@ public class EditorScreenTest {
                 assertTrue(control(root, "选图选项").isShown());
                 assertTrue(control(root, "查看第 1 张照片").performClick());
                 mode(root, "拼图").performClick();
-                View undo = option(root, "撤销");
+                View undo = control(root, "撤销上一步拼图编辑");
                 assertFalse(undo.isEnabled());
                 option(root, "移除选中格").performClick();
                 assertFalse(control(root, "保存拼图到相册").isEnabled());
@@ -530,14 +602,17 @@ public class EditorScreenTest {
     @Test
     public void collageTemplatesAndToolsKeepTheCanvasAndSaveVisible() {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
-        Intent intent = new Intent(instrumentation.getTargetContext(), MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent intent = editingIntent(instrumentation.getTargetContext());
+        intent.setAction(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM,
+                new ArrayList<>(List.of(Uri.parse("content://example.invalid/one"),
+                        Uri.parse("content://example.invalid/two"))));
         MainActivity editor = (MainActivity) instrumentation.startActivitySync(intent);
         try {
             instrumentation.waitForIdleSync();
             instrumentation.runOnMainSync(() -> {
                 View root = editor.findViewById(android.R.id.content);
-                assertTrue(mode(root, "拼图").performClick());
+                mode(root, "拼图").performClick();
+                assertTrue(((RadioButton) mode(root, "拼图")).isChecked());
                 View canvas = control(root, "照片水印预览");
                 View save = control(root, "保存拼图到相册");
                 View settings = control(root, "导出设置");
@@ -547,15 +622,14 @@ public class EditorScreenTest {
                 int[] settingsPosition = new int[2];
                 canvas.getLocationOnScreen(canvasPosition);
                 settings.getLocationOnScreen(settingsPosition);
-                assertTrue(settingsPosition[1] >= canvasPosition[1] + canvas.getHeight());
+                assertTrue(settingsPosition[1] < canvasPosition[1]);
                 assertEquals(root.getWidth(), canvas.getWidth());
                 assertTrue(canvas.isShown());
                 assertTrue(canvas.getHeight() > 0);
                 assertTrue(save.isShown());
                 assertOnlyPanel(root, EditorTool.LAYOUT);
-                assertTrue(control(root, "从画布选择照片").isShown());
-                assertTrue(find(root, view -> "查看第 1 张照片".contentEquals(
-                        view.getContentDescription() == null ? "" : view.getContentDescription())) == null);
+                assertFalse(control(root, "从画布选择照片").isShown());
+                assertTrue(control(root, "查看第 1 张照片").isShown());
 
                 View template = control(root, "拼图模板：主图在右");
                 assertTrue(template.performClick());
@@ -581,11 +655,18 @@ public class EditorScreenTest {
                 editor.onBackPressed();
                 assertOnlyPanel(root, EditorTool.BACKGROUND);
 
-                assertTrue(mode(root, "水印").performClick());
+                mode(root, "水印").performClick();
+                assertTrue(((RadioButton) mode(root, "水印")).isChecked());
                 assertOnlyPanel(root, EditorTool.STYLE);
-                View art = control(root, "水印样式：艺术字体");
-                assertTrue(art.performClick());
-                assertTrue(art.isSelected());
+                View border = control(root, "水印样式：纯色边框");
+                assertTrue(border.performClick());
+                assertTrue(border.isSelected());
+                assertFalse(control(root, "边框宽度").isShown());
+                assertTrue(control(root, "版式工具").performClick());
+                assertOnlyPanel(root, EditorTool.FRAME);
+                assertTrue(control(root, "边框宽度").isShown());
+                assertTrue(control(root, "重置当前边框尺寸").performClick());
+                assertTrue(control(root, "样式工具").performClick());
                 assertTrue(control(root, "调色工具").performClick());
                 if (TonePanelMode.fromSaved(editor.getPreferences(Context.MODE_PRIVATE)
                         .getString("tone_panel_mode", "")) == TonePanelMode.FULLSCREEN) {
@@ -596,7 +677,7 @@ public class EditorScreenTest {
                     assertOnlyPanel(root, EditorTool.FILTER);
                 }
                 assertTrue(canvas.isShown());
-                assertFalse(control(root, "保存到相册").isEnabled());
+                assertTrue(control(root, "保存全部 2 张到相册").isEnabled());
             });
         } finally {
             instrumentation.runOnMainSync(editor::finish);

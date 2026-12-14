@@ -13,6 +13,13 @@ public class EditorBatchTest {
         assertFalse(PhotoSelection.append(selection, List.of("C"), 3));
     }
 
+    @Test public void unchangedSelectionExplainsTheActiveModeAndLimit() {
+        assertEquals("所选照片已在当前批次中", PhotoSelection.unchangedMessage(false, false, 50));
+        assertEquals("水印最多 50 张", PhotoSelection.unchangedMessage(false, true, 50));
+        assertEquals("所选照片已在拼图中", PhotoSelection.unchangedMessage(true, false, 9));
+        assertEquals("拼图最多 9 张", PhotoSelection.unchangedMessage(true, true, 9));
+    }
+
     @Test public void emptyAttemptHasNoShareTargetsAndRetryOnlyUsesFailures() {
         ExportBatch<String> first = new ExportBatch<>();
         first.outputs.add("旧成品");

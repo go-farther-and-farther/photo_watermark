@@ -33,8 +33,16 @@ final class EditorGlyph extends Drawable {
                 canvas.drawLine(3, 12, 21, 12, paint);
             }
             case STYLE -> {
+                for (int y : new int[]{7, 12, 17}) {
+                    canvas.drawLine(2, y, 12, y + 5, paint);
+                    canvas.drawLine(12, y + 5, 22, y, paint);
+                }
+                canvas.drawLine(2, 7, 12, 2, paint);
+                canvas.drawLine(12, 2, 22, 7, paint);
+            }
+            case FRAME -> {
                 canvas.drawRoundRect(3, 3, 21, 21, 3, 3, paint);
-                canvas.drawLine(3, 15, 21, 15, paint);
+                canvas.drawRect(7, 7, 17, 14, paint);
                 canvas.drawLine(8, 18, 16, 18, paint);
             }
             case BORDER -> {
@@ -54,16 +62,18 @@ final class EditorGlyph extends Drawable {
             }
             case TEXT -> {
                 canvas.drawLine(4, 5, 20, 5, paint);
+                canvas.drawLine(4, 5, 4, 8, paint);
+                canvas.drawLine(20, 5, 20, 8, paint);
                 canvas.drawLine(12, 5, 12, 20, paint);
                 canvas.drawLine(8, 20, 16, 20, paint);
             }
             case FILTER -> {
-                canvas.drawLine(4, 6, 20, 6, paint);
-                canvas.drawLine(4, 12, 20, 12, paint);
-                canvas.drawLine(4, 18, 20, 18, paint);
-                canvas.drawLine(8, 4, 8, 8, paint);
-                canvas.drawLine(15, 10, 15, 14, paint);
-                canvas.drawLine(10, 16, 10, 20, paint);
+                for (int y = 6; y <= 18; y += 6) {
+                    float x = y == 12 ? 15.5f : 8.5f;
+                    canvas.drawLine(3, y, x - 2.3f, y, paint);
+                    canvas.drawLine(x + 2.3f, y, 21, y, paint);
+                    canvas.drawCircle(x, y, 2.3f, paint);
+                }
             }
             case EXPORT -> {
                 canvas.drawCircle(12, 12, 6.5f, paint);
@@ -75,6 +85,13 @@ final class EditorGlyph extends Drawable {
             }
         }
         canvas.restoreToCount(save);
+    }
+
+    static Drawable icon(android.content.Context context, int resource, int color, int size) {
+        Drawable icon = context.getDrawable(resource).mutate();
+        icon.setTint(color);
+        icon.setBounds(0, 0, size, size);
+        return icon;
     }
 
     @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }

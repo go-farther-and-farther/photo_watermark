@@ -20,7 +20,7 @@ enum TonePanelMode {
         int preferred = switch (this) {
             case PINNED -> Math.min(232, viewport * 45 / 100);
             case EXPANDABLE -> expanded ? Math.min(376, viewport * 60 / 100)
-                    : Math.min(216, viewport * 30 / 100);
+                    : Math.min(264, viewport * 30 / 100);
             case FULLSCREEN -> 0;
         };
         return Math.max(0, Math.min(preferred, available));

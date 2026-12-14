@@ -21,6 +21,14 @@ public class PhotoWatermarkInfoTest {
     }
 
     @Test
+    public void compactSummaryUsesCameraAndFocalLengthOrFallsBackToFilename() {
+        assertEquals("Nikon Z7  ·  120 mm", PhotoWatermarkInfo.fromReadValues(
+                "NIKON", "NIKON Z 7", "120mm").summary("a.jpg"));
+        assertEquals("Nikon Z7", PhotoWatermarkInfo.fromReadValues("", "NIKON Z 7", "").summary("a.jpg"));
+        assertEquals("a.jpg", PhotoWatermarkInfo.fromReadValues("", "", "").summary("a.jpg"));
+    }
+
+    @Test
     public void editedFieldsCanBeFilledOrClearedIndependently() {
         PhotoWatermarkInfo edited = PhotoWatermarkInfo.fromFields(
                 new String[]{" Nikon ", "Z6 III", "", "2.8", "1/250", "400"});
