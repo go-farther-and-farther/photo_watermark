@@ -152,7 +152,7 @@ python photo_watermark.py input.jpg
 
 ### Windows 便携版
 
-到 [GitHub Releases](https://github.com/go-farther-and-farther/photo_watermark/releases/latest) 下载公开便携版。解压后运行 EXE，无需安装 Python。
+[下载 Windows v1.6.6 便携版（ZIP）](https://github.com/go-farther-and-farther/photo_watermark/releases/download/v1.6.6/photo_watermark-v1.6.6-win64.zip)，解压后运行 EXE，无需安装 Python。新版工作台需要[从源码运行](#源码安装)。
 
 发行包内置的 [ExifTool](https://exiftool.org/) 由 Phil Harvey 开发，采用 Artistic License 1.0 / GPL 双许可。
 

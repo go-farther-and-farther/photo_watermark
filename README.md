@@ -1,45 +1,60 @@
 <div align="center">
 
-<img src="docs/images/cover.jpg" alt="照片水印 Photo Watermark，封面展示带 Nikon Z7 拍摄参数的睡莲照片" width="100%">
+<img src="docs/images/cover.jpg" alt="照片水印 · Photo Watermark，玉兰取色条和林间小路胶片框成片" width="100%">
 
-<h1>照片水印 · Photo Watermark</h1>
-
-<p>自动读取拍摄参数，给照片加边框和签名。选图、预览、批量出片，整个过程都在本机完成。</p>
-
-<p>QQ 交流群 <strong>960527149</strong></p>
+<p>自动读取拍摄参数，给一组照片加上边框、日期或签名。选图、调色和导出都在本机完成。</p>
 
 <p>
-  <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/latest"><strong>下载 Windows 版</strong></a>
-  &nbsp;·&nbsp;
-  <a href="android/README.md"><strong>Android 开发预览</strong></a>
-  &nbsp;·&nbsp;
-  <a href="#效果预览"><strong>看成片</strong></a>
+  <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/android-v1.8.0/photo-watermark-android-1.8.0.apk"><strong>下载 Android 1.8.0 · APK</strong></a>
+  &nbsp; · &nbsp;
+  <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/v1.6.6/photo_watermark-v1.6.6-win64.zip"><strong>下载 Windows v1.6.6 · ZIP</strong></a>
+</p>
+
+<p>
+  <a href="android/README.md">安卓使用指南</a> &nbsp;·&nbsp;
+  <a href="#windows-工作台">Windows 工作台</a> &nbsp;·&nbsp;
+  <a href="https://github.com/go-farther-and-farther/photo_watermark/releases">全部版本</a> &nbsp;·&nbsp;
+  QQ 交流群 <strong>960527149</strong>
 </p>
 
 </div>
 
-## 效果预览
+## Android 1.8.0
 
-[![程序实际生成的四种水印效果：睡莲白底参数条、玉兰取色参数卡、昆虫模糊边框、林间小路品牌字标](docs/images/watermark-gallery.jpg)](docs/images/watermark-gallery.jpg)
+适用于 **Android 10 及以上**，当前为开发预览版。[查看更新内容与安装包校验值](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/android-v1.8.0)
 
-Windows 源码版内置八种水印样式。可以显示相机、镜头、焦距、光圈、快门和 ISO，匹配品牌标识，也可以只留边框或加上自己的签名。
+<p align="center">
+  <img src="docs/images/android-styles.webp" width="32%" alt="全部样式，九款水印可选">
+  <img src="docs/images/android-presets.webp" width="32%" alt="全屏调色，同一张照片的十二种预设效果">
+  <img src="docs/images/android-batch.webp" width="32%" alt="给五张照片批量添加拍立得边框和签名">
+</p>
 
-## 选一个版本
+- **选样式**　把机型和参数印在胶片齿孔旁，让取色条从画面里挑出五种颜色，或在右下角印上老相机的橙色日期。进入「样式 → 更多 → 编辑主页」，可以把最常用的四款放在手边。
+- **调颜色**　用自己的照片对比 12 种预设，按住看原图。还可以调曲线、颜色混合和颜色分级。界面有七套配色，换主题不影响照片。
+- **存整组**　一次最多选 50 张，统一加签名，逐张预览后批量保存。也可以选 2–9 张拼成一张图。
 
-| 平台 | 适合用来做什么 | 获取方式 |
-| --- | --- | --- |
-| **Windows** | 批量加水印、RAW 显影与调色、连拍对比选片、RAW 多帧超分 | [公开便携版（ZIP）](https://github.com/go-farther-and-farther/photo_watermark/releases/latest) · [从源码运行](#从源码运行) |
-| **Android 10+** | 手机加水印、2–9 张拼图、曲线调色和批量导出 | [开发预览与 APK 构建说明](android/README.md) |
-
-当前 Windows 源码是 **v2.5.0**，下图展示该版本的工作台。GitHub 公开发布页目前提供 **v1.6.6**，解压 ZIP 后双击 EXE 即可试用基础水印功能。体验下图的工作台可从源码运行。
+[看安卓成片与操作步骤](android/README.md#快速上手) · [从源码构建 APK](android/README.md#构建与测试)
 
 ## Windows 工作台
 
+**直接使用**　[下载 v1.6.6 便携版](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/v1.6.6)，解压 ZIP 后双击 EXE，可使用基础水印功能。
+
+**体验下图的工作台**　[从源码运行 v2.5.0](#从源码运行)，支持 RAW 显影与调色、连拍对比选片和 RAW 多帧超分。
+
 [![Windows v2.5.0 工作台截图，中央并排对比原图和调整后照片，右侧为样式设置](docs/images/windows-workbench.webp)](docs/images/windows-workbench.webp)
 
-1. **选片**。拖入照片或文件夹，常用 JPEG、PNG 和相机 RAW 可以一起选。
-2. **预览**。切换边框，调整签名和色彩，放大对照原图和调整后的细节。满意的设置可以复制给一批照片。
-3. **导出**。先看预计张数和保存目录，再批量出片。成品另存，带水印的成片默认保留常用拍摄参数，省略 GPS 和设备序列号。
+1. **选片**　拖入照片或文件夹，常用 JPEG、PNG 和相机 RAW 可以一起选。
+2. **预览**　切换边框，调整签名和色彩，放大对照原图和调整后的细节。满意的设置可以复制给一批照片。
+3. **导出**　先看预计张数和保存目录，再批量出片。成品另存，默认保留常用拍摄参数，省略 GPS 和设备序列号。
+
+<details>
+<summary>查看 Windows 成片示例 · 参数条、取色参数卡、模糊边框和品牌字标</summary>
+
+[![程序导出的睡莲、玉兰、昆虫和林间小路四种水印效果](docs/images/watermark-gallery.jpg)](docs/images/watermark-gallery.jpg)
+
+Windows 源码版内置八种水印样式。可以显示相机、镜头、焦距、光圈、快门和 ISO，匹配品牌标识，也可以只留边框或加上自己的签名。
+
+</details>
 
 ### 从源码运行
 
