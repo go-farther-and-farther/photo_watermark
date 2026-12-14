@@ -3,8 +3,12 @@ package org.photowatermark.android;
 import java.util.ArrayList;
 import java.util.List;
 
-record PhotoWatermarkInfo(String make, String model, String focal, String aperture, String shutter, String iso) {
+record PhotoWatermarkInfo(String make, String model, String focal, String aperture, String shutter, String iso, String captured) {
     static PhotoWatermarkInfo fromReadValues(String make, String model, String parameters) {
+        return fromReadValues(make, model, parameters, "");
+    }
+
+    static PhotoWatermarkInfo fromReadValues(String make, String model, String parameters, String captured) {
         String focal = "", aperture = "", shutter = "", iso = "";
         for (String badge : WatermarkRules.parameterBadges(parameters)) {
             if (badge.endsWith("mm")) {
@@ -17,7 +21,7 @@ record PhotoWatermarkInfo(String make, String model, String focal, String apertu
                 shutter = badge;
             }
         }
-        return new PhotoWatermarkInfo(make, model, focal, aperture, shutter, iso);
+        return new PhotoWatermarkInfo(make, model, focal, aperture, shutter, iso, captured);
     }
 
     static PhotoWatermarkInfo fromFields(String[] fields) {
@@ -29,7 +33,7 @@ record PhotoWatermarkInfo(String make, String model, String focal, String apertu
                 decimal(focal) ? focal + "mm" : focal,
                 decimal(aperture) ? "f/" + aperture : aperture,
                 decimal(shutter) || shutter.matches("[0-9]+/[0-9]+") ? shutter + "s" : shutter,
-                iso.matches("[0-9]+") ? "ISO " + iso : iso);
+                iso.matches("[0-9]+") ? "ISO " + iso : iso, fields.length < 7 ? "" : CaptureStamp.normalize(fields[6]));
     }
 
     String summary(String filename) {
@@ -39,7 +43,7 @@ record PhotoWatermarkInfo(String make, String model, String focal, String apertu
     }
 
     String[] fields() {
-        return new String[]{make, model, focal, aperture, shutter, iso};
+        return new String[]{make, model, focal, aperture, shutter, iso, captured};
     }
 
     String parameters() {

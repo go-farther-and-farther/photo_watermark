@@ -18,6 +18,7 @@ import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -30,11 +31,12 @@ final class AboutPage extends LinearLayout {
     private final EditorAppearance.Palette colors;
 
     // 项目主页地址：点按用浏览器打开，长按复制。
+    private static final String QQ_GROUP = "960527149";
     private static final String PROJECT_URL = "https://github.com/go-farther-and-farther/photo_watermark";
     private static final String PROJECT_INTRO = "开源的照片加水印工具：批量加水印、相机 RAW 显影、调色和拼图。成品保存在系统相册的「照片水印」相册。";
     // 主要功能：名称与说明。
     private static final String[][] FEATURES = {
-            {"水印样式", "9 种，含取色与徕卡参数卡"},
+            {"水印样式", "9 组，可自选主页常用样式"},
             {"RAW 显影", "内置 LibRaw，可按原尺寸导出"},
             {"调色", "光线、颜色混合、颜色分级、曲线"},
             {"拼图", "2–9 张，多种布局与画布比例"},
@@ -42,6 +44,7 @@ final class AboutPage extends LinearLayout {
     };
     // 更新记录：版本与说明，由新到旧。
     private static final String[][] CHANGELOG = {
+            {"1.8.0", "新增胶片、时间印、取色条和拍立得，主页可自选常用样式。全屏调色提供照片预设网格，设置里可快速换色。更新图标，加入 QQ 交流群。"},
             {"1.7.0", "放大单张预览，样式用当前照片展示。新增独立版式工具和全屏看图，批量保存显示张数。文字九宫格和调色滑杆更紧凑。"},
             {"1.6.0", "默认使用石墨暗房配色，预览画布通栏。参数条和纯色边框调整字号与留白，参数卡改用双栏，并按相机匹配字标。"},
             {"1.5.5", "模糊边框保留更多背景轮廓，加入柔和投影，默认按机型匹配品牌字标。"},
@@ -105,16 +108,36 @@ final class AboutPage extends LinearLayout {
 
         heading(content, "应用", 0);
         LinearLayout app = card(content);
-        app.setPadding(dp(16), dp(12), dp(16), dp(14));
+        app.setPadding(dp(16), dp(12), dp(16), dp(2));
+        LinearLayout brand = row();
+        ImageView icon = new ImageView(context);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        brand.addView(icon, new LayoutParams(dp(50), dp(50)));
+        LinearLayout titleBlock = column();
+        titleBlock.setPadding(dp(12), 0, 0, 0);
+        brand.addView(titleBlock, new LayoutParams(0, -2, 1));
+        app.addView(brand);
         TextView name = text("照片水印", 20, colors.ink);
         name.setTypeface(null, Typeface.BOLD);
-        app.addView(name, new LayoutParams(-1, -2));
+        titleBlock.addView(name, new LayoutParams(-1, -2));
         TextView edition = text("安卓版 " + BuildConfig.VERSION_NAME + " · 支持 Android 10 及以上", 13, colors.muted);
         edition.setPadding(0, dp(3), 0, 0);
-        app.addView(edition, new LayoutParams(-1, -2));
+        titleBlock.addView(edition, new LayoutParams(-1, -2));
         TextView intro = text(PROJECT_INTRO, 14, colors.ink);
-        intro.setPadding(0, dp(10), 0, 0);
+        intro.setPadding(0, dp(10), 0, dp(14));
         app.addView(intro, new LayoutParams(-1, -2));
+
+        divider(app, 0);
+        LinearLayout group = row();
+        group.addView(text("QQ 交流群", 15, colors.ink), new LayoutParams(0, -2, 1));
+        group.addView(text(QQ_GROUP, 15, colors.ink));
+        TextView copy = text("复制", 14, colors.accent);
+        copy.setGravity(Gravity.CENTER);
+        group.addView(copy, new LayoutParams(dp(58), -1));
+        group.setContentDescription("复制 QQ 群号 " + QQ_GROUP);
+        group.setBackground(new RippleDrawable(ColorStateList.valueOf(colors.ripple), null, shape(colors.surface, 8)));
+        group.setOnClickListener(view -> copyText("QQ 群号", QQ_GROUP));
+        app.addView(group, new LayoutParams(-1, dp(48)));
 
         heading(content, "主要功能", 16);
         LinearLayout features = card(content);
@@ -186,9 +209,16 @@ final class AboutPage extends LinearLayout {
 
     // 复制地址到剪贴板并提示，不需要任何权限。
     private void copyAddress() {
+        copyText("项目主页", PROJECT_URL);
+    }
+
+    private void copyText(String label, String value) {
         ClipboardManager clipboard = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-        if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("项目主页", PROJECT_URL));
-        Toast.makeText(getContext(), "已复制地址", Toast.LENGTH_SHORT).show();
+        if (clipboard == null) return;
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value));
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            Toast.makeText(getContext(), "已复制" + label, Toast.LENGTH_SHORT).show();
+        }
     }
 
     // 主要功能一行：名称加粗稍大，说明跟随其后，放不下自动折行。

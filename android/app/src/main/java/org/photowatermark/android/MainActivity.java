@@ -108,9 +108,10 @@ public final class MainActivity extends Activity {
     private final Runnable hideSignatureUndo = this::clearSignatureUndo;
     private String replaceTile;
     private boolean originalPreview;
-    private static final WatermarkRenderer.Style[] STYLE_GROUPS = {WatermarkRenderer.Style.STRIP,
-            WatermarkRenderer.Style.BORDER, WatermarkRenderer.Style.BLUR, WatermarkRenderer.Style.PARAMETER_CARD,
-            WatermarkRenderer.Style.TEXT};
+    private List<WatermarkRenderer.Style> homeStyles = HomeStyles.DEFAULTS;
+    private Button moreStyles;
+    private Button stampDate;
+    private CheckBox dateOnly;
     private static final WatermarkRenderer.Style[] CARD_STYLES = {
             WatermarkRenderer.Style.PARAMETER_CARD, WatermarkRenderer.Style.LEICA_CARD};
     private static final WatermarkRenderer.Style[] OVERLAY_STYLES = {
@@ -215,6 +216,7 @@ public final class MainActivity extends Activity {
     private boolean requestingMediaPermission;
     private LinearLayout fullscreenTonePage;
     private LinearLayout fullscreenToneHost;
+    private FrameLayout toneViewfinder;
     private OverlayPreviewImage fullscreenTonePreview;
     private TextView fullscreenToneMessage;
     private Button fullscreenOriginal;
@@ -449,9 +451,9 @@ public final class MainActivity extends Activity {
         style = readChoice(prefs, "style", WatermarkRenderer.Style.values(), style);
         cardStyle = readChoice(prefs, "card_variant", CARD_STYLES, cardStyle);
         overlayStyle = readChoice(prefs, "overlay_variant", OVERLAY_STYLES, overlayStyle);
-        for (WatermarkRenderer.Style group : STYLE_GROUPS) {
-            if (group == WatermarkRenderer.Style.TEXT) continue;
-            ExportSizing.Frame frame = group.frame;
+        homeStyles = HomeStyles.restore(prefs.getString("home_styles", ""));
+        for (ExportSizing.Frame frame : ExportSizing.Frame.values()) {
+            if (frame == ExportSizing.Frame.OVERLAY) continue;
             WatermarkFrame defaults = WatermarkFrame.defaults(frame);
             watermarkFrames.put(frame, new WatermarkFrame(
                     prefs.getInt("frame_width_" + frame.name(), defaults.width()),
@@ -680,7 +682,11 @@ public final class MainActivity extends Activity {
         photoLabel.setEllipsize(TextUtils.TruncateAt.END);
         photoLabel.setCompoundDrawables(icon(R.drawable.ic_info, colors.ink, 19), null, null, null);
         photoLabel.setCompoundDrawablePadding(dp(8));
-        photoLabel.setOnClickListener(v -> showPhotoDetails());
+        photoLabel.setOnClickListener(v -> {
+            if (!collageMode && style == WatermarkRenderer.Style.STAMP && readWatermarkInfo != null) {
+                editPhotoWatermarkInfo(currentPhotoUri(), readWatermarkInfo);
+            } else showPhotoDetails();
+        });
         photoLabel.setTooltipText("照片详情");
         navigation.addView(photoLabel, new LinearLayout.LayoutParams(0, dp(48), 1));
         expandFilm = filmButton(true);
@@ -754,7 +760,7 @@ public final class MainActivity extends Activity {
         settingsPage = new SettingsPage(this, colors, toneMode,
                 new ExportOptions(performance, resolution, format, jpegQuality, keepExif),
                 device, qualityAuto, this::closeSettings, this::openAbout, this::changeToneMode,
-                this::changeExportOptions, appearance.preset().label, this::openAppearance);
+                this::changeExportOptions, appearance, this::openAppearance, this::applyAppearance);
         settingsPage.setVisibility(View.GONE);
         screen.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
         aboutPage = new AboutPage(this, colors, this::closeAbout);
@@ -907,8 +913,8 @@ public final class MainActivity extends Activity {
     }
 
     private void editPhotoWatermarkInfo(Uri uri, PhotoWatermarkInfo read) {
-        String[] labels = {"相机品牌", "相机型号", "焦距", "光圈", "快门", "ISO"};
-        String[] hints = {"如 Nikon", "如 Z6 III", "如 100mm", "如 f/4", "如 1/125s", "如 ISO 100"};
+        String[] labels = {"相机品牌", "相机型号", "焦距", "光圈", "快门", "ISO", "拍摄时间"};
+        String[] hints = {"如 Nikon", "如 Z6 III", "如 100mm", "如 f/4", "如 1/125s", "如 ISO 100", "如 2008-05-01 14:30"};
         String[] original = read.fields();
         String[] values = photoWatermarkEdits.getOrDefault(uri, read).fields();
         LinearLayout form = new LinearLayout(this);
@@ -945,19 +951,24 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("编辑拍摄信息").setView(scroll)
                 .setNeutralButton("恢复读取值", null)
                 .setNegativeButton("取消", null)
-                .setPositiveButton("应用", (view, which) -> {
-                    for (int i = 0; i < fields.length; i++) values[i] = fields[i].getText().toString();
-                    PhotoWatermarkInfo edited = PhotoWatermarkInfo.fromFields(values);
-                    if (edited.equals(read)) {
-                        photoWatermarkEdits.remove(uri);
-                    } else {
-                        photoWatermarkEdits.put(uri, edited);
-                    }
-                    schedulePreview(false, 0);
-                }).create();
+                .setPositiveButton("应用", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            for (int i = 0; i < fields.length; i++) values[i] = fields[i].getText().toString();
+            PhotoWatermarkInfo edited = PhotoWatermarkInfo.fromFields(values);
+            if (!values[6].isBlank() && edited.captured().isEmpty()) {
+                fields[6].setError("请填写有效的日期，可带时分，如 2008-05-01 14:30");
+                fields[6].requestFocus();
+                return;
+            }
+            if (edited.equals(read)) photoWatermarkEdits.remove(uri);
+            else photoWatermarkEdits.put(uri, edited);
+            dialog.dismiss();
+            schedulePreview(false, 0);
+        }));
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        form.requestFocus();
+        if (style == WatermarkRenderer.Style.STAMP) fields[6].requestFocus();
+        else form.requestFocus();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             for (int i = 0; i < fields.length; i++) fields[i].setText(original[i]);
@@ -1697,7 +1708,7 @@ public final class MainActivity extends Activity {
             return;
         }
         HorizontalScrollView strip = showingStyle ? styleStrip : templateStrip;
-        View card = showingStyle ? styleCards.get(style.group()) : templateCards.get(collageTemplate);
+        View card = showingStyle ? styleCards.getOrDefault(style.group(), moreStyles) : templateCards.get(collageTemplate);
         strip.post(() -> {
             if (!strip.isShown() || !card.isSelected() || strip.getWidth() == 0) {
                 return;
@@ -1710,45 +1721,62 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private Button styleButton(WatermarkRenderer.Style option, boolean library) {
+        String label = option == null ? "更多" : option.shortLabel();
+        Button card = chipButton(label, library ? 14 : 13);
+        card.setPadding(dp(2), 0, dp(2), 0);
+        card.setBackground(ripple(0, 0, 10));
+        card.setTextColor(new ColorStateList(new int[][]{new int[]{android.R.attr.state_selected}, new int[]{}},
+                new int[]{colors.accent, colors.muted}));
+        int width = getResources().getConfiguration().screenWidthDp;
+        int tile = library ? Math.min(122, (width - 30) / 3 - 4) : Math.min(72, (width - 20) / 5 - 4);
+        WatermarkStyleGlyph glyph = new WatermarkStyleGlyph(colors.accent, dp(Math.max(50, tile)));
+        card.setCompoundDrawables(null, glyph, null, null);
+        card.setCompoundDrawablePadding(dp(5));
+        if (option != null) {
+            card.setContentDescription("水印样式：" + (option == WatermarkRenderer.Style.STRIP ? "底部参数条"
+                    : option == WatermarkRenderer.Style.BORDER ? "纯色边框" : label));
+            glyph.update(styleForGroup(option), darkFrame, style.group() == option, styleTile);
+            card.setOnClickListener(v -> chooseStyle(option));
+        }
+        return card;
+    }
+
+    private void chooseStyle(WatermarkRenderer.Style option) {
+        style = styleForGroup(option);
+        updateSelectionControls();
+        revealActiveCard();
+        schedulePreview(false, 0);
+    }
+
+    private void buildStyleStrip() {
+        styleStrip.removeAllViews();
+        styleCards.clear();
+        LinearLayout cards = row();
+        for (WatermarkRenderer.Style option : homeStyles) {
+            Button card = styleButton(option, false);
+            cards.addView(card, new LinearLayout.LayoutParams(dp(56), dp(101), 1));
+            styleCards.put(option, card);
+        }
+        moreStyles = styleButton(null, false);
+        moreStyles.setContentDescription("更多水印样式");
+        moreStyles.setOnClickListener(v -> new StyleLibrary(this, colors, homeStyles, style.group(),
+                option -> styleButton(option, true), this::chooseStyle, saved -> {
+                    homeStyles = saved;
+                    getPreferences(MODE_PRIVATE).edit().putString("home_styles", HomeStyles.save(saved)).apply();
+                    buildStyleStrip();
+                    updateSelectionControls();
+                }));
+        cards.addView(moreStyles, new LinearLayout.LayoutParams(dp(56), dp(101), 1));
+        styleStrip.addView(cards, new HorizontalScrollView.LayoutParams(-2, -1));
+    }
+
     private void addWatermarkOptions(LinearLayout panels, String savedSignature) {
         LinearLayout stylePanel = toolPanel(panels, EditorTool.STYLE);
         styleStrip = horizontalStrip();
         styleStrip.setFillViewport(true);
         styleStrip.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> revealActiveCard());
-        LinearLayout cards = row();
-        for (WatermarkRenderer.Style option : STYLE_GROUPS) {
-            String label = switch (option) {
-                case STRIP -> "底部参数条";
-                case PARAMETER_CARD -> "参数卡";
-                case TEXT -> "无边框";
-                default -> option.label;
-            };
-            String shortLabel = switch (option) {
-                case STRIP -> "参数条";
-                case BORDER -> "纯色框";
-                case BLUR -> "模糊框";
-                default -> label;
-            };
-            Button card = chipButton(shortLabel, 13);
-            card.setPadding(dp(2), 0, dp(2), 0);
-            card.setContentDescription("水印样式：" + label);
-            card.setBackground(ripple(0, 0, 10));
-            card.setTextColor(new ColorStateList(new int[][]{new int[]{android.R.attr.state_selected}, new int[]{}},
-                    new int[]{colors.accent, colors.muted}));
-            int tile = Math.min(72, (getResources().getConfiguration().screenWidthDp - 20) / 5 - 4);
-            card.setCompoundDrawables(null, new WatermarkStyleGlyph(colors.accent, dp(Math.max(54, tile))), null, null);
-            card.setCompoundDrawablePadding(dp(6));
-            card.setOnClickListener(v -> {
-                style = styleForGroup(option);
-                updateSelectionControls();
-                revealActiveCard();
-                schedulePreview(false);
-            });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(58), dp(101), 1);
-            cards.addView(card, params);
-            styleCards.put(option, card);
-        }
-        styleStrip.addView(cards, new HorizontalScrollView.LayoutParams(-2, -1));
+        buildStyleStrip();
         stylePanel.addView(styleStrip, spaced(dp(101), 0));
 
         LinearLayout framePanel = toolPanel(panels, EditorTool.FRAME);
@@ -1807,6 +1835,21 @@ public final class MainActivity extends Activity {
                     updateSelectionControls();
                 });
         framePanel.addView(frameOverlay, spaced(dp(48), 12));
+        stampDate = button("编辑拍摄时间", false, 14);
+        stampDate.setOnClickListener(v -> {
+            if (readWatermarkInfo != null) editPhotoWatermarkInfo(currentPhotoUri(), readWatermarkInfo);
+        });
+        framePanel.addView(stampDate, spaced(dp(48), 12));
+        dateOnly = new CheckBox(this);
+        dateOnly.setText("只印日期，不显示时分");
+        dateOnly.setTextColor(colors.ink);
+        dateOnly.setButtonTintList(ColorStateList.valueOf(colors.accent));
+        dateOnly.setChecked(getPreferences(MODE_PRIVATE).getBoolean("stamp_date_only", false));
+        dateOnly.setOnCheckedChangeListener((v, checked) -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("stamp_date_only", checked).apply();
+            schedulePreview(false, 0);
+        });
+        framePanel.addView(dateOnly, spaced(dp(48), 2));
         addSignature(textPanel, savedSignature);
         addTextOptions(textPanel);
         darkFrameOption = new CheckBox(this);
@@ -1831,8 +1874,37 @@ public final class MainActivity extends Activity {
     }
 
     private void updateStyleGlyph(WatermarkRenderer.Style group) {
-        WatermarkStyleGlyph glyph = (WatermarkStyleGlyph) styleCards.get(group).getCompoundDrawables()[1];
-        glyph.update(styleForGroup(group), darkFrame, style.group() == group, styleTile);
+        Button card = styleCards.getOrDefault(group, moreStyles);
+        boolean active = style.group() == group;
+        if (card == moreStyles && !active) return;
+        WatermarkStyleGlyph glyph = (WatermarkStyleGlyph) card.getCompoundDrawables()[1];
+        glyph.update(styleForGroup(group), darkFrame, active, styleTile);
+    }
+
+    private void updateStyleTiles() {
+        for (WatermarkRenderer.Style group : homeStyles) updateStyleGlyph(group);
+        boolean other = !styleCards.containsKey(style.group());
+        moreStyles.setSelected(other);
+        if (other) updateStyleGlyph(style.group());
+        else ((WatermarkStyleGlyph) moreStyles.getCompoundDrawables()[1]).showGrid(colors.muted, colors.canvas);
+        moreStyles.setText(other ? style.shortLabel() + "  ›" : "更多");
+        moreStyles.setTooltipText(other ? "当前样式为" + style.shortLabel() + "，点按查看更多" : "全部样式与主页设置");
+    }
+
+    private void refreshStampDate() {
+        boolean stamp = !collageMode && style == WatermarkRenderer.Style.STAMP;
+        stampDate.setVisibility(stamp ? View.VISIBLE : View.GONE);
+        dateOnly.setVisibility(stamp ? View.VISIBLE : View.GONE);
+        dateOnly.setEnabled(exportCancellation == null);
+        textContentPicker.setVisibility(stamp ? View.GONE : View.VISIBLE);
+        stampDate.setEnabled(exportCancellation == null && readWatermarkInfo != null);
+        if (!stamp) return;
+        if (readWatermarkInfo == null) {
+            stampDate.setText("编辑拍摄时间");
+            return;
+        }
+        String date = photoWatermarkEdits.getOrDefault(currentPhotoUri(), readWatermarkInfo).captured();
+        stampDate.setText(date.isEmpty() ? "补填拍摄时间" : "拍摄时间   " + date + "   ›");
     }
 
     private static String overlayLabel(WatermarkRenderer.Style option) {
@@ -2072,7 +2144,7 @@ public final class MainActivity extends Activity {
         header.addView(fullscreenReset, new LinearLayout.LayoutParams(dp(60), -1));
         fullscreenTonePage.addView(header, new LinearLayout.LayoutParams(-1, dp(52)));
 
-        FrameLayout viewfinder = new FrameLayout(this);
+        FrameLayout viewfinder = toneViewfinder = new FrameLayout(this);
         viewfinder.setBackgroundColor(colors.viewfinder);
         fullscreenTonePreview = new OverlayPreviewImage();
         fullscreenTonePreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -2090,16 +2162,28 @@ public final class MainActivity extends Activity {
         LinearLayout footer = row();
         footer.setPadding(dp(12), 0, dp(12), 0);
         fullscreenOriginal = originalComparisonButton("按住看原图");
-        footer.addView(fullscreenOriginal, new LinearLayout.LayoutParams(dp(106), dp(44)));
+        footer.setGravity(Gravity.CENTER);
+        fullscreenOriginal.setTextSize(14);
+        fullscreenOriginal.setCompoundDrawables(icon(R.drawable.ic_compare, colors.ink, 18), null, null, null);
+        fullscreenOriginal.setCompoundDrawablePadding(dp(8));
+        fullscreenOriginal.setPadding(dp(16), 0, dp(16), 0);
+        footer.addView(fullscreenOriginal, new LinearLayout.LayoutParams(-2, dp(44)));
         fullscreenTonePage.addView(footer, new LinearLayout.LayoutParams(-1, dp(48)));
-        fullscreenTonePage.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            int height = Math.min(dp(284), (b - t) * 40 / 100);
-            if (viewfinder.getLayoutParams().height != height) {
-                viewfinder.getLayoutParams().height = height;
-                viewfinder.requestLayout();
-            }
-        });
+        fullscreenTonePage.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) ->
+                resizeTonePreview());
         screen.addView(fullscreenTonePage, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void resizeTonePreview() {
+        Bitmap bitmap = fullscreenTonePreview.bitmap;
+        if (originalPreview || bitmap == null || fullscreenTonePage.getHeight() == 0) return;
+        float density = getResources().getDisplayMetrics().density;
+        int height = dp(TonePanelMode.previewHeight(Math.round(fullscreenTonePage.getHeight() / density),
+                Math.round(fullscreenTonePage.getWidth() / density), bitmap.getWidth(), bitmap.getHeight()));
+        if (toneViewfinder.getLayoutParams().height != height) {
+            toneViewfinder.getLayoutParams().height = height;
+            toneViewfinder.requestLayout();
+        }
     }
 
     private void mountTonePanel() {
@@ -2190,6 +2274,7 @@ public final class MainActivity extends Activity {
         if (!fullscreenToneOpen()) return;
         Bitmap bitmap = preview.getDrawable() instanceof BitmapDrawable drawable ? drawable.getBitmap() : null;
         fullscreenTonePreview.show(bitmap, preview.overlay);
+        resizeTonePreview();
         fullscreenToneMessage.setVisibility(bitmap == null ? View.VISIBLE : View.GONE);
     }
 
@@ -2595,8 +2680,10 @@ public final class MainActivity extends Activity {
         for (Map.Entry<WatermarkRenderer.Style, Button> entry : styleCards.entrySet()) {
             entry.getValue().setEnabled(editing);
             entry.getValue().setSelected(entry.getKey() == style.group());
-            updateStyleGlyph(entry.getKey());
         }
+        moreStyles.setEnabled(editing);
+        updateStyleTiles();
+        refreshStampDate();
         boolean customText = !collageMode && style.supportsTextOptions();
         textOptions.setVisibility(customText || !collageMode && style.group() == WatermarkRenderer.Style.TEXT
                 ? View.VISIBLE : View.GONE);
@@ -2619,7 +2706,7 @@ public final class MainActivity extends Activity {
         updateTextOption(overlayVariant, "", "无边框水印", overlayLabel(overlayStyle));
         overlayVariant.setVisibility(overlay ? View.VISIBLE : View.GONE);
         frameTitle.setText(overlay ? "无边框" : style == WatermarkRenderer.Style.STRIP ? "底部参数条" : style.label);
-        frameReset.setVisibility(overlay ? View.GONE : View.VISIBLE);
+        frameReset.setVisibility(style.frame == ExportSizing.Frame.OVERLAY ? View.GONE : View.VISIBLE);
         frameReset.setEnabled(editing);
         overlayVariant.setEnabled(editing);
         WatermarkFrame dimensions = watermarkFrames.get(style.frame);
@@ -2764,7 +2851,10 @@ public final class MainActivity extends Activity {
             photoCaption = "";
             readWatermarkInfo = null;
             styleTile = null;
-            for (WatermarkRenderer.Style group : STYLE_GROUPS) updateStyleGlyph(group);
+            refreshStampDate();
+            tonePanel.setSample(null);
+            tonePanel.setHistogram(null, 0, 0);
+            updateStyleTiles();
         }
         if (!canPreview()) {
             preview.show(null, null, null);
@@ -2843,7 +2933,7 @@ public final class MainActivity extends Activity {
                         currentStyle, userText, color, text);
                 PhotoLibrary.Metadata metadata = cachedPhoto.metadata();
                 PhotoWatermarkInfo read = PhotoWatermarkInfo.fromReadValues(
-                        metadata.make(), metadata.model(), metadata.parameters());
+                        metadata.make(), metadata.model(), metadata.parameters(), metadata.captured());
                 String caption = getString(R.string.photo_label, position, cachedName);
                 String summary = read.summary(cachedName);
                 String details = PhotoExif.previewNote(cachedPhoto.metadata().model(), cachedPhoto.metadata().parameters());
@@ -2854,7 +2944,8 @@ public final class MainActivity extends Activity {
                     details = details.isEmpty() ? rawInfo : rawInfo + "\n" + details;
                 }
                 if (cachedStyleTile == null) cachedStyleTile = WatermarkStyleGlyph.thumbnail(cachedPhoto.bitmap());
-                publishPreview(revision, image, new PreviewDetails(caption, summary, details, read, cachedStyleTile), null);
+                publishPreview(revision, image, new PreviewDetails(caption, summary, details, read), null,
+                        cachedStyleTile, cachedPhoto.bitmap().getWidth(), cachedPhoto.bitmap().getHeight());
             } catch (OutOfMemoryError error) {
                 showPreviewError(revision, "可用内存不足，无法生成预览");
             } catch (PhotoLibrary.UnreadableRawException | IllegalArgumentException error) {
@@ -2879,8 +2970,9 @@ public final class MainActivity extends Activity {
 
     private WatermarkRenderer.TextOptions currentTextOptions(SignaturePlacement.Location location) {
         return new WatermarkRenderer.TextOptions(location.position(), textOpacity, darkFrame, textScale,
-                textContent, textFont, textInk, cardOptions, location.pointOrDefault(), location.onPhotoWithFrame(),
-                frameSizeFor(style));
+                style == WatermarkRenderer.Style.STAMP ? WatermarkText.Content.DEFAULT : textContent,
+                textFont, textInk, cardOptions, location.pointOrDefault(), location.onPhotoWithFrame(),
+                frameSizeFor(style), dateOnly.isChecked());
     }
 
     private ExportSizing.FrameSize frameSizeFor(WatermarkRenderer.Style forStyle) {
@@ -2913,7 +3005,9 @@ public final class MainActivity extends Activity {
             try {
                 Bitmap image = CollageRenderer.render(getContentResolver(), photos, edit, collagePreviewTiles,
                         () -> revision != previewRevision);
-                publishPreview(revision, new WatermarkRenderer.Preview(image, null), null, edit.layout());
+                Bitmap sample = WatermarkStyleGlyph.thumbnail(collagePreviewTiles.get(photos.get(0)).bitmap());
+                publishPreview(revision, new WatermarkRenderer.Preview(image, null), null, edit.layout(),
+                        sample, image.getWidth(), image.getHeight());
             } catch (CancellationException ignored) {
                 // 用户已更换照片、签名、模式或顺序，等最新的预览任务。
             } catch (IOException error) {
@@ -2927,10 +3021,10 @@ public final class MainActivity extends Activity {
         worker.execute(previewTask);
     }
 
-    private record PreviewDetails(String caption, String summary, String details, PhotoWatermarkInfo readInfo, Bitmap tile) {}
+    private record PreviewDetails(String caption, String summary, String details, PhotoWatermarkInfo readInfo) {}
 
     private void publishPreview(int revision, WatermarkRenderer.Preview image, PreviewDetails info,
-                                CollageLayout collageLayout) {
+                                CollageLayout collageLayout, Bitmap sample, int sourceWidth, int sourceHeight) {
         runOnUiThread(() -> {
             if (isDestroyed() || isFinishing() || revision != previewRevision) {
                 image.bitmap().recycle();
@@ -2939,14 +3033,20 @@ public final class MainActivity extends Activity {
             preview.show(image.bitmap(), image.overlay(), collageLayout);
             syncFullscreenPreview();
             previewMessage.setVisibility(View.GONE);
+            tonePanel.setSample(sample);
+            int side = (image.bitmap().getWidth() - sourceWidth) / 2;
+            tonePanel.setHistogram(image.bitmap(), side, image.bitmap().getHeight() - side - sourceHeight);
             if (info != null) {
                 photoCaption = info.caption();
                 photoDetails = info.details();
                 readWatermarkInfo = info.readInfo();
-                photoLabel.setText(info.summary());
-                if (styleTile != info.tile()) {
-                    styleTile = info.tile();
-                    for (WatermarkRenderer.Style group : STYLE_GROUPS) updateStyleGlyph(group);
+                refreshStampDate();
+                boolean missingTime = style == WatermarkRenderer.Style.STAMP
+                        && photoWatermarkEdits.getOrDefault(currentPhotoUri(), readWatermarkInfo).captured().isEmpty();
+                photoLabel.setText(missingTime ? "缺拍摄时间 · 点此补填" : info.summary());
+                if (styleTile != sample) {
+                    styleTile = sample;
+                    updateStyleTiles();
                 }
             }
         });
@@ -2959,6 +3059,8 @@ public final class MainActivity extends Activity {
                 syncFullscreenPreview();
                 photoDetails = "";
                 readWatermarkInfo = null;
+                refreshStampDate();
+                tonePanel.setHistogram(null, 0, 0);
                 previewMessage.setText(message);
                 previewMessage.setVisibility(View.VISIBLE);
             }

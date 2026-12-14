@@ -14,7 +14,8 @@ record ColorAdjustments(Preset preset, int strength, int brightness, int contras
         VINTAGE("复古暖调", 1.09f, 1.025f, .84f, .62f, .87f),
         CINEMA("电影冷调", .93f, 1.025f, 1.08f, .82f, 1.17f),
         DRAMATIC_MONO("高反差黑白", 1f, 1f, 1f, 0f, 1.32f),
-        MUTED("低饱和", 1f, 1f, 1f, .47f, .96f);
+        MUTED("低饱和", 1f, 1f, 1f, .47f, .96f),
+        CLEAR("清透", 1.025f, 1.065f, 1.08f, 1.05f, 1.065f);
 
         final String label;
         final float red;

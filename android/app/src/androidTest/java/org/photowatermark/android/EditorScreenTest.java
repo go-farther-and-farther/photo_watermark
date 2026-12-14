@@ -49,6 +49,8 @@ public class EditorScreenTest {
                 ExportOptions.DEFAULT, Map.of());
         input.recycle();
         SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        String previousHome = prefs.getString("home_styles", null);
+        prefs.edit().remove("home_styles").commit();
         String previousStyle = prefs.getString("style", null);
         boolean previousMode = prefs.getBoolean("collage", false);
         MainActivity editor = (MainActivity) instrumentation.startActivitySync(editingIntent(context)
@@ -60,11 +62,18 @@ public class EditorScreenTest {
             int height = canvas.getHeight();
             assertTrue(height > 0);
             assertFalse(control(root, "已选照片").isShown());
-            for (String label : List.of("底部参数条", "纯色边框", "模糊边框", "参数卡", "无边框")) {
+            for (String label : List.of("底部参数条", "纯色边框", "参数卡", "无边框")) {
                 instrumentation.runOnMainSync(() -> control(root, "水印样式：" + label).performClick());
                 instrumentation.waitForIdleSync();
                 assertEquals(label, height, canvas.getHeight());
             }
+            instrumentation.runOnMainSync(() -> control(root, "更多水印样式").performClick());
+            chooseDialogItem(instrumentation, "柔焦框");
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(control(root, "更多水印样式").isSelected());
+                assertEquals(height, canvas.getHeight());
+                control(root, "水印样式：无边框").performClick();
+            });
             long deadline = SystemClock.uptimeMillis() + 5000;
             while (canvas.getDrawable() == null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
             instrumentation.runOnMainSync(() -> {
@@ -79,7 +88,8 @@ public class EditorScreenTest {
         } finally {
             instrumentation.runOnMainSync(editor::finish);
             instrumentation.waitForIdleSync();
-            prefs.edit().putString("style", previousStyle).putBoolean("collage", previousMode).commit();
+            prefs.edit().putString("home_styles", previousHome).putString("style", previousStyle)
+                    .putBoolean("collage", previousMode).commit();
             resolver.delete(source, null, null);
         }
     }
@@ -312,6 +322,11 @@ public class EditorScreenTest {
             instrumentation.runOnMainSync(() -> {
                 editor.onBackPressed();
                 assertTrue(control(root, "调色预览").isShown());
+                option(root, "预设").performClick();
+                assertTrue(option(root, "清透").isShown());
+                assertTrue(option(root, "清透").performClick());
+                assertTrue(option(root, "清透").isSelected());
+                control(root, "撤销调色").performClick();
                 editor.onBackPressed();
                 assertFalse(control(root, "调色预览").isShown());
                 assertTrue(control(root, "照片水印预览").isShown());

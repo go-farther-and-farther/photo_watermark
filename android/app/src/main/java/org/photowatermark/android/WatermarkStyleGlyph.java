@@ -8,6 +8,7 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 
 final class WatermarkStyleGlyph extends Drawable {
@@ -19,6 +20,23 @@ final class WatermarkStyleGlyph extends Drawable {
     private boolean dark;
     private boolean selected;
     private Bitmap tile;
+    private int gridInk;
+    private int gridPaper;
+    private int[] swatches;
+
+    void setSelected(boolean selected) {
+        this.selected = selected;
+        invalidateSelf();
+    }
+
+    void showGrid(int ink, int paper) {
+        style = null;
+        tile = null;
+        selected = false;
+        gridInk = ink;
+        gridPaper = paper;
+        invalidateSelf();
+    }
 
     WatermarkStyleGlyph(int accent, int size) {
         this.accent = accent;
@@ -31,10 +49,12 @@ final class WatermarkStyleGlyph extends Drawable {
         this.dark = dark;
         this.selected = selected;
         this.tile = tile;
+        swatches = style == WatermarkRenderer.Style.PALETTE && tile != null
+                ? WatermarkRenderer.samplePalette(tile, 0, tile.getWidth(), tile.getHeight()) : null;
         invalidateSelf();
     }
 
-    // 给五种样式共用一份小图，和可回收的预览解码缓存分开。
+    // 所有样式共用一份小图，和可回收的预览解码缓存分开。
     static Bitmap thumbnail(Bitmap source) {
         int edge = Math.min(source.getWidth(), source.getHeight());
         int x = (source.getWidth() - edge) / 2;
@@ -46,7 +66,6 @@ final class WatermarkStyleGlyph extends Drawable {
     }
 
     @Override public void draw(Canvas canvas) {
-        if (style == null) return;
         Rect bounds = getBounds();
         int save = canvas.save();
         canvas.translate(bounds.left, bounds.top);
@@ -62,15 +81,62 @@ final class WatermarkStyleGlyph extends Drawable {
         clip.reset();
         clip.addRoundRect(0, 0, 62, 62, 5, 5, Path.Direction.CW);
         canvas.clipPath(clip);
+        if (style == null) {
+            canvas.drawColor(gridPaper);
+            paint.setColor(gridInk);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.6f);
+            for (int i = 0; i < 4; i++) {
+                int x = 20 + i % 2 * 13, y = 20 + i / 2 * 13;
+                canvas.drawRoundRect(x, y, x + 9, y + 9, 1.8f, 1.8f, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            canvas.restoreToCount(save);
+            return;
+        }
         boolean black = style == WatermarkRenderer.Style.BORDER && dark;
         int ink = black ? 0xffffffff : 0xff262629;
         canvas.drawColor(black ? 0xff323236 : 0xfffafafa);
         switch (style) {
-            case STRIP, BORDER -> {
-                int side = style == WatermarkRenderer.Style.STRIP ? 0 : 5;
-                photo(canvas, side, side, 62 - side, side == 0 ? 54 : 50);
-                mark(canvas, 5, 56, 14, ink);
-                mark(canvas, 34, 56, 23, ink);
+            case STRIP -> {
+                photo(canvas, 2, 2, 60, 53);
+                mark(canvas, 4, 56, 15, ink);
+                mark(canvas, 32, 56, 26, ink);
+            }
+            case BORDER, INSTANT -> {
+                boolean instant = style == WatermarkRenderer.Style.INSTANT;
+                if (instant) canvas.drawColor(0xfffff4e0);
+                photo(canvas, 4, 4, 58, instant ? 44 : 49);
+                if (instant) {
+                    paint.setColor(ink);
+                    paint.setTextSize(5.5f);
+                    paint.setTypeface(Typeface.create(Typeface.SERIF, Typeface.ITALIC));
+                    canvas.drawText("Memory", 21, 53, paint);
+                    paint.setTypeface(null);
+                } else mark(canvas, 23, 52, 16, ink);
+                mark(canvas, 17, 56, 28, ink);
+            }
+            case PALETTE -> {
+                photo(canvas, 2, 2, 60, 51);
+                mark(canvas, 5, 55, 16, ink);
+                for (int i = 0; i < 5; i++) {
+                    paint.setColor(swatches == null ? 0xff454545 + i * 0x202020 : swatches[i]);
+                    canvas.drawCircle(33 + i * 5.6f, 56, 2.3f, paint);
+                }
+            }
+            case STAMP -> {
+                photo(canvas, 0, 0, 62, 62);
+                StampDigits.draw(canvas, "'98 08 26", 31, 52, 4.8f, 0xffffa647);
+            }
+            case FILM -> {
+                canvas.drawColor(0xff171512);
+                photo(canvas, 4, 6, 58, 52);
+                paint.setColor(0xffded6c5);
+                for (int x = 2; x < 62; x += 6) {
+                    canvas.drawRoundRect(x, 2, x + 3, 4, .4f, .4f, paint);
+                    canvas.drawRoundRect(x, 58, x + 3, 60, .4f, .4f, paint);
+                }
+                mark(canvas, 20, 54, 22, 0xffffba61);
             }
             case BLUR -> {
                 photo(canvas, 0, 0, 62, 62);

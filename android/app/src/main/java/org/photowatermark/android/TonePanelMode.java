@@ -16,6 +16,14 @@ enum TonePanelMode {
         return EXPANDABLE;
     }
 
+    // 全屏保留至少一组完整工具的空间，竖图用掉余量，横图尽量按原比例贴合。
+    static int previewHeight(int viewport, int width, int imageWidth, int imageHeight) {
+        int min = Math.max(viewport * 32 / 100, viewport - 560);
+        int max = Math.max(min, Math.min(viewport * 51 / 100, viewport - 475));
+        int natural = imageWidth > 0 ? Math.round((float) width * imageHeight / imageWidth) : min;
+        return Math.min(max, Math.max(min, natural));
+    }
+
     int height(boolean expanded, int viewport, int available) {
         int preferred = switch (this) {
             case PINNED -> Math.min(232, viewport * 45 / 100);
