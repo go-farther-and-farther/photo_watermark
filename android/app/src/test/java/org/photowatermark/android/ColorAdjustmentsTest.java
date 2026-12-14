@@ -76,7 +76,7 @@ public class ColorAdjustmentsTest {
         for (ColorAdjustments.Preset preset : new ColorAdjustments.Preset[]{
                 ColorAdjustments.Preset.PORTRAIT, ColorAdjustments.Preset.VINTAGE,
                 ColorAdjustments.Preset.CINEMA, ColorAdjustments.Preset.DRAMATIC_MONO,
-                ColorAdjustments.Preset.MUTED}) {
+                ColorAdjustments.Preset.MUTED, ColorAdjustments.Preset.CLEAR}) {
             assertNull(new ColorAdjustments(preset, 0, 0).matrix());
             float[] matrix = new ColorAdjustments(preset, 100, 0).matrix();
             assertTrue(looks.add(Arrays.toString(matrix)));

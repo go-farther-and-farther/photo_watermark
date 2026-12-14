@@ -6,6 +6,8 @@
 
 <p>自动读取拍摄参数，给照片加边框和签名。选图、预览、批量出片，整个过程都在本机完成。</p>
 
+<p>QQ 交流群 <strong>960527149</strong></p>
+
 <p>
   <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/latest"><strong>下载 Windows 版</strong></a>
   &nbsp;·&nbsp;

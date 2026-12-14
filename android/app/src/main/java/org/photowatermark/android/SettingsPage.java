@@ -45,7 +45,8 @@ final class SettingsPage extends LinearLayout {
 
     SettingsPage(Context context, EditorAppearance.Palette colors, TonePanelMode mode, ExportOptions options, DeviceCapability device,
                  boolean qualityAuto, Runnable onBack, Runnable onAbout, Consumer<TonePanelMode> modeChanged,
-                 Consumer<ExportOptions> exportChanged, String themeName, Runnable onAppearance) {
+                 Consumer<ExportOptions> exportChanged, EditorAppearance theme, Runnable onAppearance,
+                 Consumer<EditorAppearance> applyTheme) {
         super(context);
         this.colors = colors;
         this.mode = mode;
@@ -85,7 +86,34 @@ final class SettingsPage extends LinearLayout {
 
         heading(content, "外观", 0);
         LinearLayout appearance = card(content);
-        choice(appearance, "界面配色", false, onAppearance).value().setText(themeName);
+        choice(appearance, "界面配色", false, onAppearance).value().setText(theme.preset().label);
+        LinearLayout swatches = row();
+        swatches.setPadding(dp(10), 0, dp(10), dp(8));
+        for (EditorAppearance.Preset preset : EditorAppearance.Preset.values()) {
+            if (preset == EditorAppearance.Preset.CUSTOM) continue;
+            EditorAppearance next = new EditorAppearance(preset, theme.custom());
+            Button swatch = new Button(context);
+            swatch.setMinWidth(0);
+            swatch.setMinimumWidth(0);
+            swatch.setPadding(0, 0, 0, 0);
+            swatch.setContentDescription("切换到" + preset.label + "配色");
+            swatch.setSelected(theme.preset() == preset);
+            swatch.setTooltipText(preset.label);
+            swatch.setBackgroundColor(0);
+            int color = next.palette().dark ? preset.colors.accent() : preset.colors.background();
+            GradientDrawable dot = shape(color, 14);
+            dot.setStroke(dp(1), colors.border);
+            GradientDrawable ring = shape(0, 18);
+            if (swatch.isSelected()) ring.setStroke(dp(2), colors.accent);
+            android.graphics.drawable.LayerDrawable sample = new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[]{ring, dot});
+            sample.setLayerInset(1, dp(4), dp(4), dp(4), dp(4));
+            sample.setBounds(0, 0, dp(36), dp(36));
+            swatch.setCompoundDrawables(null, sample, null, null);
+            swatch.setOnClickListener(v -> applyTheme.accept(next));
+            swatches.addView(swatch, new LayoutParams(0, dp(44), 1));
+        }
+        appearance.addView(swatches, new LayoutParams(-1, -2));
 
         heading(content, "编辑", 14);
         LinearLayout editing = card(content);

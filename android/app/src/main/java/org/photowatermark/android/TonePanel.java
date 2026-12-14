@@ -3,6 +3,7 @@ package org.photowatermark.android;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -69,6 +70,15 @@ final class TonePanel extends LinearLayout {
     private final EnumMap<ToneControl.Grade, Button> gradeButtons = new EnumMap<>(ToneControl.Grade.class);
     private final EnumMap<ToneControl.Grade, LinearLayout> gradeSliders = new EnumMap<>(ToneControl.Grade.class);
     private final EnumMap<ColorAdjustments.Preset, Button> presetButtons = new EnumMap<>(ColorAdjustments.Preset.class);
+    private final EnumMap<ColorAdjustments.Preset, ToneSample> samples = new EnumMap<>(ColorAdjustments.Preset.class);
+    private final LinearLayout presetGrid;
+    private final LinearLayout presetStrip;
+    private final HorizontalScrollView presetScroller;
+    private final ToneHistogram histogram;
+    private Bitmap tile;
+    private TonePanelMode mode;
+    private boolean grid;
+    private boolean expanded;
     private final ArrayList<View> editable = new ArrayList<>();
     private final FrameLayout handle;
     private final Button reset;
@@ -167,6 +177,10 @@ final class TonePanel extends LinearLayout {
             pages.put(tab, page);
             content.addView(page, new LayoutParams(-1, -2));
         }
+        presetGrid = column();
+        presetStrip = row();
+        presetScroller = horizontal(presetStrip);
+        histogram = new ToneHistogram(context, colors.dark);
         buildPresets();
         buildLight();
         buildColor();
@@ -178,13 +192,17 @@ final class TonePanel extends LinearLayout {
     }
 
     void setMode(TonePanelMode mode) {
+        this.mode = mode;
         int expandable = mode == TonePanelMode.EXPANDABLE ? VISIBLE : GONE;
         handle.setVisibility(expandable);
         expand.setVisibility(expandable);
         reset.setVisibility(mode == TonePanelMode.FULLSCREEN ? GONE : VISIBLE);
+        layoutPresets();
     }
 
     void setExpanded(boolean expanded) {
+        this.expanded = expanded;
+        layoutPresets();
         expand.setRotation(expanded ? 0 : 180);
         expand.setContentDescription(expanded ? "收起调色面板" : "展开调色面板");
     }
@@ -210,7 +228,12 @@ final class TonePanel extends LinearLayout {
     }
 
     void refresh() {
-        presetButtons.forEach((preset, button) -> segmentStyle(button, preset == state.preset()));
+        presetButtons.forEach((preset, button) -> {
+            boolean active = preset == state.preset();
+            button.setSelected(active);
+            button.setTextColor(active ? colors.accent : colors.muted);
+            samples.get(preset).show(tile, active);
+        });
         refreshStrength();
         if (highlight.isChecked() != state.highlightRecovery()) highlight.setChecked(state.highlightRecovery());
         sliders.forEach(this::updateSlider);
@@ -243,22 +266,33 @@ final class TonePanel extends LinearLayout {
                 state.value(grade.hue), state.value(grade.saturation)));
     }
 
+    void setSample(Bitmap bitmap) {
+        tile = bitmap;
+        samples.forEach((preset, sample) -> sample.show(tile, preset == state.preset()));
+    }
+
+    void setHistogram(Bitmap image, int side, int footer) {
+        histogram.show(image, side, footer);
+    }
+
     private void buildPresets() {
         LinearLayout presets = pages.get(ToneControl.Group.PRESET);
-        LinearLayout chips = row();
         for (ColorAdjustments.Preset preset : ColorAdjustments.Preset.values()) {
-            Button button = action(preset.label, 14, () -> {
+            Button button = action(preset.label, 13, () -> {
                 state.preset(preset);
                 refresh();
                 listener.presetChanged();
             });
-            button.setPadding(dp(13), 0, dp(13), 0);
-            LayoutParams params = new LayoutParams(-2, -1);
-            params.rightMargin = dp(5);
-            chips.addView(button, params);
+            ToneSample sample = new ToneSample(preset, colors.accent, getResources().getDisplayMetrics().density);
+            samples.put(preset, sample);
+            button.setCompoundDrawablePadding(dp(3));
+            button.setGravity(Gravity.CENTER);
+            button.setIncludeFontPadding(false);
+            button.setStateListAnimator(null);
             presetButtons.put(preset, button);
         }
-        presets.addView(horizontal(chips), new LayoutParams(-1, dp(40)));
+        presets.addView(presetGrid, new LayoutParams(-1, -2));
+        presets.addView(presetScroller, new LayoutParams(-1, dp(106)));
         strength = addSlider(presets, "色调强度", 100, false, value -> {
             state.strength(value);
             refreshStrength();
@@ -270,12 +304,66 @@ final class TonePanel extends LinearLayout {
         });
     }
 
+    private void layoutPresets() {
+        boolean next = mode == TonePanelMode.FULLSCREEN || mode == TonePanelMode.EXPANDABLE && expanded;
+        if (grid == next && presetButtons.get(ColorAdjustments.Preset.ORIGINAL).getParent() != null) return;
+        grid = next;
+        presetGrid.setVisibility(grid ? VISIBLE : GONE);
+        presetScroller.setVisibility(grid ? GONE : VISIBLE);
+        for (Button button : presetButtons.values()) {
+            if (button.getParent() instanceof LinearLayout parent) parent.removeView(button);
+        }
+        presetGrid.removeAllViews();
+        LinearLayout line = presetStrip;
+        for (ColorAdjustments.Preset preset : ColorAdjustments.Preset.values()) {
+            if (grid && preset.ordinal() % 4 == 0) {
+                line = row();
+                presetGrid.addView(line, new LayoutParams(-1, dp(96)));
+            }
+            line.addView(presetButtons.get(preset), grid ? new LayoutParams(0, -1, 1) : new LayoutParams(dp(86), -1));
+        }
+        if (!grid) presetScroller.post(() -> presetScroller.scrollTo(
+                Math.max(0, presetButtons.get(state.preset()).getLeft() - dp(32)), 0));
+    }
+
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        int width = MeasureSpec.getSize(widthSpec) - dp(32);
+        boolean full = mode == TonePanelMode.FULLSCREEN;
+        int available = MeasureSpec.getSize(heightSpec) - dp(59) - (handle.getVisibility() == VISIBLE ? dp(22) : 0);
+        int rows = Math.max(1, presetGrid.getChildCount());
+        int rowHeight = Math.max(dp(65), Math.min(dp(grid ? 130 : 116), (available - dp(48)) / rows));
+        int imageWidth = grid ? Math.max(dp(40), width / 4 - dp(3)) : dp(82);
+        int imageHeight = rowHeight - dp(30);
+        if (grid) {
+            for (int i = 0; i < rows; i++) presetGrid.getChildAt(i).getLayoutParams().height = rowHeight;
+        } else presetScroller.getLayoutParams().height = rowHeight;
+        samples.forEach((preset, sample) -> {
+            if (sample.getBounds().width() != imageWidth || sample.getBounds().height() != imageHeight) {
+                sample.setBounds(0, 0, imageWidth, imageHeight);
+                presetButtons.get(preset).setCompoundDrawables(null, sample, null, null);
+            }
+        });
+        LinearLayout light = pages.get(ToneControl.Group.LIGHT);
+        int lightHeight = full ? Math.max(dp(39), Math.min(dp(52), available / light.getChildCount())) : dp(46);
+        for (int i = 0; i < light.getChildCount(); i++) {
+            light.getChildAt(i).getLayoutParams().height = lightHeight;
+        }
+        int curveHeight = Math.max(dp(166), available - dp(80));
+        curveEditor.getLayoutParams().height = full ? Math.min(dp(370), curveHeight) : dp(174);
+        int colorHeight = section == ColorSection.BASIC ? dp(223) : dp(219);
+        boolean chart = full && section != ColorSection.GRADE && available >= colorHeight + dp(60);
+        histogram.setVisibility(chart ? VISIBLE : GONE);
+        histogram.getLayoutParams().height = Math.min(dp(190), Math.max(dp(60), available - colorHeight - dp(14)));
+        super.onMeasure(widthSpec, heightSpec);
+    }
+
     private void buildLight() {
         LinearLayout light = pages.get(ToneControl.Group.LIGHT);
         addControls(light, ToneControl.Group.LIGHT.controls());
         highlight = new CheckBox(getContext());
         highlight.setText(R.string.highlight_recovery);
         highlight.setTextColor(colors.ink);
+        highlight.setButtonTintList(ColorStateList.valueOf(colors.accent));
         highlight.setChecked(state.highlightRecovery());
         highlight.setOnCheckedChangeListener((button, checked) -> {
             if (checked != state.highlightRecovery()) {
@@ -302,6 +390,9 @@ final class TonePanel extends LinearLayout {
             sections.put(item, content);
             color.addView(content, new LayoutParams(-1, -2));
         }
+        LayoutParams distribution = new LayoutParams(-1, dp(100));
+        distribution.setMargins(dp(4), dp(5), dp(4), dp(8));
+        color.addView(histogram, distribution);
         addControls(sections.get(ColorSection.BASIC), ToneControl.Group.COLOR.controls());
         buildMix(sections.get(ColorSection.MIX));
         buildGrade(sections.get(ColorSection.GRADE));

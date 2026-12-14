@@ -29,7 +29,11 @@ final class PhotoLibrary {
 
     private PhotoLibrary() {}
 
-    record Metadata(String make, String model, String parameters, Map<String, String> shootingTags) {
+    record Metadata(String make, String model, String parameters, Map<String, String> shootingTags, String captured) {
+        Metadata(String make, String model, String parameters, Map<String, String> shootingTags) {
+            this(make, model, parameters, shootingTags, CaptureStamp.read(shootingTags));
+        }
+
         private static final Metadata EMPTY = new Metadata("", "", "", Collections.emptyMap());
 
         String camera() {
@@ -59,7 +63,7 @@ final class PhotoLibrary {
         Photo withWatermarkInfo(PhotoWatermarkInfo info) {
             if (info == null) return this;
             // 水印使用手填文字，导出仍可沿用原照片的 EXIF。
-            Metadata display = new Metadata(info.make(), info.model(), info.parameters(), metadata.shootingTags());
+            Metadata display = new Metadata(info.make(), info.model(), info.parameters(), metadata.shootingTags(), info.captured());
             return new Photo(bitmap, display, sourcePixels, decodeKind, decodedWidth, decodedHeight, decodeMs, develop);
         }
 

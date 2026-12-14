@@ -14,7 +14,7 @@ public class PhotoWatermarkInfoTest {
         String parameters = WatermarkRules.parameters(100, 0, 1.0 / 125, 100);
         PhotoWatermarkInfo read = PhotoWatermarkInfo.fromReadValues("NIKON", "NIKON Z6_3", parameters);
 
-        assertArrayEquals(new String[]{"NIKON", "NIKON Z6_3", "100mm", "", "1/125s", "ISO 100"},
+        assertArrayEquals(new String[]{"NIKON", "NIKON Z6_3", "100mm", "", "1/125s", "ISO 100", ""},
                 read.fields());
         assertEquals(read, PhotoWatermarkInfo.fromFields(read.fields()));
         assertEquals(parameters, read.parameters());

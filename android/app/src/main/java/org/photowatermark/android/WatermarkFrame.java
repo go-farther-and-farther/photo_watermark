@@ -16,6 +16,9 @@ record WatermarkFrame(int width, int footer) {
             case BORDER -> new WatermarkFrame(4, 10);
             case BLUR -> new WatermarkFrame(8, 15);
             case PARAMETER_CARD -> new WatermarkFrame(0, 15);
+            case FILM -> new WatermarkFrame(7, 12);
+            case PALETTE -> new WatermarkFrame(3, 11);
+            case INSTANT -> new WatermarkFrame(6, 19);
             case OVERLAY -> throw new IllegalArgumentException("无边框样式没有边框设置");
         };
     }
