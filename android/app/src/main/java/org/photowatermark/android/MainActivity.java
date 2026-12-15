@@ -60,6 +60,9 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -85,7 +88,7 @@ import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 public final class MainActivity extends Activity {
-    private static final int PICK_PHOTOS = 1;
+    static final int PICK_PHOTOS = 1;
     private static final int REPLACE_PHOTO = 2;
     static final int APPEND_PHOTOS = 3;
     private static final int PICK_FOLDER_ROOT = 4;
@@ -295,11 +298,17 @@ public final class MainActivity extends Activity {
         updateAppearanceColors();
         renderer = new WatermarkRenderer(getAssets());
         String savedSignature = restorePreferences();
-        toneHistory = new ToneHistory(tone);
         if (saved != null) {
             ArrayList<Uri> restored = restoreSelection(saved);
             if (restored != null) {
                 selected.addAll(restored);
+            }
+            if (!selected.isEmpty() && saved.containsKey("batch_tone")) {
+                try {
+                    tone.restore(ToneState.Snapshot.fromJson(new JSONObject(saved.getString("batch_tone", ""))));
+                } catch (JSONException | IllegalArgumentException ignored) {
+                    // 会话损坏时仍可按原色继续编辑。
+                }
             }
             photoIndex = Math.min(saved.getInt("index"), Math.max(0, selected.size() - 1));
             Bundle watermarkEdits = saved.getBundle("photo_watermark_edits");
@@ -335,13 +344,13 @@ public final class MainActivity extends Activity {
             }
         }
         String importStatus = null;
-        if (saved == null && (Intent.ACTION_SEND.equals(getIntent().getAction())
-                || Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction()))) {
+        if (saved == null && isPhotoShare(getIntent())) {
             boolean limited = PhotoSelection.append(selected, sharedPhotos(getIntent()), MAX_SELECTION);
             collageMode = false;
             if (selected.isEmpty()) importStatus = "没有收到可读取的照片";
             if (limited) importStatus = "已选入前 50 张照片";
         }
+        toneHistory = new ToneHistory(tone);
         buildScreen(savedSignature);
         updateSelectionControls();
         setExportStatus(importStatus != null ? importStatus : "");
@@ -352,6 +361,32 @@ public final class MainActivity extends Activity {
                 openFolderBrowser(request, saved.getBundle("folder_state"));
             }
         }
+    }
+
+    private static boolean isPhotoShare(Intent intent) {
+        return Intent.ACTION_SEND.equals(intent.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (!isPhotoShare(intent)) return;
+        LinkedHashSet<Uri> photos = sharedPhotos(intent);
+        if (photos.isEmpty() || exportCancellation != null) {
+            Toast.makeText(this, photos.isEmpty() ? "没有收到可读取的照片" : "正在保存，请稍后再分享照片",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // 分享方复用已有编辑页时，也按重新选图处理，避免仍显示上一次的照片和调色。
+        setIntent(intent);
+        if (folderImportRequest != 0) closeFolderBrowser();
+        if (aboutPage.isShown()) closeAbout();
+        if (settingsPage.isShown()) closeSettings();
+        if (fullscreenToneOpen()) closeFullscreenTone();
+        if (largePreview.isShown()) closeLargePreview();
+        if (collageMode) modePicker.check(modePicker.getChildAt(0).getId());
+        openTool(EditorTool.STYLE);
+        importPhotos(PICK_PHOTOS, photos);
     }
 
     @SuppressWarnings("deprecation")
@@ -386,6 +421,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         out.putParcelableArrayList("selected", new ArrayList<>(selected));
+        if (!selected.isEmpty()) out.putString("batch_tone", tone.snapshot().toJson().toString());
         Bundle watermarkEdits = new Bundle();
         for (Uri uri : selected) {
             PhotoWatermarkInfo info = photoWatermarkEdits.get(uri);
@@ -496,17 +532,9 @@ public final class MainActivity extends Activity {
             textInk = WatermarkText.Ink.AUTO;
         }
         darkFrame = prefs.getBoolean("dark_frame", false);
-        tone.highlightRecovery(prefs.getBoolean("highlight_recovery", tone.highlightRecovery()));
-        tone.preset(readChoice(prefs, "preset", ColorAdjustments.Preset.values(), tone.preset()));
-        tone.strength(prefs.getInt("strength", tone.strength()));
+        // 旧版本写入的调色参数不再载入，只记住面板偏好。
         toneMode = TonePanelMode.fromSaved(prefs.getString("tone_panel_mode", ""));
         tone.mixBand(readChoice(prefs, "mix_band", ToneControl.Band.values(), tone.mixBand()));
-        Map<String, Integer> savedTone = new HashMap<>();
-        for (ToneControl control : ToneControl.values()) {
-            if (prefs.contains(control.key)) savedTone.put(control.key, prefs.getInt(control.key, control.defaultValue));
-        }
-        tone.restore(savedTone);
-        tone.curves(ToneCurves.fromSaved(prefs.getString("tone_curves", "")));
         cardOptions = new CardOptions(prefs.getInt("card_fields", CardOptions.DEFAULT.fields()),
                 prefs.getString("card_camera", ""),
                 readChoice(prefs, "card_theme", CardOptions.Theme.values(), CardOptions.Theme.AUTO));
@@ -555,12 +583,9 @@ public final class MainActivity extends Activity {
                 .putInt("text_scale", textScale).putString("text_content", textContent.name())
                 .putString("text_font", textFont.name()).putString("text_ink", textInk.name())
                 .putBoolean("dark_frame", darkFrame)
-                .putBoolean("highlight_recovery", tone.highlightRecovery())
                 .putInt("card_fields", cardOptions.fields()).putString("card_camera", cardOptions.manualCamera())
                 .putString("card_theme", cardOptions.theme().name())
-                .putString("preset", tone.preset().name()).putInt("strength", tone.strength())
                 .putString("tone_panel_mode", toneMode.name()).putString("mix_band", tone.mixBand().name())
-                .putString("tone_curves", tone.curves().save())
                 .putString("performance", performance.name()).putString("resolution", resolution.name())
                 .putString("format", format.name()).putInt("jpeg_quality", jpegQuality)
                 .putBoolean("keep_exif", keepExif)
@@ -575,11 +600,6 @@ public final class MainActivity extends Activity {
         } else {
             preferences.remove("custom_text_x").remove("custom_text_y");
         }
-        Map<String, Integer> savedTone = tone.save();
-        for (ToneControl control : ToneControl.values()) {
-            if (!savedTone.containsKey(control.key)) preferences.remove(control.key);
-        }
-        savedTone.forEach(preferences::putInt);
         preferences.apply();
     }
 
@@ -772,6 +792,7 @@ public final class MainActivity extends Activity {
         folderBrowser.setVisibility(View.GONE);
         screen.addView(folderBrowser, new FrameLayout.LayoutParams(-1, -1));
         mountTonePanel();
+        updateToneHistory();
         page.requestFocus();
     }
 
@@ -882,7 +903,6 @@ public final class MainActivity extends Activity {
         openTool(tool == EditorTool.FILTER && toneMode == TonePanelMode.FULLSCREEN ? previousNonToneTool : tool);
         lastNonToneTool = previousNonToneTool;
         tonePanel.restoreNavigation(oldTonePage);
-        updateToneHistory();
         if (expanded) setToneExpanded(true);
         preview.show(image, overlay, layout);
         syncFullscreenPreview();
@@ -1086,9 +1106,8 @@ public final class MainActivity extends Activity {
         signaturePresets.setOnClickListener(v -> {
             dismissSignatureKeyboard();
             clearSignatureUndo();
-            SignaturePresets.open(this, colors, getPreferences(MODE_PRIVATE), new SignaturePresets.Preset(
-                    signature.getText().toString(), currentSignatureLocation(), textScale, textOpacity,
-                    textContent, textFont, textInk), style.hasTextFooter(), this::applySignaturePreset);
+            SignaturePresets.open(this, colors, getPreferences(MODE_PRIVATE), currentSignaturePreset(),
+                    style.hasTextFooter(), this::applySignaturePreset);
         });
         LinearLayout.LayoutParams presetSize = new LinearLayout.LayoutParams(dp(88), -1);
         presetSize.leftMargin = dp(6);
@@ -1139,8 +1158,56 @@ public final class MainActivity extends Activity {
         signatureUndoBar.setVisibility(View.GONE);
     }
 
+    private SignaturePresets.Preset currentSignaturePreset() {
+        return new SignaturePresets.Preset(signature.getText().toString(), currentSignatureLocation(),
+                textScale, textOpacity, textContent, textFont, textInk);
+    }
+
+    private void openWatermarkPresets() {
+        dismissSignatureKeyboard();
+        preview.cancelSignatureDrag();
+        clearSignatureUndo();
+        WatermarkPreset current = new WatermarkPreset(style, watermarkFrames.get(style.frame), darkFrame,
+                dateOnly.isChecked(), cardOptions, currentSignaturePreset(), tone.snapshot());
+        new WatermarkPresetDialog(this, colors, current, selected.size() > 1, this::applyWatermarkPreset);
+    }
+
+    private void applyWatermarkPreset(WatermarkPreset preset) {
+        RawDevelop before = currentDevelop();
+        tone.restore(preset.tone());
+        toneHistory.record();
+        updateToneHistory();
+        if (!before.equals(currentDevelop())) invalidateDevelopCache();
+
+        style = preset.style();
+        if (preset.frame() != null) watermarkFrames.put(style.frame, preset.frame());
+        if (style.isParameterCard()) {
+            cardStyle = style;
+            cardOptions = preset.card();
+            updateTextOption(cardVariant, "版式", "参数卡版式", cardStyle.label);
+        }
+        if (style.group() == WatermarkRenderer.Style.TEXT) overlayStyle = style;
+        if (style == WatermarkRenderer.Style.BORDER) darkFrameOption.setChecked(preset.darkFrame());
+        if (style == WatermarkRenderer.Style.STAMP) dateOnly.setChecked(preset.dateOnly());
+        // 组合方案改变整批的共同位置，逐张指定的例外继续生效。
+        signaturePlacement.set(null, preset.text().location());
+        restoreSignatureText(preset.text());
+        updateSelectionControls();
+        revealActiveCard();
+        savePreferences();
+        schedulePreview(false, 0);
+    }
+
     private void applySignaturePreset(SignaturePresets.Preset preset) {
         signaturePlacement.set(currentPhotoUri(), preset.location());
+        restoreSignatureText(preset);
+        updateTextPositions();
+        updateFontSamples();
+        savePreferences();
+        schedulePreview(false);
+    }
+
+    private void restoreSignatureText(SignaturePresets.Preset preset) {
         textFont = preset.font();
         textInk = preset.ink();
         textContent = preset.content();
@@ -1151,10 +1218,6 @@ public final class MainActivity extends Activity {
         updateTextOption(textInkPicker, "颜色", "文字颜色", textInk.label);
         updateTextOption(textContentPicker, "内容", "文字内容", textContent.label);
         signature.setText(preset.signature());
-        updateTextPositions();
-        updateFontSamples();
-        savePreferences();
-        schedulePreview(false);
     }
 
     private void addTextOptions(LinearLayout panel) {
@@ -1627,7 +1690,12 @@ public final class MainActivity extends Activity {
             tab.setTextColor(new ColorStateList(new int[][]{new int[]{android.R.attr.state_selected}, new int[]{}},
                     new int[]{colors.accent, colors.muted}));
             tab.setCompoundDrawables(null, new EditorGlyph(tool, colors.muted, dp(23)), null, null);
-            tab.setOnClickListener(v -> openTool(tool));
+            if (tool == EditorTool.PRESETS) {
+                tab.setContentDescription("组合方案");
+                tab.setOnClickListener(v -> openWatermarkPresets());
+            } else {
+                tab.setOnClickListener(v -> openTool(tool));
+            }
             toolButtons.put(tool, tab);
         }
         editorDock = dock;
@@ -2066,6 +2134,9 @@ public final class MainActivity extends Activity {
 
     private void updateToneHistory() {
         tonePanel.updateHistory(toneHistory.canUndo(), toneHistory.canRedo());
+        Button tab = toolButtons.get(EditorTool.FILTER);
+        String label = tone.adjusted() ? "已调色" : EditorTool.FILTER.label;
+        if (!label.contentEquals(tab.getText())) tab.setText(label);
     }
 
     private void resetTone() {
@@ -2357,6 +2428,12 @@ public final class MainActivity extends Activity {
         schedulePreview(false, 0);
     }
 
+    private void invalidateDevelopCache() {
+        preview.removeCallbacks(developTask);
+        developDirty = false;
+        worker.execute(this::clearPreviewCaches);
+    }
+
     private RawDevelop currentDevelop() {
         return tone.develop();
     }
@@ -2589,6 +2666,10 @@ public final class MainActivity extends Activity {
         if (photos.isEmpty()) return;
         CollageUndo.State<Uri> snapshot = request == APPEND_PHOTOS ? collageState() : null;
         if (request == PICK_PHOTOS) {
+            toneHistory.startBatch();
+            updateToneHistory();
+            // 即使重新选择同一张 RAW，也要在新预览前丢弃上次的显影结果。
+            invalidateDevelopCache();
             collageUndo.clear();
             selected.clear();
             filmCollapsed = false;

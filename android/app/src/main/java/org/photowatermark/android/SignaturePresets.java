@@ -4,14 +4,11 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.drawable.GradientDrawable;
-import android.text.InputFilter;
 import android.view.Gravity;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -31,6 +28,11 @@ final class SignaturePresets {
 
     static void save(SharedPreferences prefs, String title, Preset preset) throws JSONException {
         JSONObject stored = stored(prefs);
+        stored.put(title, toJson(preset));
+        prefs.edit().putString(KEY, stored.toString()).apply();
+    }
+
+    static JSONObject toJson(Preset preset) throws JSONException {
         JSONObject entry = new JSONObject()
                 .put("signature", preset.signature()).put("position", preset.location().position().name())
                 .put("on_photo_with_frame", preset.location().onPhotoWithFrame())
@@ -38,8 +40,20 @@ final class SignaturePresets {
                 .put("content", preset.content().name()).put("font", preset.font().name()).put("ink", preset.ink().name());
         WatermarkText.Point point = preset.location().point();
         if (point != null) entry.put("x", point.x()).put("y", point.y());
-        stored.put(title, entry);
-        prefs.edit().putString(KEY, stored.toString()).apply();
+        return entry;
+    }
+
+    static Preset fromJson(JSONObject entry) throws JSONException {
+        WatermarkText.Position position = WatermarkText.Position.valueOf(entry.getString("position"));
+        WatermarkText.Point point = entry.has("x") && entry.has("y")
+                ? new WatermarkText.Point((float) entry.getDouble("x"), (float) entry.getDouble("y")) : null;
+        return new Preset(entry.getString("signature"),
+                new SignaturePlacement.Location(position, point, entry.optBoolean("on_photo_with_frame")),
+                Math.max(50, Math.min(160, entry.getInt("scale"))),
+                Math.max(0, Math.min(100, entry.getInt("opacity"))),
+                WatermarkText.Content.valueOf(entry.getString("content")),
+                WatermarkText.Font.fromSaved(entry.getString("font")),
+                WatermarkText.Ink.valueOf(entry.getString("ink")));
     }
 
     static Map<String, Preset> read(SharedPreferences prefs) {
@@ -49,17 +63,7 @@ final class SignaturePresets {
         while (titles.hasNext()) {
             String title = titles.next();
             try {
-                JSONObject entry = stored.getJSONObject(title);
-                WatermarkText.Position position = WatermarkText.Position.valueOf(entry.getString("position"));
-                WatermarkText.Point point = entry.has("x") && entry.has("y")
-                        ? new WatermarkText.Point((float) entry.getDouble("x"), (float) entry.getDouble("y")) : null;
-                presets.put(title, new Preset(entry.getString("signature"),
-                        new SignaturePlacement.Location(position, point, entry.optBoolean("on_photo_with_frame")),
-                        Math.max(50, Math.min(160, entry.getInt("scale"))),
-                        Math.max(0, Math.min(100, entry.getInt("opacity"))),
-                        WatermarkText.Content.valueOf(entry.getString("content")),
-                        WatermarkText.Font.fromSaved(entry.getString("font")),
-                        WatermarkText.Ink.valueOf(entry.getString("ink"))));
+                presets.put(title, fromJson(stored.getJSONObject(title)));
             } catch (JSONException | IllegalArgumentException ignored) {
                 // 单条款式损坏时仍可套用其它款式。
             }
@@ -87,7 +91,8 @@ final class SignaturePresets {
         ScrollView scroll = new ScrollView(context);
         scroll.addView(list);
         AlertDialog dialog = new AlertDialog.Builder(context).setTitle("签名款式").setView(scroll)
-                .setPositiveButton("保存当前款式", (d, which) -> namePreset(context, prefs, current))
+                .setPositiveButton("保存当前款式", (d, which) -> PresetNameDialog.open(context, "签名款式",
+                        presets::containsKey, title -> save(prefs, title, current)))
                 .setNegativeButton("关闭", null).create();
         presets.forEach((title, preset) -> {
             LinearLayout row = new LinearLayout(context);
@@ -121,44 +126,6 @@ final class SignaturePresets {
             row.addView(use, new LinearLayout.LayoutParams(dp(context, 64), dp(context, 48)));
         });
         dialog.show();
-    }
-
-    private static void namePreset(Context context, SharedPreferences prefs, Preset current) {
-        EditText name = new EditText(context);
-        name.setSingleLine();
-        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
-        name.setHint("款式名称");
-        LinearLayout field = new LinearLayout(context);
-        field.setPadding(dp(context, 20), 0, dp(context, 20), 0);
-        field.addView(name, new LinearLayout.LayoutParams(-1, -2));
-        AlertDialog dialog = new AlertDialog.Builder(context).setTitle("保存签名款式").setView(field)
-                .setNegativeButton("取消", null).setPositiveButton("保存", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String title = name.getText().toString().trim();
-            if (title.isEmpty()) {
-                name.setError("请输入款式名称");
-                return;
-            }
-            if (read(prefs).containsKey(title)) {
-                new AlertDialog.Builder(context).setMessage("替换同名款式「" + title + "」？")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("替换", (d, which) -> saveFromDialog(context, prefs, title, current, dialog))
-                        .show();
-                return;
-            }
-            saveFromDialog(context, prefs, title, current, dialog);
-        });
-    }
-
-    private static void saveFromDialog(Context context, SharedPreferences prefs, String title,
-                                       Preset current, AlertDialog dialog) {
-        try {
-            save(prefs, title, current);
-            dialog.dismiss();
-            Toast.makeText(context, "签名款式已保存", Toast.LENGTH_SHORT).show();
-        } catch (JSONException ignored) {
-            Toast.makeText(context, "签名款式保存失败", Toast.LENGTH_SHORT).show();
-        }
     }
 
     private static int dp(Context context, int value) {

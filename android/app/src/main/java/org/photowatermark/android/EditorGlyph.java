@@ -75,6 +75,13 @@ final class EditorGlyph extends Drawable {
                     canvas.drawCircle(x, y, 2.3f, paint);
                 }
             }
+            case PRESETS -> {
+                canvas.drawLine(5, 3, 19, 3, paint);
+                canvas.drawLine(5, 3, 5, 21, paint);
+                canvas.drawLine(19, 3, 19, 21, paint);
+                canvas.drawLine(5, 21, 12, 16, paint);
+                canvas.drawLine(19, 21, 12, 16, paint);
+            }
             case EXPORT -> {
                 canvas.drawCircle(12, 12, 6.5f, paint);
                 canvas.drawCircle(12, 12, 2.5f, paint);

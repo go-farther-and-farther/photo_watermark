@@ -282,6 +282,62 @@ public class EditorScreenTest {
     }
 
     @Test
+    public void oldPreferencesAndPreviousEditsNeverTintNewSelections() {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        Map<String, ?> old = prefs.getAll();
+        prefs.edit().putString("preset", "CINEMA").putInt("temperature", -33).putInt("tint", -23)
+                .putInt("vibrance", -50).putString("tone_panel_mode", "EXPANDABLE")
+                .putString("style", "BORDER").putString("home_styles", "STRIP,BORDER").commit();
+        MainActivity editor = (MainActivity) instrumentation.startActivitySync(editingIntent(context));
+        try {
+            View root = editor.findViewById(android.R.id.content);
+            instrumentation.runOnMainSync(() -> {
+                Button tone = (Button) control(root, "调色工具");
+                assertEquals("调色", tone.getText().toString());
+                assertTrue(control(root, "组合方案").isShown());
+                assertTrue(tone.performClick());
+                assertTrue(option(root, "原色").isSelected());
+                assertTrue(option(root, "冷色").performClick());
+                assertEquals("已调色", tone.getText().toString());
+                Intent photo = new Intent().setData(Uri.parse("content://example.invalid/second"));
+                editor.onActivityResult(MainActivity.PICK_PHOTOS, MainActivity.RESULT_CANCELED, null);
+                editor.onActivityResult(MainActivity.APPEND_PHOTOS, MainActivity.RESULT_OK, photo);
+                assertTrue(option(root, "冷色").isSelected());
+                assertTrue(control(root, "撤销调色").isEnabled());
+                editor.onActivityResult(MainActivity.PICK_PHOTOS, MainActivity.RESULT_OK, photo);
+                assertTrue(option(root, "原色").isSelected());
+                assertEquals("调色", tone.getText().toString());
+                assertFalse(control(root, "撤销调色").isEnabled());
+                assertFalse(control(root, "重做调色").isEnabled());
+                assertTrue(control(root, "水印样式：纯色边框").isSelected());
+                assertTrue(option(root, "冷色").performClick());
+                editor.onNewIntent(new Intent(Intent.ACTION_MAIN));
+                assertEquals("已调色", tone.getText().toString());
+                editor.onNewIntent(editingIntent(context));
+                assertEquals("调色", tone.getText().toString());
+                assertTrue(control(root, "水印样式：纯色边框").isShown());
+                assertFalse(control(root, "撤销调色").isEnabled());
+            });
+        } finally {
+            instrumentation.runOnMainSync(editor::finish);
+            instrumentation.waitForIdleSync();
+            SharedPreferences.Editor restore = prefs.edit();
+            for (String key : List.of("preset", "tone_panel_mode", "style", "home_styles")) {
+                restore.putString(key, (String) old.get(key));
+            }
+            for (String key : List.of("temperature", "tint", "vibrance")) {
+                if (old.get(key) instanceof Integer value) restore.putInt(key, value);
+                else restore.remove(key);
+            }
+            if (old.get("collage") instanceof Boolean value) restore.putBoolean("collage", value);
+            else restore.remove("collage");
+            restore.commit();
+        }
+    }
+
+    @Test
     public void tonePanelMovesBetweenModesAndReturnsToPreviousTool() {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();
@@ -701,7 +757,7 @@ public class EditorScreenTest {
 
     private static void assertOnlyPanel(View root, EditorTool active) {
         for (EditorTool tool : EditorTool.values()) {
-            if (tool == EditorTool.EXPORT) continue;
+            if (tool == EditorTool.EXPORT || tool == EditorTool.PRESETS) continue;
             View panel = root.findViewWithTag(tool);
             assertNotNull(tool.label, panel);
             assertEquals(tool.label, active == tool ? View.VISIBLE : View.GONE, panel.getVisibility());

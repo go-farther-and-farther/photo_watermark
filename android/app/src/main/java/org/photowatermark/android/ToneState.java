@@ -1,5 +1,8 @@
 package org.photowatermark.android;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Map;
@@ -15,7 +18,31 @@ final class ToneState {
     private ToneCurves curves = ToneCurves.NONE;
 
     record Snapshot(ColorAdjustments.Preset preset, int strength, boolean highlightRecovery,
-                    Map<String, Integer> values, ToneCurves curves) {}
+                    Map<String, Integer> values, ToneCurves curves) {
+        // 只随当前选图会话和用户命名的方案保存，不作为下一批的默认值。
+        JSONObject toJson() {
+            return new JSONObject(Map.of("preset", preset.name(), "strength", strength,
+                    "highlight_recovery", highlightRecovery, "controls", values, "curves", curves.save()));
+        }
+
+        static Snapshot fromJson(JSONObject entry) throws JSONException {
+            ToneState state = new ToneState();
+            state.preset(ColorAdjustments.Preset.valueOf(entry.getString("preset")));
+            state.strength(entry.getInt("strength"));
+            state.highlightRecovery(entry.getBoolean("highlight_recovery"));
+            JSONObject controls = entry.getJSONObject("controls");
+            for (ToneControl control : ToneControl.values()) {
+                if (controls.has(control.key)) state.set(control, controls.getInt(control.key));
+            }
+            state.curves(ToneCurves.fromSaved(entry.getString("curves")));
+            return state.snapshot();
+        }
+    }
+
+    boolean adjusted() {
+        return (preset != ColorAdjustments.Preset.ORIGINAL && strength > 0)
+                || !values.isEmpty() || !curves.isNone();
+    }
 
     ColorAdjustments.Preset preset() { return preset; }
     void preset(ColorAdjustments.Preset value) { preset = value; }
