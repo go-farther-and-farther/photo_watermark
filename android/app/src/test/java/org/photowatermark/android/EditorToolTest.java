@@ -10,7 +10,8 @@ public class EditorToolTest {
     public void toolbarsExposeOnlyToolsThatApplyToTheMode() {
         assertArrayEquals(new EditorTool[]{EditorTool.LAYOUT, EditorTool.BORDER, EditorTool.BACKGROUND,
                 EditorTool.ASPECT, EditorTool.TEXT, EditorTool.FILTER}, EditorTool.forMode(true));
-        assertArrayEquals(new EditorTool[]{EditorTool.STYLE, EditorTool.FRAME, EditorTool.TEXT, EditorTool.FILTER},
+        assertArrayEquals(new EditorTool[]{EditorTool.STYLE, EditorTool.FRAME, EditorTool.TEXT, EditorTool.FILTER,
+                        EditorTool.PRESETS},
                 EditorTool.forMode(false));
         assertEquals(EditorTool.LAYOUT, EditorTool.defaultFor(true));
         assertEquals(EditorTool.STYLE, EditorTool.defaultFor(false));

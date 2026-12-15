@@ -6,6 +6,42 @@ import static org.junit.Assert.*;
 import static org.photowatermark.android.ToneControl.*;
 
 public class ToneHistoryTest {
+    @Test public void newBatchRemovesOldColorAndBothHistoryBranches() {
+        ToneState tone = new ToneState();
+        ToneHistory history = new ToneHistory(tone);
+        tone.set(TEMPERATURE, -33);
+        tone.set(TINT, -23);
+        tone.set(VIBRANCE, -50);
+        tone.set(GRADE_SHADOW_HUE, 230);
+        tone.set(GRADE_SHADOW_SAT, 80);
+        tone.set(BLUE_LIGHT, -60);
+        tone.curves(ToneCurves.NONE.with(ToneCurves.Channel.BLUE, ToneCurves.Curve.IDENTITY.insert(60, 171)));
+        tone.highlightRecovery(false);
+        tone.preset(ColorAdjustments.Preset.CINEMA);
+        tone.strength(95);
+        history.record();
+        tone.set(EXPOSURE, -150);
+        history.record();
+        assertTrue(history.undo());
+        assertTrue(history.canRedo());
+        assertTrue(tone.adjusted());
+        history.begin();
+        tone.set(EXPOSURE, -200);
+
+        history.startBatch();
+        assertEquals(ColorAdjustments.DEFAULT, tone.color());
+        assertNull(tone.color().matrix());
+        assertNull(tone.color().toneCurve());
+        assertEquals(new ToneState().develop(), tone.develop());
+        assertFalse(tone.adjusted());
+        assertFalse(history.undo());
+        assertFalse(history.redo());
+        tone.set(TEMPERATURE, 12);
+        history.record();
+        assertTrue(history.undo());
+        assertEquals(ColorAdjustments.DEFAULT, tone.color());
+    }
+
     @Test public void oneDragMakesOneUndoStep() {
         ToneState state = new ToneState();
         ToneHistory history = new ToneHistory(state);

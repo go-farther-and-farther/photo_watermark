@@ -2,7 +2,7 @@ package org.photowatermark.android;
 
 enum EditorTool {
     STYLE("样式"), FRAME("版式"), LAYOUT("布局"), BORDER("边框"), BACKGROUND("背景"),
-    ASPECT("比例"), TEXT("文字"), FILTER("调色"), EXPORT("导出设置");
+    ASPECT("比例"), TEXT("文字"), FILTER("调色"), PRESETS("方案"), EXPORT("导出设置");
 
     final String label;
 
@@ -12,7 +12,7 @@ enum EditorTool {
 
     static EditorTool[] forMode(boolean collage) {
         return collage ? new EditorTool[]{LAYOUT, BORDER, BACKGROUND, ASPECT, TEXT, FILTER}
-                : new EditorTool[]{STYLE, FRAME, TEXT, FILTER};
+                : new EditorTool[]{STYLE, FRAME, TEXT, FILTER, PRESETS};
     }
 
     static EditorTool defaultFor(boolean collage) {
@@ -22,7 +22,7 @@ enum EditorTool {
     EditorTool inMode(boolean collage) {
         return switch (this) {
             case TEXT, FILTER, EXPORT -> this;
-            case STYLE, FRAME -> collage ? LAYOUT : this;
+            case STYLE, FRAME, PRESETS -> collage ? LAYOUT : this;
             case LAYOUT, BORDER, BACKGROUND, ASPECT -> collage ? this : STYLE;
         };
     }

@@ -43,6 +43,36 @@ public class CreativeExportTest {
         }
     }
 
+    @Test public void newBatchKeepsEveryPixelInsideTheWhiteBorderInPreviewAndExport() {
+        Bitmap input = Bitmap.createBitmap(256, 384, Bitmap.Config.ARGB_8888);
+        int[] colors = new int[input.getWidth() * input.getHeight()];
+        for (int i = 0; i < colors.length; i++) colors[i] = Color.rgb(i % 256, i / 384, (i * 89) % 256);
+        input.setPixels(colors, 0, 256, 0, 0, 256, 384);
+        ToneState tone = new ToneState();
+        ToneHistory history = new ToneHistory(tone);
+        tone.set(ToneControl.TEMPERATURE, -33);
+        tone.set(ToneControl.TINT, -23);
+        tone.set(ToneControl.VIBRANCE, -50);
+        history.record();
+        var style = WatermarkRenderer.Style.BORDER;
+        int side = style.frame.side(256);
+        try (var photo = new PhotoLibrary.Photo(input, new PhotoLibrary.Metadata("", "", "", Map.of()),
+                colors.length)) {
+            Bitmap tinted = renderer.render(photo, style, "", tone.color(), options);
+            int[] pixels = new int[colors.length];
+            tinted.getPixels(pixels, 0, 256, side, side, 256, 384);
+            assertFalse(java.util.Arrays.equals(colors, pixels));
+            tinted.recycle();
+            history.startBatch();
+            for (Bitmap result : List.of(renderer.renderPreview(photo, style, "", tone.color(), options).bitmap(),
+                    renderer.render(photo, style, "", tone.color(), options, true))) {
+                result.getPixels(pixels, 0, 256, side, side, 256, 384);
+                assertArrayEquals(colors, pixels);
+                result.recycle();
+            }
+        }
+    }
+
     @Test public void newFramesLeaveThePhotoIntactAndRenderTheExpectedMargins() {
         Bitmap input = Bitmap.createBitmap(600, 800, Bitmap.Config.ARGB_8888);
         input.eraseColor(Color.BLUE);

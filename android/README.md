@@ -20,6 +20,14 @@ QQ 交流群 **960527149**，打开「设置 → 项目介绍」可点按复制�
 
 ## 编辑
 
+### 1.9.0 本地调试版
+
+- 首次选图、重新选图和从其他应用分享进入时，调色从原色开始，保留上次的水印设置。追加照片、切换缩略图和替换拼图中的一格会沿用本批调色。底栏出现「已调色」时，点进去可撤销或重置。
+- 水印页点「方案 → 保存当前调色和水印」即可命名保存。下次选好照片后，点「方案」里的「套用」恢复相框、版式、文字和调色。可保存多套，同名替换和删除都需要确认。
+- 组合方案作用于整批，保留逐张指定的签名位置。方案只存本机，不带照片、逐张手填的拍摄信息或导出设置。
+
+### 编辑工具
+
 - 设置页的七个色点可以直接切换石墨、夜蓝、松绿、珊瑚、鸢尾、暖砂和雾紫。点「界面配色」可预览或自定义界面底色、强调色与照片画布。升级沿用手动选择的配色。换色时保留当前照片和调色设置，成片颜色不受影响。
 - 空画布提供「从相册选择」「照片浏览」「文件 / RAW」三个入口。选好一张拼图素材后从这里继续追加即可。顶部切换水印和拼图，右上角打开设置、追加或重新选图、保存。保存按钮显示本次批量导出的张数。
 - 单张编辑隐藏缩略图。选多张时点击缩略图切换，点右侧的张数可收起胶片条，再点照片信息栏中的张数展开。点画布下方的机型或文件名可查看详情，按住「原图」对照，点右侧的全屏图标放大预览，轻触或返回可继续编辑。
@@ -67,7 +75,7 @@ QQ 交流群 **960527149**，打开「设置 → 项目介绍」可点按复制�
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_1.8.0.apk`。`syncSelectedFonts` 从共用字体目录取出安卓内置的四份字库。首次构建需要访问 Gradle、Maven 和 LibRaw 下载站。CMake 会校验 LibRaw 下载的 SHA‑256，也可读取 `android/build/raw-deps/LibRaw-0.22.3.tar.gz` 中的同一份归档。SDK 自带的 NDK 不完整时，用项目属性 `rawNdkPath` 指向完整的一份（如 `build/raw-deps/android-ndk-r28c`）；路径含空格时用环境变量 `ORG_GRADLE_PROJECT_rawNdkPath` 传入。
+调试 APK 输出到 `app/build/outputs/apk/debug/`，文件名为 `照片水印_1.9.0.apk`。`syncSelectedFonts` 从共用字体目录取出安卓内置的四份字库。首次构建需要访问 Gradle、Maven 和 LibRaw 下载站。CMake 会校验 LibRaw 下载的 SHA‑256，也可读取 `android/build/raw-deps/LibRaw-0.22.3.tar.gz` 中的同一份归档。SDK 自带的 NDK 不完整时，用项目属性 `rawNdkPath` 指向完整的一份（如 `build/raw-deps/android-ndk-r28c`）；路径含空格时用环境变量 `ORG_GRADLE_PROJECT_rawNdkPath` 传入。
 
 APK 内置 LibRaw 0.22.3，采用 CDDL 1.0，许可与归属见 `assets/licenses/libraw/`。对应源码为 [LibRaw 0.22.3 原始发布包](https://www.libraw.org/data/LibRaw-0.22.3.tar.gz)，本项目用 JNI 接入该版本。
 

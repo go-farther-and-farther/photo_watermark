@@ -14,6 +14,15 @@ final class ToneHistory {
         entries.add(state.snapshot());
     }
 
+    /** 重新选图后，撤销、重做和未结束的拖动都不能带回上一批的调整。 */
+    void startBatch() {
+        tracking = false;
+        state.restore(new ToneState().snapshot());
+        entries.clear();
+        entries.add(state.snapshot());
+        index = 0;
+    }
+
     boolean canUndo() { return index > 0; }
     boolean canRedo() { return index + 1 < entries.size(); }
 
