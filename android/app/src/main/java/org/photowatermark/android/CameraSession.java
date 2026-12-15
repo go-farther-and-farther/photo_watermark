@@ -2,7 +2,6 @@ package org.photowatermark.android;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -112,17 +111,7 @@ final class CameraSession {
             Bitmap bitmap = thumbnails.get(photo);
             if (bitmap == null && !missing.contains(photo)) {
                 try {
-                    byte[] data = source.thumbnail(photo.handle());
-                    if (data != null) {
-                        BitmapFactory.Options options = new BitmapFactory.Options();
-                        options.inJustDecodeBounds = true;
-                        BitmapFactory.decodeByteArray(data, 0, data.length, options);
-                        int edge = Math.max(options.outWidth, options.outHeight);
-                        options.inJustDecodeBounds = false;
-                        options.inSampleSize = 1;
-                        while (edge / options.inSampleSize > 640) options.inSampleSize *= 2;
-                        bitmap = BitmapFactory.decodeByteArray(data, 0, data.length, options);
-                    }
+                    bitmap = source.thumbnail(photo.handle());
                 } catch (RuntimeException | OutOfMemoryError ignored) {
                     // 无缩略图时仍可按文件名、大小和拍摄时间选片。
                 }

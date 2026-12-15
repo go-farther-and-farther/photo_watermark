@@ -1,6 +1,8 @@
 package org.photowatermark.android;
 
-import android.hardware.usb.UsbConstants;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
@@ -30,7 +32,9 @@ final class UsbCamera implements CameraSource {
 
     static boolean supports(UsbDevice device) {
         for (int i = 0; i < device.getInterfaceCount(); i++) {
-            if (device.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_STILL_IMAGE) return true;
+            UsbInterface port = device.getInterface(i);
+            if (CameraBrand.photoInterface(port.getInterfaceClass(), port.getInterfaceSubclass(),
+                    port.getInterfaceProtocol(), port.getName())) return true;
         }
         return false;
     }
@@ -42,9 +46,7 @@ final class UsbCamera implements CameraSource {
         }
         MtpDeviceInfo info = mtp.getDeviceInfo();
         if (info == null) throw new IOException("读不到相机信息，请唤醒相机后重试");
-        String camera = WatermarkRules.cameraTitle(info.getManufacturer() == null ? "" : info.getManufacturer(),
-                info.getModel() == null ? "" : info.getModel());
-        return camera.isEmpty() ? "USB 相机" : camera;
+        return CameraBrand.title(device.getVendorId(), info.getManufacturer(), info.getModel());
     }
 
     @Override public int[] handles() throws IOException {
@@ -79,7 +81,18 @@ final class UsbCamera implements CameraSource {
                 info.getCompressedSizeLong(), time);
     }
 
-    @Override public byte[] thumbnail(int handle) { return mtp.getThumbnail(handle); }
+    @Override public Bitmap thumbnail(int handle) {
+        byte[] data = mtp.getThumbnail(handle);
+        if (data == null) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, options);
+        int edge = Math.max(options.outWidth, options.outHeight);
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = 1;
+        while (edge / options.inSampleSize > 640) options.inSampleSize *= 2;
+        return BitmapFactory.decodeByteArray(data, 0, data.length, options);
+    }
 
     @Override public boolean copy(int handle, ParcelFileDescriptor destination) {
         // 原片直接写入文件描述符，避免把几十 MB 的 NEF 整张读进 Java 堆。

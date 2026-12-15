@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.hardware.usb.UsbConstants;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
@@ -24,6 +25,7 @@ final class CameraConnector {
     private final Runnable detached;
     private final String permission;
     private UsbDevice device;
+    private String lastHint;
     private boolean paused;
     private boolean pending;
     private boolean opened;
@@ -54,6 +56,7 @@ final class CameraConnector {
     void retry() {
         if (pending) return;
         device = null;
+        lastHint = null;
         opened = false;
         detect();
     }
@@ -82,12 +85,34 @@ final class CameraConnector {
             if (opened) return;
             boolean fresh = device == null;
             if (fresh) {
+                int best = -1;
+                String hint = null;
                 for (UsbDevice candidate : attached.values()) {
-                    if (UsbCamera.supports(candidate)) {
+                    CameraBrand brand = CameraBrand.find(candidate.getVendorId());
+                    if (!UsbCamera.supports(candidate)) {
+                        if (brand != null) {
+                            for (int i = 0; i < candidate.getInterfaceCount(); i++) {
+                                int type = candidate.getInterface(i).getInterfaceClass();
+                                if (type == UsbConstants.USB_CLASS_MASS_STORAGE) {
+                                    hint = "检测到" + brand.label + "存储设备，请从 USB 存储导入";
+                                } else if (type == UsbConstants.USB_CLASS_VIDEO && hint == null) {
+                                    hint = brand.label + "当前为视频模式，请切换到照片传输";
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    // 系统刚为用户选择的相机授过权时，优先使用这台设备。
+                    int score = (usb.hasPermission(candidate) ? 2 : 0) + (brand == null ? 0 : 1);
+                    if (score > best) {
+                        best = score;
                         device = candidate;
-                        if (device.getVendorId() == 0x04b0) break;
                     }
                 }
+                if (device == null && !java.util.Objects.equals(hint, lastHint)) {
+                    status.accept(hint == null ? "等待连接相机" : hint);
+                }
+                lastHint = device == null ? hint : null;
             }
             if (device == null) return;
             // 不依赖广播附带的授权结果，始终向系统核对本次连接的设备。

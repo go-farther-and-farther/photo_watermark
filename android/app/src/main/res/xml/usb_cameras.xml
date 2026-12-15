@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 仅为尼康 Z7（04b0:0442）提示打开应用，避免连接其他手机时触发。 -->
+    <!-- 保留 Z7 专用匹配。其他机型按厂商和标准照片传输接口匹配，避开打印机、磁盘和直播设备。 -->
     <usb-device vendor-id="1200" product-id="1090" />
+    <!-- 尼康、索尼、佳能、富士、松下 -->
+    <usb-device vendor-id="1200" class="6" subclass="1" protocol="1" />
+    <usb-device vendor-id="1356" class="6" subclass="1" protocol="1" />
+    <usb-device vendor-id="1193" class="6" subclass="1" protocol="1" />
+    <usb-device vendor-id="1227" class="6" subclass="1" protocol="1" />
+    <usb-device vendor-id="1242" class="6" subclass="1" protocol="1" />
 </resources>

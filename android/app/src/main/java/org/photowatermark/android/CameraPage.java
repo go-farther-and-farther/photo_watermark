@@ -40,6 +40,7 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
     private final EditorAppearance.Palette colors;
     private final int limit;
     private final Consumer<List<Uri>> exit;
+    private final Runnable pickFolder;
     private final CameraConnector connector;
     private final Button refresh;
     private final LinearLayout body;
@@ -56,6 +57,7 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
     private GridView grid;
     private TextView status;
     private TextView count;
+    private TextView savePath;
     private TextView transferTitle;
     private Button primary;
     private Button latest;
@@ -73,13 +75,17 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
     private boolean reviewing;
     private boolean paused;
     private boolean disconnected;
+    private boolean folder;
+    private boolean savedToDownloads;
     private AlertDialog dialog;
 
-    CameraPage(Context context, EditorAppearance.Palette colors, int limit, Consumer<List<Uri>> exit) {
+    CameraPage(Context context, EditorAppearance.Palette colors, int limit, Runnable pickFolder,
+               Consumer<List<Uri>> exit) {
         super(context);
         this.colors = colors;
         this.limit = limit;
         this.exit = exit;
+        this.pickFolder = pickFolder;
         setOrientation(VERTICAL);
         setBackgroundColor(colors.background);
         LinearLayout header = row();
@@ -112,28 +118,49 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         scroll.setFillViewport(true);
         LinearLayout steps = column();
         steps.setGravity(Gravity.CENTER);
-        steps.setPadding(dp(22), dp(12), dp(22), dp(20));
+        steps.setPadding(dp(10), dp(12), dp(10), dp(16));
         ImageView icon = new ImageView(getContext());
         icon.setImageResource(R.drawable.ic_camera);
         icon.setColorFilter(colors.accent);
-        steps.addView(icon, dp(78), dp(78));
+        steps.addView(icon, dp(56), dp(56));
         status = text(message, 19, colors.ink);
         status.setTypeface(Typeface.DEFAULT_BOLD);
-        steps.addView(status, space(-1, -2, 18));
-        String[] hints = {"在手机设置中搜索并开启 OTG", "把存储卡装入相机，用 USB 数据线直连", "打开相机，允许本应用访问 USB 设备"};
+        steps.addView(status, space(-1, -2, 10));
+        String[] hints = {"在手机设置中开启 OTG，装好相机存储卡", "用 USB 数据线直连手机，打开相机",
+                "按下方提示选传输模式，允许 USB 访问"};
         for (int i = 0; i < hints.length; i++) {
             LinearLayout step = row();
             TextView index = text(String.valueOf(i + 1), 13, colors.accent);
             index.setBackground(shape(colors.selected, 0, 12));
             step.addView(index, dp(24), dp(24));
-            TextView hint = text(hints[i], 14, colors.ink);
+            TextView hint = text(hints[i], 13, colors.ink);
             hint.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             hint.setPadding(dp(12), 0, 0, 0);
             step.addView(hint, flex());
-            steps.addView(step, space(-1, -2, i == 0 ? 32 : 18));
+            steps.addView(step, space(-1, -2, i == 0 ? 20 : 12));
         }
-        steps.addView(button("重新检测", true, this::refresh), space(dp(252), dp(46), 36));
-        steps.addView(text("仅复制原片，不改动相机存储卡", 12, colors.muted), space(-1, -2, 18));
+        LinearLayout guide = column();
+        guide.setBackground(shape(colors.surface, 0, 15));
+        guide.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView title = text("相机 USB 模式", 14, colors.ink);
+        title.setGravity(Gravity.START);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        guide.addView(title);
+        for (CameraBrand brand : CameraBrand.values()) {
+            LinearLayout line = row();
+            TextView name = text(brand.label, 13, colors.accent);
+            name.setGravity(Gravity.START);
+            line.addView(name, dp(46), -2);
+            TextView mode = text(brand.mode, 12, colors.ink);
+            mode.setGravity(Gravity.START);
+            line.addView(mode, flex());
+            guide.addView(line, space(-1, -2, 8));
+        }
+        steps.addView(guide, space(-1, -2, 20));
+        steps.addView(button("重新检测", true, this::refresh), space(dp(264), dp(46), 20));
+        steps.addView(button("从 USB 存储导入", false, pickFolder), space(dp(264), dp(46), 10));
+        steps.addView(text("已挂载成磁盘时，选择相机的 DCIM 文件夹", 12, colors.muted), space(-1, -2, 14));
+        steps.addView(text("仅复制原片，不改动相机存储卡", 12, colors.muted), space(-1, -2, 5));
         scroll.addView(steps, -1, -2);
         body.addView(scroll, fill());
     }
@@ -155,9 +182,11 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
 
     void connect(CameraSource source) {
         if (session != null) session.close();
+        folder = source.isFolder();
+        if (folder) connector.pause(true);
         disconnected = false;
         selected.clear();
-        status.setText("正在连接相机…");
+        status.setText(folder ? "正在打开 USB 存储…" : "正在连接相机…");
         refresh.setEnabled(false);
         session = new CameraSession(getContext(), source, this);
         session.open();
@@ -173,6 +202,10 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         session = null;
         if (dialog != null) dialog.dismiss();
         welcome(message);
+        if (folder) {
+            folder = false;
+            connector.pause(paused);
+        }
     }
 
     private void unplug() {
@@ -198,7 +231,8 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         model.setEllipsize(TextUtils.TruncateAt.END);
         model.setTypeface(Typeface.DEFAULT_BOLD);
         info.addView(model);
-        TextView connection = text(disconnected ? "USB 已断开" : "已连接  ·  USB", 12, colors.muted);
+        TextView connection = text(folder ? "已授权文件夹  ·  仅选片"
+                : disconnected ? "USB 已断开" : "已连接  ·  USB", 12, colors.muted);
         connection.setGravity(Gravity.START);
         info.addView(connection);
         row.addView(info, flex());
@@ -218,7 +252,8 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         refresh.setVisibility(VISIBLE);
         refresh.setText("刷新");
         refresh.setEnabled(true);
-        deviceRow("边拍边收", this::chooseMode);
+        if (folder) deviceRow("换文件夹", pickFolder);
+        else deviceRow("边拍边收", this::chooseMode);
         LinearLayout choices = row();
         for (Filter type : Filter.values()) {
             Button item = button(type.label, false, () -> {
@@ -257,7 +292,7 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         skipped = 0;
         updateGallery();
         session.scan();
-        connector.pause(paused);
+        connector.pause(paused || folder);
     }
 
     @Override public void listed(List<Photo> chunk, int left, int unread) {
@@ -305,7 +340,15 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         latest.setEnabled(!selected.isEmpty() || (remaining == 0 && !visible.isEmpty()));
         latest.setAlpha(latest.isEnabled() ? 1f : .5f);
         long size = 0;
-        for (Photo photo : selected) size += photo.size();
+        boolean images = false;
+        boolean files = false;
+        for (Photo photo : selected) {
+            size += photo.size();
+            if (CameraStore.FILE_DIRECTORY.equals(CameraStore.directory(photo))) files = true;
+            else images = true;
+        }
+        savePath.setText(!files ? CameraStore.DIRECTORY : images
+                ? "Pictures 和 Download 下的相机原片" : CameraStore.FILE_DIRECTORY);
         count.setText(selected.isEmpty() ? "已选 0 / " + limit + " 张" :
                 "已选 " + selected.size() + " 张 · " + Formatter.formatShortFileSize(getContext(), size));
         enablePrimary(!selected.isEmpty());
@@ -328,7 +371,7 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
     private void chooseMode() {
         Filter[] types = {Filter.JPEG, Filter.RAW, Filter.ALL};
         dialog = new AlertDialog.Builder(getContext()).setTitle("只接收开启后新拍的原片")
-                .setItems(new String[]{"仅 JPEG · 快速看图", "仅 RAW · 保留 NEF", "全部 · 包括 RAW + JPEG"},
+                .setItems(new String[]{"仅 JPEG · 快速看图", "仅 RAW · 保留原片", "全部 · 包括 RAW + JPEG"},
                         (d, index) -> {
                             if (session == null || disconnected) return;
                             transfer(true, "正接收新拍的" + (types[index] == Filter.ALL ? "照片" : " " + types[index].label));
@@ -348,6 +391,7 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         stopping = editAfterStop = false;
         single = null;
         originals.clear();
+        savedToDownloads = false;
         setKeepScreenOn(true);
         grid = null;
         body.removeAllViews();
@@ -379,9 +423,11 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
 
     @Override public void saved(Photo photo, Uri uri) {
         originals.add(uri);
+        if (CameraStore.FILE_DIRECTORY.equals(CameraStore.directory(photo))) savedToDownloads = true;
         boolean raw = photo.kind() == FolderPhotos.Kind.RAW;
         Runnable view = () -> {
             hero.show(uri, raw);
+            savePath.setText(CameraStore.directory(photo));
             filename.setText(photo.name() + "  ·  " + photo.sizeText() + (live ? "  ·  编辑此张" : ""));
             if (live) {
                 hero.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -453,6 +499,10 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
     }
 
     private void edit() {
+        if (savedToDownloads) {
+            Toast.makeText(getContext(), "系统相册未识别的原片已存入 " + CameraStore.FILE_DIRECTORY,
+                    Toast.LENGTH_LONG).show();
+        }
         if (single != null) {
             exit.accept(List.of(single));
             return;
@@ -471,7 +521,7 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
     void pause(boolean pause) {
         paused = pause;
         if (pause && busy) stop(false);
-        connector.pause(paused || reviewing || (busy && disconnected));
+        connector.pause(paused || reviewing || folder || (busy && disconnected));
     }
 
     void close() {
@@ -489,9 +539,9 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         count = text("", 13, colors.ink);
         count.setGravity(Gravity.START);
         summary.addView(count);
-        TextView path = text(CameraStore.DIRECTORY, 12, colors.muted);
-        path.setGravity(Gravity.START);
-        summary.addView(path);
+        savePath = text(CameraStore.DIRECTORY, 12, colors.muted);
+        savePath.setGravity(Gravity.START);
+        summary.addView(savePath);
         bottom.addView(summary, flex());
         primary = button(action, true, run);
         bottom.addView(primary, dp(128), dp(46));

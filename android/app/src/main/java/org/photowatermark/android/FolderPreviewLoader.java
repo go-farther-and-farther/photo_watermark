@@ -93,7 +93,7 @@ final class FolderPreviewLoader {
             boolean isRaw = raw;
             ContentResolver resolver = getContext().getContentResolver();
             task = new FutureTask<>(() -> {
-                Bitmap result = read(resolver, input, isRaw, request);
+                Bitmap result = read(resolver, input, isRaw, request, edge);
                 if (result != null && !request.isCanceled()) {
                     cache.put(input, result);
                     main.post(() -> {
@@ -116,7 +116,7 @@ final class FolderPreviewLoader {
         }
     }
 
-    private Bitmap read(ContentResolver resolver, Uri uri, boolean raw, CancellationSignal signal) {
+    static Bitmap read(ContentResolver resolver, Uri uri, boolean raw, CancellationSignal signal, int edge) {
         try {
             if (raw) {
                 try {

@@ -48,7 +48,7 @@ final class FolderPhotos {
         if ("image/jpeg".equals(mime) || filename.endsWith(".jpeg") || filename.endsWith(".jpg")
                 || filename.endsWith(".jpe") || filename.endsWith(".jfif")) return Kind.JPEG;
         if ("image/heic".equals(mime) || "image/heif".equals(mime)
-                || filename.endsWith(".heic") || filename.endsWith(".heif")) return Kind.HEIF;
+                || filename.endsWith(".heic") || filename.endsWith(".heif") || filename.endsWith(".hif")) return Kind.HEIF;
         if ("image/webp".equals(mime) || filename.endsWith(".webp")) return Kind.WEBP;
         if ("image/gif".equals(mime) || filename.endsWith(".gif")) return Kind.GIF;
         if ("image/bmp".equals(mime) || "image/x-ms-bmp".equals(mime) || filename.endsWith(".bmp")) return Kind.BMP;
