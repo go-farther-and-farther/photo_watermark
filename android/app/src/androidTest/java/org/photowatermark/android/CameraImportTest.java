@@ -4,8 +4,10 @@ import android.app.Instrumentation;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.XmlResourceParser;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.net.Uri;
@@ -29,11 +31,13 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import org.xmlpull.v1.XmlPullParser;
 
 import static org.junit.Assert.*;
 import static org.photowatermark.android.EditorScreenTest.find;
@@ -56,6 +60,8 @@ public class CameraImportTest {
         volatile int busy;
         volatile int failCopy;
         long offset;
+        String rawSuffix = ".NEF";
+        int rawBlocks = 48;
 
         @Override public String open() { return "Nikon Z7（模拟）"; }
 
@@ -71,11 +77,11 @@ public class CameraImportTest {
                 throw new IOException("模拟相机写卡");
             }
             boolean raw = id % 2 == 0;
-            return CameraCatalog.photo(id, 0x10001, 8, prefix + (id + 1) / 2 + (raw ? ".NEF" : ".JPG"),
-                    raw ? 48L * 1024 * 1024 : jpeg.length, 1720000000000L + id * 1000L + offset);
+            return CameraCatalog.photo(id, 0x10001, 8, prefix + (id + 1) / 2 + (raw ? rawSuffix : ".JPG"),
+                    raw ? rawBlocks * 1024L * 1024 : jpeg.length, 1720000000000L + id * 1000L + offset);
         }
 
-        @Override public byte[] thumbnail(int id) { return jpeg; }
+        @Override public Bitmap thumbnail(int id) { return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length); }
 
         @Override public boolean copy(int id, ParcelFileDescriptor destination) throws IOException {
             copied.add(id);
@@ -83,7 +89,7 @@ public class CameraImportTest {
             try (FileOutputStream stream = new ParcelFileDescriptor.AutoCloseOutputStream(destination.dup())) {
                 if (id % 2 == 0) {
                     byte[] block = new byte[1024 * 1024];
-                    for (int i = 0; i < 48; i++) stream.write(block);
+                    for (int i = 0; i < rawBlocks; i++) stream.write(block);
                 } else {
                     stream.write(jpeg, 0, jpeg.length - (truncate ? 1 : 0));
                 }
@@ -111,9 +117,10 @@ public class CameraImportTest {
 
     private List<Uri> testFiles() {
         List<Uri> uris = new ArrayList<>();
-        Uri images = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        Uri images = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
         try (Cursor cursor = resolver.query(images, new String[]{"_id"},
-                "_display_name LIKE ? AND relative_path = ?", new String[]{prefix + "%", CameraStore.DIRECTORY + "/"}, null)) {
+                "_display_name LIKE ? AND relative_path IN (?, ?)", new String[]{prefix + "%",
+                        CameraStore.DIRECTORY + "/", CameraStore.FILE_DIRECTORY + "/"}, null)) {
             while (cursor.moveToNext()) uris.add(Uri.withAppendedPath(images, cursor.getString(0)));
         }
         return uris;
@@ -135,6 +142,42 @@ public class CameraImportTest {
         resolver.delete(raw, null, null);
         store.save(fake, fake.open(), fake.photo(2));
         assertEquals(List.of(2, 2), fake.copied);
+    }
+
+    @Test public void usbLaunchFiltersMatchAllBrandsAndKeepZ7Shortcut() throws Exception {
+        EnumSet<CameraBrand> supported = EnumSet.noneOf(CameraBrand.class);
+        boolean z7 = false;
+        try (XmlResourceParser xml = context.getResources().getXml(R.xml.usb_cameras)) {
+            while (xml.next() != XmlPullParser.END_DOCUMENT) {
+                if (xml.getEventType() != XmlPullParser.START_TAG || !"usb-device".equals(xml.getName())) continue;
+                int vendor = Integer.parseInt(xml.getAttributeValue(null, "vendor-id"));
+                if (vendor == 0x04b0 && "1090".equals(xml.getAttributeValue(null, "product-id"))) {
+                    z7 = true;
+                    continue;
+                }
+                assertEquals("6", xml.getAttributeValue(null, "class"));
+                assertEquals("1", xml.getAttributeValue(null, "subclass"));
+                assertEquals("1", xml.getAttributeValue(null, "protocol"));
+                supported.add(CameraBrand.find(vendor));
+            }
+        }
+        assertTrue(z7);
+        assertEquals(EnumSet.allOf(CameraBrand.class), supported);
+    }
+
+    @Test public void allFourBrandsPreserveRawNamesAndBytesOnPhone() throws IOException {
+        CameraStore store = new CameraStore(context);
+        fake.rawBlocks = 1;
+        for (String suffix : List.of(".ARW", ".CR2", ".CR3", ".RAF", ".RW2")) {
+            fake.rawSuffix = suffix;
+            CameraCatalog.Photo photo = fake.photo(2);
+            Uri uri = store.save(fake, "模拟相机", photo);
+            assertEquals(photo.name(), PhotoLibrary.displayName(resolver, uri));
+            assertTrue(PhotoLibrary.isRaw(resolver, uri, photo.name()));
+            assertEquals(photo.size(), PhotoLibrary.fileSize(resolver, uri));
+            assertEquals(uri, store.save(fake, "模拟相机", photo));
+        }
+        assertEquals(5, fake.copied.size());
     }
 
     @Test public void cameraNumberRolloverDoesNotOverwriteOrRepeatedlyCopy() throws IOException {

@@ -20,6 +20,7 @@ import java.util.UUID;
 /** 在手机相册中发布未经重编码的原片，与编辑器导出的成片分开。 */
 final class CameraStore {
     static final String DIRECTORY = Environment.DIRECTORY_PICTURES + "/相机原片";
+    static final String FILE_DIRECTORY = Environment.DIRECTORY_DOWNLOADS + "/相机原片";
     private final ContentResolver resolver;
     private final SharedPreferences history;
 
@@ -46,9 +47,13 @@ final class CameraStore {
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, photo.name());
         values.put(MediaStore.Images.Media.MIME_TYPE, mime(photo));
-        values.put(MediaStore.Images.Media.RELATIVE_PATH, DIRECTORY);
+        String directory = directory(photo);
+        values.put(MediaStore.Images.Media.RELATIVE_PATH, directory);
         values.put(MediaStore.Images.Media.IS_PENDING, 1);
-        Uri entry = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+        Uri collection = DIRECTORY.equals(directory)
+                ? MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                : MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        Uri entry = resolver.insert(collection, values);
         if (entry == null) throw new IOException("无法在手机创建原片");
         boolean published = false;
         try {
@@ -87,7 +92,7 @@ final class CameraStore {
                 MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.IS_PENDING};
         try (Cursor row = resolver.query(uri, columns, null, null, null)) {
             if (row != null && row.moveToFirst() && row.getLong(0) == photo.size()
-                    && (DIRECTORY + "/").equals(row.getString(1))
+                    && (directory(photo) + "/").equals(row.getString(1))
                     && history.getString(key + ".name", photo.name()).equalsIgnoreCase(row.getString(2))
                     && row.getInt(3) == 0) return uri;
         } catch (RuntimeException ignored) {
@@ -96,12 +101,24 @@ final class CameraStore {
         return null;
     }
 
+    // 部分系统不认识 CR3 等后缀，图片集合会拒绝写入。下载集合允许保留相机的原始扩展名。
+    static String directory(CameraCatalog.Photo photo) {
+        String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(photo.extension());
+        return type != null && type.startsWith("image/") ? DIRECTORY : FILE_DIRECTORY;
+    }
+
     private static String mime(CameraCatalog.Photo photo) {
         String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(photo.extension());
         if (type != null && type.startsWith("image/")) return type;
         return switch (photo.extension()) {
             case "nef" -> "image/x-nikon-nef";
             case "nrw" -> "image/x-nikon-nrw";
+            case "arw" -> "image/x-sony-arw";
+            case "cr2" -> "image/x-canon-cr2";
+            case "cr3" -> "image/x-canon-cr3";
+            case "raf" -> "image/x-fuji-raf";
+            case "rw2" -> "image/x-panasonic-rw2";
+            case "hif", "heif" -> "image/heif";
             case "dng" -> "image/x-adobe-dng";
             case "tif", "tiff" -> "image/tiff";
             default -> "image/x-raw";

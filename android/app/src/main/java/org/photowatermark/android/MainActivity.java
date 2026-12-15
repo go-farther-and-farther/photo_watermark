@@ -94,6 +94,7 @@ public final class MainActivity extends Activity {
     static final int APPEND_PHOTOS = 3;
     private static final int PICK_FOLDER_ROOT = 4;
     private static final int REQUEST_MEDIA_PERMISSION = 5;
+    private static final int PICK_CAMERA_FOLDER = 6;
     private static final int MAX_SELECTION = 50;
     private static final int PREVIEW_EDGE = 1440;
     private static final String APPEARANCE_KEY = "editor_theme";
@@ -217,6 +218,7 @@ public final class MainActivity extends Activity {
     private AboutPage aboutPage;
     private FolderBrowserPage folderBrowser;
     private CameraPage cameraPage;
+    private int cameraRequest;
     private int folderImportRequest;
     private boolean requestingMediaPermission;
     private LinearLayout fullscreenTonePage;
@@ -361,6 +363,8 @@ public final class MainActivity extends Activity {
             int request = saved.getInt("folder_request");
             if (request == PICK_PHOTOS || request == APPEND_PHOTOS) {
                 openFolderBrowser(request, saved.getBundle("folder_state"));
+            } else if (saved.getInt("camera_request") != 0) {
+                openCamera(saved.getInt("camera_request"));
             }
         } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(getIntent().getAction())) {
             openCamera(PICK_PHOTOS);
@@ -432,6 +436,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
+        out.putInt("camera_request", cameraRequest);
         out.putParcelableArrayList("selected", new ArrayList<>(selected));
         if (!selected.isEmpty()) out.putString("batch_tone", tone.snapshot().toJson().toString());
         Bundle watermarkEdits = new Bundle();
@@ -2529,7 +2534,8 @@ public final class MainActivity extends Activity {
         int limit = collageMode ? CollageLayout.MAX_PHOTOS : MAX_SELECTION;
         if (request == APPEND_PHOTOS) limit -= selected.size();
         if (limit <= 0) return;
-        cameraPage = new CameraPage(this, colors, limit, photos -> {
+        cameraRequest = request;
+        cameraPage = new CameraPage(this, colors, limit, this::pickCameraFolder, photos -> {
             closeCamera();
             if (!photos.isEmpty()) importPhotos(request, photos);
         });
@@ -2542,7 +2548,19 @@ public final class MainActivity extends Activity {
         cameraPage.close();
         screen.removeView(cameraPage);
         cameraPage = null;
+        cameraRequest = 0;
         editorPage.setVisibility(View.VISIBLE);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pickCameraFolder() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION),
+                    PICK_CAMERA_FOLDER);
+        } catch (ActivityNotFoundException missing) {
+            Toast.makeText(this, "系统没有可用的 USB 文件夹选择器", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void openFolderBrowser(int request, Bundle state) {
@@ -2656,6 +2674,14 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_CAMERA_FOLDER) {
+            Uri tree = data == null ? null : data.getData();
+            if (cameraPage != null && result == RESULT_OK && tree != null
+                    && "content".equals(tree.getScheme()) && DocumentsContract.isTreeUri(tree)) {
+                cameraPage.connect(new CameraFolder(getContentResolver(), tree));
+            }
+            return;
+        }
         if (request == PICK_FOLDER_ROOT) {
             if (folderImportRequest != 0 && result == RESULT_OK && data != null) {
                 Uri tree = data.getData();

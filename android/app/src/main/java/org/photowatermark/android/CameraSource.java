@@ -1,5 +1,6 @@
 package org.photowatermark.android;
 
+import android.graphics.Bitmap;
 import android.os.ParcelFileDescriptor;
 
 import java.io.IOException;
@@ -9,7 +10,8 @@ interface CameraSource extends AutoCloseable {
     String open() throws IOException;
     int[] handles() throws IOException;
     CameraCatalog.Photo photo(int handle) throws IOException;
-    byte[] thumbnail(int handle);
+    Bitmap thumbnail(int handle);
+    default boolean isFolder() { return false; }
     boolean copy(int handle, ParcelFileDescriptor destination) throws IOException;
     @Override void close();
 }

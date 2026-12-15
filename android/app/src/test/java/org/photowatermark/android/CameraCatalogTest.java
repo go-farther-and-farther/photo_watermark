@@ -11,6 +11,33 @@ public class CameraCatalogTest {
         return CameraCatalog.photo(id, 0x10001, 7, name, 5000, time);
     }
 
+    @Test public void recognizesPhotoProtocolsButNotStoragePrintingOrStreaming() {
+        assertTrue(CameraBrand.photoInterface(6, 1, 1, null));
+        assertTrue(CameraBrand.photoInterface(255, 255, 0, "MTP"));
+        assertFalse(CameraBrand.photoInterface(255, 255, 0, null));
+        assertFalse(CameraBrand.photoInterface(8, 6, 80, "USB Storage"));
+        assertFalse(CameraBrand.photoInterface(7, 1, 2, "Canon Printer"));
+        assertFalse(CameraBrand.photoInterface(14, 1, 0, "USB Video"));
+    }
+
+    @Test public void missingManufacturerFallsBackToCameraVendor() {
+        assertEquals("Nikon Z7", CameraBrand.title(0x04b0, null, "Z 7"));
+        assertEquals("Sony ILCE-7M4", CameraBrand.title(0x054c, "", "ILCE-7M4"));
+        assertEquals("Canon EOS R5", CameraBrand.title(0x04a9, null, "Canon EOS R5"));
+        assertEquals("Fujifilm X-T5", CameraBrand.title(0x04cb, null, "X-T5"));
+        assertEquals("Panasonic DC-G100", CameraBrand.title(0x04da, null, "DC-G100"));
+        assertEquals("USB 相机", CameraBrand.title(0, null, null));
+    }
+
+    @Test public void mixedCameraFilesStayInTheirChosenFilter() {
+        for (String name : List.of("DSC00001.ArW", "IMG_0001.CR2", "IMG_0002.cr3", "DSCF0001.RAF", "P1000001.RW2")) {
+            var raw = photo(1, name, 1);
+            assertTrue(CameraCatalog.Filter.RAW.accepts(raw));
+            assertFalse(CameraCatalog.Filter.JPEG.accepts(raw));
+        }
+        assertEquals(FolderPhotos.Kind.HEIF, photo(2, "IMG_0001.HIF", 2).kind());
+    }
+
     @Test public void rawAndJpegAreSeparateEvenWhenTheyShareANameAndTime() {
         var jpeg = photo(1, "DSC_1234.JPG", 30);
         var raw = photo(2, "DSC_1234.nEf", 30);
