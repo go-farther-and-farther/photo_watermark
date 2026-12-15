@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 仅为尼康 Z7（04b0:0442）提示打开应用，避免连接其他手机时触发。 -->
+    <usb-device vendor-id="1200" product-id="1090" />
+</resources>

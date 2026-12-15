@@ -783,7 +783,7 @@ public class EditorScreenTest {
         return choice;
     }
 
-    private static View find(View view, java.util.function.Predicate<View> matches) {
+    static View find(View view, java.util.function.Predicate<View> matches) {
         if (matches.test(view)) {
             return view;
         }
