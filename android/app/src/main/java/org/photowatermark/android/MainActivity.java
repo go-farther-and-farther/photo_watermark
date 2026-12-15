@@ -19,6 +19,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -215,6 +216,7 @@ public final class MainActivity extends Activity {
     private SettingsPage settingsPage;
     private AboutPage aboutPage;
     private FolderBrowserPage folderBrowser;
+    private CameraPage cameraPage;
     private int folderImportRequest;
     private boolean requestingMediaPermission;
     private LinearLayout fullscreenTonePage;
@@ -360,6 +362,8 @@ public final class MainActivity extends Activity {
             if (request == PICK_PHOTOS || request == APPEND_PHOTOS) {
                 openFolderBrowser(request, saved.getBundle("folder_state"));
             }
+        } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(getIntent().getAction())) {
+            openCamera(PICK_PHOTOS);
         }
     }
 
@@ -370,6 +374,13 @@ public final class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
+            // 插线时保留正在编辑的照片，不接管设置、导出或其他选片流程。
+            if (editorPage.getVisibility() == View.VISIBLE) {
+                openCamera(selected.isEmpty() ? PICK_PHOTOS : APPEND_PHOTOS);
+            }
+            return;
+        }
         if (!isPhotoShare(intent)) return;
         LinkedHashSet<Uri> photos = sharedPhotos(intent);
         if (photos.isEmpty() || exportCancellation != null) {
@@ -379,6 +390,7 @@ public final class MainActivity extends Activity {
         }
         // 分享方复用已有编辑页时，也按重新选图处理，避免仍显示上一次的照片和调色。
         setIntent(intent);
+        if (cameraPage != null) closeCamera();
         if (folderImportRequest != 0) closeFolderBrowser();
         if (aboutPage.isShown()) closeAbout();
         if (settingsPage.isShown()) closeSettings();
@@ -468,11 +480,13 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (cameraPage != null) cameraPage.pause(false);
         if (folderBrowser != null && !requestingMediaPermission) folderBrowser.onMediaPermissionResult();
     }
 
     @Override
     protected void onStop() {
+        if (cameraPage != null) cameraPage.pause(true);
         preview.cancelSignatureDrag();
         clearSignatureUndo();
         if (originalPreview) {
@@ -1031,13 +1045,19 @@ public final class MainActivity extends Activity {
         sources.setGravity(Gravity.CENTER);
         Button browse = sourceButton("照片浏览", R.drawable.ic_library);
         browse.setOnClickListener(v -> openFolderBrowser(emptyRequest(), null));
-        sources.addView(browse);
+        sources.addView(browse, new LinearLayout.LayoutParams(0, -1, 1));
         View divider = new View(this);
         divider.setBackgroundColor(colors.border);
         sources.addView(divider, new LinearLayout.LayoutParams(dp(1), dp(18)));
         Button files = sourceButton("文件 / RAW", R.drawable.ic_folder);
         files.setOnClickListener(v -> pickFromFiles(true, emptyRequest()));
-        sources.addView(files);
+        sources.addView(files, new LinearLayout.LayoutParams(0, -1, 1.08f));
+        View separator = new View(this);
+        separator.setBackgroundColor(colors.border);
+        sources.addView(separator, new LinearLayout.LayoutParams(dp(1), dp(18)));
+        Button camera = sourceButton("有线相机", R.drawable.ic_camera);
+        camera.setOnClickListener(v -> openCamera(emptyRequest()));
+        sources.addView(camera, new LinearLayout.LayoutParams(0, -1, 1));
         emptyCanvas.addView(sources, spaced(dp(48), 22));
         previewPanel.addView(emptyCanvas, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
         previewPanel.addOnLayoutChangeListener((view, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
@@ -1050,7 +1070,8 @@ public final class MainActivity extends Activity {
             emptyIcon.getLayoutParams().height = Math.max(0, artHeight);
             emptyHint.setVisibility(height < dp(253) ? View.GONE : View.VISIBLE);
             emptyTitle.setVisibility(height < dp(210) ? View.GONE : View.VISIBLE);
-            sources.setLayoutParams(spaced(dp(48), height < dp(240) ? 2 : 22));
+            sources.setLayoutParams(insetParams(48, height < dp(240) ? 2 : 22,
+                    Math.max(dp(4), (right - left - dp(360)) / 2)));
         });
     }
 
@@ -1065,8 +1086,9 @@ public final class MainActivity extends Activity {
         button.setBackground(ripple(0, 0, 12));
         button.setContentDescription(title);
         button.setCompoundDrawables(icon(drawable, colors.ink, 19), null, null, null);
-        button.setCompoundDrawablePadding(dp(8));
-        button.setPadding(dp(22), 0, dp(22), 0);
+        button.setCompoundDrawablePadding(dp(5));
+        button.setPadding(dp(10), 0, dp(10), 0);
+        button.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         return button;
     }
 
@@ -2351,7 +2373,9 @@ public final class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
-        if (largePreview.isShown()) {
+        if (cameraPage != null) {
+            cameraPage.back();
+        } else if (largePreview.isShown()) {
             closeLargePreview();
         } else if (folderImportRequest != 0) {
             goBackInFolderBrowser();
@@ -2485,15 +2509,40 @@ public final class MainActivity extends Activity {
     private void pickPhotos(int request) {
         new AlertDialog.Builder(this)
                 .setTitle("选择照片")
-                .setItems(new String[]{"照片浏览 · 文件夹 / RAW", "相册 · 系统选择器", "文件 · RAW / 图片"},
+                .setItems(new String[]{"照片浏览 · 文件夹 / RAW", "相册 · 系统选择器", "文件 · RAW / 图片", "有线相机 · USB"},
                         (dialog, item) -> {
                             switch (item) {
                                 case 0 -> openFolderBrowser(request, null);
                                 case 1 -> pickFromGallery(request);
+                                case 3 -> openCamera(request);
                                 default -> pickFromFiles(true, request);
                             }
                         })
                 .show();
+    }
+
+    private void openCamera(int request) {
+        if (exportCancellation != null || cameraPage != null) return;
+        dismissSignatureKeyboard();
+        closeFontPicker();
+        setOriginalPreview(false);
+        int limit = collageMode ? CollageLayout.MAX_PHOTOS : MAX_SELECTION;
+        if (request == APPEND_PHOTOS) limit -= selected.size();
+        if (limit <= 0) return;
+        cameraPage = new CameraPage(this, colors, limit, photos -> {
+            closeCamera();
+            if (!photos.isEmpty()) importPhotos(request, photos);
+        });
+        editorPage.setVisibility(View.INVISIBLE);
+        screen.addView(cameraPage, new FrameLayout.LayoutParams(-1, -1));
+        cameraPage.pause(false);
+    }
+
+    private void closeCamera() {
+        cameraPage.close();
+        screen.removeView(cameraPage);
+        cameraPage = null;
+        editorPage.setVisibility(View.VISIBLE);
     }
 
     private void openFolderBrowser(int request, Bundle state) {
@@ -3461,6 +3510,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (cameraPage != null) closeCamera();
         invalidatePreview();
         clearSignatureUndo();
         preview.removeCallbacks(developTask);

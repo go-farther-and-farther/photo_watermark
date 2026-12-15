@@ -21,7 +21,9 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 final class FolderPreviewLoader {
-    private static final int EDGE = 384;
+    private final int edge;
+    FolderPreviewLoader() { this(384); }
+    FolderPreviewLoader(int edge) { this.edge = edge; }
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new LinkedBlockingQueue<>());
@@ -114,24 +116,24 @@ final class FolderPreviewLoader {
         }
     }
 
-    private static Bitmap read(ContentResolver resolver, Uri uri, boolean raw, CancellationSignal signal) {
+    private Bitmap read(ContentResolver resolver, Uri uri, boolean raw, CancellationSignal signal) {
         try {
             if (raw) {
                 try {
-                    Bitmap image = NativeRaw.thumbnail(resolver, uri, EDGE, signal);
+                    Bitmap image = NativeRaw.thumbnail(resolver, uri, edge, signal);
                     if (image != null) return image;
                 } catch (IOException ignored) {
                     // 没有可读取的内嵌预览时让文件提供方尝试生成缩略图。
                 }
             }
             try {
-                return resolver.loadThumbnail(uri, new Size(EDGE, EDGE), signal);
+                return resolver.loadThumbnail(uri, new Size(edge, edge), signal);
             } catch (IOException missing) {
                 if (raw) return null;
                 signal.throwIfCanceled();
                 return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri),
                         (decoder, info, source) -> {
-                            int[] size = WatermarkRules.fitInside(info.getSize().getWidth(), info.getSize().getHeight(), EDGE);
+                            int[] size = WatermarkRules.fitInside(info.getSize().getWidth(), info.getSize().getHeight(), edge);
                             decoder.setTargetSize(size[0], size[1]);
                         });
             }
