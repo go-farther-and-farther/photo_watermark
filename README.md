@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="docs/images/cover.jpg" alt="照片水印 · Photo Watermark，玉兰取色条和林间小路胶片框成片" width="100%">
+<img src="docs/images/cover.jpg" alt="照片水印 · Photo Watermark，玉兰取色条和湖畔胶片框成片" width="100%">
 
 <p>自动读取拍摄参数，给一组照片加上边框、日期或签名。选图、调色和导出都在本机完成。</p>
+
+<p><sub>玉兰和湖景为 AI 生成的样图，机型与曝光参数仅用于演示水印排版。</sub></p>
 
 <p>
   <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/android-v1.8.0/photo-watermark-android-1.8.0.apk"><strong>下载 Android 1.8.0 · APK</strong></a>
@@ -50,7 +52,7 @@
 <details>
 <summary>查看 Windows 成片示例 · 参数条、取色参数卡、模糊边框和品牌字标</summary>
 
-[![程序导出的睡莲、玉兰、昆虫和林间小路四种水印效果](docs/images/watermark-gallery.jpg)](docs/images/watermark-gallery.jpg)
+[![程序导出的睡莲、玉兰、昆虫和湖景四种水印效果](docs/images/watermark-gallery.jpg)](docs/images/watermark-gallery.jpg)
 
 Windows 源码版内置八种水印样式。可以显示相机、镜头、焦距、光圈、快门和 ISO，匹配品牌标识，也可以只留边框或加上自己的签名。
 

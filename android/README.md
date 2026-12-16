@@ -12,11 +12,13 @@ QQ 交流群 **960527149**，打开「设置 → 项目介绍」可点按复制�
 2. **做水印**　进入「样式 → 更多」挑选边框。想留下名字，在「文字」里填写签名。点「调色」可以用当前照片预览 12 种预设。
 3. **看成片**　点缩略图逐张检查，按住「原图」对照。点右上角「保存」，成片会出现在系统相册的「照片水印」中，保存后可直接分享。
 
-| [![玉兰和五个色点](../docs/images/android-palette.webp)](../docs/images/android-palette.webp) | [![林间小路和胶片齿孔](../docs/images/android-film.webp)](../docs/images/android-film.webp) | [![海边列车和橙色日期](../docs/images/android-stamp.webp)](../docs/images/android-stamp.webp) |
+| [![玉兰和五个色点](../docs/images/android-palette.webp)](../docs/images/android-palette.webp) | [![湖畔独木舟和胶片齿孔](../docs/images/android-film.webp)](../docs/images/android-film.webp) | [![海边列车和橙色日期](../docs/images/android-stamp.webp)](../docs/images/android-stamp.webp) |
 | :---: | :---: | :---: |
 | **取色条** · 从照片提取五色 | **胶片** · 在齿孔旁印上参数 | **时间印** · 自动读日期或手填 |
 
-以上三张均由 1.8.0 导出。列车场景由 AI 生成，右下角日期是手填示例。支持 JPEG、PNG、HEIC、WebP 等系统可解码的图片。签名、编辑和导出设置保存在本机。
+以上三张均由安卓版 1.8.0 导出。玉兰、湖景和列车均为 AI 生成的样图。前两张使用模拟的机型与曝光参数，列车右下角的日期为手填示例。
+
+支持 JPEG、PNG、HEIC、WebP 等系统可解码的图片。签名、编辑和导出设置保存在本机。
 
 ## 编辑
 
