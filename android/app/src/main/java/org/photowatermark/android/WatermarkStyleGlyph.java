@@ -99,14 +99,22 @@ final class WatermarkStyleGlyph extends Drawable {
         canvas.drawColor(black ? 0xff323236 : 0xfffafafa);
         switch (style) {
             case STRIP -> {
-                photo(canvas, 2, 2, 60, 53);
+                photo(canvas, 0, 0, 62, 54);
                 mark(canvas, 4, 56, 15, ink);
                 mark(canvas, 32, 56, 26, ink);
             }
             case BORDER, INSTANT -> {
                 boolean instant = style == WatermarkRenderer.Style.INSTANT;
                 if (instant) canvas.drawColor(0xfffff4e0);
-                photo(canvas, 4, 4, 58, instant ? 44 : 49);
+                if (!instant) {
+                    paint.setColor(black ? 0xff88847a : 0xffbfb9ad);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(.6f);
+                    canvas.drawRect(6, 6, 56, 48, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
+                if (instant) photo(canvas, 4, 4, 58, 44);
+                else photo(canvas, 8, 8, 54, 46);
                 if (instant) {
                     paint.setColor(ink);
                     paint.setTextSize(5.5f);
@@ -115,6 +123,35 @@ final class WatermarkStyleGlyph extends Drawable {
                     paint.setTypeface(null);
                 } else mark(canvas, 23, 52, 16, ink);
                 mark(canvas, 17, 56, 28, ink);
+            }
+            case SIDEBAR -> {
+                canvas.drawColor(0xfff5f1e8);
+                photo(canvas, 2, 2, 50, 60);
+                paint.setColor(0xffbd432b);
+                canvas.drawCircle(56, 7, 2, paint);
+                paint.setColor(ink);
+                canvas.drawRect(57, 12, 58.5f, 26, paint);
+                canvas.drawRect(53, 12, 54.5f, 44, paint);
+            }
+            case CALENDAR -> {
+                canvas.drawColor(0xfffbf8f2);
+                photo(canvas, 2, 2, 60, 46);
+                paint.setColor(0xffb43e2e);
+                paint.setTextSize(8);
+                canvas.drawText("16", 6, 55, paint);
+                mark(canvas, 5, 57, 11, ink);
+                paint.setColor(0xffc9bcab);
+                canvas.drawRect(20, 49, 21, 59, paint);
+                mark(canvas, 25, 51, 15, ink);
+                mark(canvas, 25, 55, 29, ink);
+            }
+            case CINEMA -> {
+                canvas.drawColor(0xff101114);
+                photo(canvas, 0, 10, 62, 52);
+                mark(canvas, 5, 56, 7, 0xffc5a160);
+                mark(canvas, 50, 56, 7, 0xffc5a160);
+                mark(canvas, 21, 54, 20, -1);
+                mark(canvas, 16, 58, 30, -1);
             }
             case PALETTE -> {
                 photo(canvas, 2, 2, 60, 51);
@@ -173,8 +210,10 @@ final class WatermarkStyleGlyph extends Drawable {
             canvas.drawRect(target, paint);
             return;
         }
-        int crop = Math.round(tile.getHeight() * (1 - target.height() / target.width()) / 2);
-        canvas.drawBitmap(tile, new Rect(0, crop, tile.getWidth(), tile.getHeight() - crop), target, paint);
+        float scale = Math.max(target.width() / tile.getWidth(), target.height() / tile.getHeight());
+        int x = Math.round((tile.getWidth() - target.width() / scale) / 2);
+        int y = Math.round((tile.getHeight() - target.height() / scale) / 2);
+        canvas.drawBitmap(tile, new Rect(x, y, tile.getWidth() - x, tile.getHeight() - y), target, paint);
     }
 
     private void mark(Canvas canvas, int x, int y, int w, int color) {

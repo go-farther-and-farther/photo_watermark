@@ -39,6 +39,9 @@ final class WatermarkRenderer {
         STAMP("时间印", ExportSizing.Frame.OVERLAY),
         PALETTE("取色条", ExportSizing.Frame.PALETTE),
         INSTANT("拍立得", ExportSizing.Frame.INSTANT),
+        SIDEBAR("侧题签", ExportSizing.Frame.SIDEBAR),
+        CALENDAR("日历卡", ExportSizing.Frame.CALENDAR),
+        CINEMA("银幕", ExportSizing.Frame.CINEMA),
         NONE("无水印", ExportSizing.Frame.OVERLAY),
         ART("艺术字体", ExportSizing.Frame.OVERLAY),
         CUSTOM("自定义文字", ExportSizing.Frame.OVERLAY);
@@ -57,6 +60,10 @@ final class WatermarkRenderer {
 
         boolean hasTextFooter() {
             return frame != ExportSizing.Frame.OVERLAY && !isParameterCard();
+        }
+
+        String framePosition() {
+            return this == SIDEBAR ? "边框右侧" : "边框底部";
         }
 
         boolean isParameterCard() {
@@ -126,7 +133,7 @@ final class WatermarkRenderer {
         }
     }
 
-    record Preview(Bitmap bitmap, Overlay overlay) {}
+    record Preview(Bitmap bitmap, Overlay overlay, Rect photoArea) {}
 
     private record OverlayLine(String text, TextPaint paint, float left, float right, float top, float bottom,
                                float baseline, boolean digits) {
@@ -155,18 +162,18 @@ final class WatermarkRenderer {
         private final List<OverlayLine> lines;
         private final int width;
         private final int height;
-        private final int photoOffset;
+        private final ExportSizing.Margins margins;
         private final float blockWidth;
         private final float blockHeight;
         private final float left;
         private final float top;
         private final WatermarkText.Travel travel;
 
-        Overlay(List<OverlayLine> lines, int width, int height, int photoOffset, float inset) {
+        Overlay(List<OverlayLine> lines, int width, int height, ExportSizing.Margins margins, float inset) {
             this.lines = lines;
             this.width = width;
             this.height = height;
-            this.photoOffset = photoOffset;
+            this.margins = margins;
             float leading = 0f;
             float right = 0f;
             float upper = Float.POSITIVE_INFINITY;
@@ -191,7 +198,7 @@ final class WatermarkRenderer {
         }
 
         void photoBounds(RectF out) {
-            out.set(photoOffset, photoOffset, photoOffset + width, photoOffset + height);
+            out.set(margins.left(), margins.top(), margins.left() + width, margins.top() + height);
         }
 
         void customBounds(RectF out, WatermarkText.Point point) {
@@ -204,7 +211,7 @@ final class WatermarkRenderer {
             WatermarkText.Point origin = travel.origin(free ? customPoint : position.point());
             for (OverlayLine line : lines) {
                 float indent = free ? -left : (blockWidth - (line.right() - line.left())) * position.x - line.left();
-                line.draw(canvas, photoOffset + origin.x() + indent, photoOffset + origin.y() - top);
+                line.draw(canvas, margins.left() + origin.x() + indent, margins.top() + origin.y() - top);
             }
         }
     }
@@ -246,14 +253,15 @@ final class WatermarkRenderer {
     // 拖动时只重画文字层，照片的解码和调色结果继续复用。
     Preview renderPreview(PhotoLibrary.Photo photo, Style style, String signature, ColorAdjustments color,
                           TextOptions options) {
-        if (!style.supportsTextOptions() || style.hasTextFooter() && !options.onPhotoWithFrame()) {
-            return new Preview(render(photo, style, signature, color, options), null);
-        }
         int w = photo.bitmap().getWidth();
         int h = photo.bitmap().getHeight();
-        Overlay overlay = prepareOverlay(photo.metadata(), signature, w, h,
-                options.frameSizeFor(style).side(Math.min(w, h)), style, options);
-        return new Preview(render(photo, style, signature, color, options, false, false), overlay);
+        ExportSizing.Margins margins = options.frameSizeFor(style).margins(Math.min(w, h));
+        Rect area = new Rect(margins.left(), margins.top(), margins.left() + w, margins.top() + h);
+        if (!style.supportsTextOptions() || style.hasTextFooter() && !options.onPhotoWithFrame()) {
+            return new Preview(render(photo, style, signature, color, options), null, area);
+        }
+        Overlay overlay = prepareOverlay(photo.metadata(), signature, w, h, style, options);
+        return new Preview(render(photo, style, signature, color, options, false, false), overlay, area);
     }
 
     // 预览和导出共用绘制规则，坐标、字高和边框随照片尺寸缩放。
@@ -274,11 +282,13 @@ final class WatermarkRenderer {
         int h = source.getHeight();
         int shortSide = Math.min(w, h);
         ExportSizing.FrameSize frame = options.frameSizeFor(style);
-        int side = frame.side(shortSide);
-        int bottom = frame.bottom(shortSide);
+        ExportSizing.Margins margins = frame.margins(shortSide);
+        int side = margins.left();
+        int top = margins.top();
+        int bottom = margins.bottom();
         CardContent card = style.isParameterCard() ? cardContent(style, photo.metadata(), signature, options.card()) : null;
         if (card != null && !card.hasHeading() && !card.hasDetails()) bottom = 0;
-        Bitmap result = Bitmap.createBitmap(w + side * 2, h + side + bottom, Bitmap.Config.ARGB_8888);
+        Bitmap result = Bitmap.createBitmap(w + side + margins.right(), h + top + bottom, Bitmap.Config.ARGB_8888);
         Bitmap toned = source;
         // RAW 已在显影阶段做过曝光、色温、色偏，这里只补滑杆与已显影值的差。
         ColorAdjustments effective = color.over(photo.develop());
@@ -289,12 +299,15 @@ final class WatermarkRenderer {
             canvas.drawColor(switch (style) {
                 case FILM -> 0xff171512;
                 case INSTANT -> 0xfffff6e5;
+                case SIDEBAR -> 0xfff5f1e8;
+                case CALENDAR -> 0xfffbf8f2;
+                case CINEMA -> 0xff101114;
                 default -> darkBorder ? 0xff191919 : Color.WHITE;
             });
             Paint photoPaint = new Paint(imagePaint);
             applyColor(photoPaint, effective);
 
-            RectF photoBox = new RectF(side, side, side + w, side + h);
+            RectF photoBox = new RectF(side, top, side + w, top + h);
             if (style == Style.BLUR) {
                 float radius = Math.min(side, shortSide * .025f);
                 drawBlurredBackground(canvas, toned, photoPaint, photoBox, radius, shortSide);
@@ -309,14 +322,23 @@ final class WatermarkRenderer {
                 canvas.restore();
             }
             switch (style) {
-                case STRIP, BORDER, BLUR, FILM, PALETTE, INSTANT -> {
+                case STRIP, BORDER, BLUR, FILM, PALETTE, INSTANT, SIDEBAR, CALENDAR, CINEMA -> {
                     if (style == Style.FILM) drawPerforations(canvas, w, h, side, bottom);
                     if (style == Style.PALETTE) drawPalette(canvas, result, side, w, h, bottom);
+                    if (style == Style.BORDER) drawMatLine(canvas, photoBox, side, bottom, shortSide, darkBorder);
                     if (!drawTextLayer) break;
                     if (options.onPhotoWithFrame()) {
-                        drawOverlay(canvas, photo, signature, w, h, side, style, options);
+                        drawOverlay(canvas, photo, signature, w, h, style, options);
+                    } else if (style == Style.SIDEBAR) {
+                        // 只旋转题签坐标系，保留原片方向和全部像素。
+                        canvas.save();
+                        canvas.translate(result.getWidth(), top);
+                        canvas.rotate(90);
+                        drawFrameText(canvas, photo.metadata(), signature, 0, h, 0,
+                                margins.right(), shortSide, style, options);
+                        canvas.restore();
                     } else {
-                        drawFrameText(canvas, photo.metadata(), signature, side, w, h + side,
+                        drawFrameText(canvas, photo.metadata(), signature, side, w, h + top,
                                 bottom, shortSide, style, options);
                     }
                 }
@@ -327,7 +349,7 @@ final class WatermarkRenderer {
                 }
                 case WORDMARK -> drawWordmark(canvas, photo.metadata(), signature, w, h, shortSide);
                 case TEXT, STAMP, ART, CUSTOM -> {
-                    if (drawTextLayer) drawOverlay(canvas, photo, signature, w, h, side, style, options);
+                    if (drawTextLayer) drawOverlay(canvas, photo, signature, w, h, style, options);
                 }
                 case NONE -> {}
             }
@@ -343,8 +365,8 @@ final class WatermarkRenderer {
     }
 
     private void drawOverlay(Canvas canvas, PhotoLibrary.Photo photo, String signature,
-                             int w, int h, int side, Style style, TextOptions options) {
-        Overlay overlay = prepareOverlay(photo.metadata(), signature, w, h, side, style, options);
+                             int w, int h, Style style, TextOptions options) {
+        Overlay overlay = prepareOverlay(photo.metadata(), signature, w, h, style, options);
         if (overlay != null) overlay.draw(canvas, options.position(), options.customPoint());
     }
 
@@ -497,11 +519,46 @@ final class WatermarkRenderer {
         }
     }
 
+    private static void drawMatLine(Canvas canvas, RectF photo, int side, int bottom, int unit, boolean dark) {
+        float gap = Math.min(unit * .014f, Math.min(side * .5f, bottom * .10f));
+        if (gap < 1) return;
+        Paint rule = new Paint(Paint.ANTI_ALIAS_FLAG);
+        rule.setColor(dark ? 0xff716e67 : 0xffbbb6ab);
+        rule.setStyle(Paint.Style.STROKE);
+        rule.setStrokeWidth(Math.max(1, unit * .0012f));
+        canvas.drawRect(photo.left - gap, photo.top - gap, photo.right + gap, photo.bottom + gap, rule);
+    }
+
+    // 日期取自照片详情。缺失时收起日期栏，保留左侧强调线。
+    private static float drawCalendar(Canvas canvas, String captured, int x, int y, int unit, int height,
+                                      TextOptions options, int ink, boolean hasRows) {
+        int accent = options.ink() == WatermarkText.Ink.AUTO ? (ink & 0xff000000) | 0xb43e2e : ink;
+        Paint rule = new Paint(Paint.ANTI_ALIAS_FLAG);
+        float column = unit * .23f;
+        boolean date = !captured.isEmpty() && options.content() != WatermarkText.Content.SIGNATURE
+                && options.content() != WatermarkText.Content.HIDDEN;
+        if (date) {
+            float scale = Math.min(options.scale() / 100f, 1.18f);
+            drawParameterLine(canvas, captured.substring(8, 10), x + column / 2, y + height * .37f, column * .86f,
+                    height * .52f * scale, accent, CAMERA_TITLE, Paint.Align.CENTER);
+            drawParameterLine(canvas, captured.substring(0, 7).replace('-', '.'), x + column / 2,
+                    y + height * .77f, column * .86f, height * .17f * scale, ink, Typeface.MONOSPACE, Paint.Align.CENTER);
+        }
+        float start = date ? column : unit * .025f;
+        if (hasRows) {
+            rule.setColor(date ? Color.argb(Color.alpha(ink) / 3, 80, 72, 60) : accent);
+            canvas.drawRect(x + start, y + height * .19f, x + start + unit * (date ? .0018f : .007f),
+                    y + height * .81f, rule);
+        }
+        return start + unit * .044f;
+    }
+
     private void drawFrameText(Canvas canvas, PhotoLibrary.Metadata metadata, String signature,
                                int left, int w, int h, int bottom, int shortSide, Style style, TextOptions options) {
         WatermarkText.Footer footer = WatermarkText.footer(options.content(), signature,
                 WatermarkRules.cameraTitle(metadata.make(), metadata.model()), metadata.parameters());
-        boolean light = style != Style.BLUR && style != Style.FILM && (style != Style.BORDER || !options.darkFrame());
+        boolean light = style != Style.BLUR && style != Style.FILM && style != Style.CINEMA
+                && (style != Style.BORDER || !options.darkFrame());
         int textColor = Math.round(options.opacity() * 2.55f) << 24 | options.ink().colorOn(light);
         Typeface signatureFont = options.font() == WatermarkText.Font.DEFAULT
                 ? Typeface.DEFAULT : textTypeface(options.font(), style);
@@ -515,18 +572,45 @@ final class WatermarkRenderer {
             }
             if (options.ink() == WatermarkText.Ink.AUTO) textColor = textColor & 0xff000000 | 0xffba61;
         } else if (style != Style.STRIP) {
-            if (style == Style.INSTANT && options.font() == WatermarkText.Font.DEFAULT) {
-                cameraFont = signatureFont = textTypeface(WatermarkText.Font.PLAYFAIR, style);
+            if (options.font() == WatermarkText.Font.DEFAULT) {
+                if (style == Style.INSTANT) cameraFont = signatureFont = textTypeface(WatermarkText.Font.PLAYFAIR, style);
+                if (style == Style.BORDER || style == Style.SIDEBAR) cameraFont = signatureFont = Typeface.SERIF;
             }
             List<WatermarkText.CaptionRow> rows = footer.rows();
-            float step = bottom / (rows.size() + (style == Style.BORDER ? .28f : .58f));
-            boolean palette = style == Style.PALETTE;
-            Paint.Align align = palette ? Paint.Align.LEFT : Paint.Align.CENTER;
+            float inset = shortSide * .04f;
+            float room = w - shortSide * .12f;
+            float centerY = h + bottom * .52f;
+            Paint.Align align = Paint.Align.CENTER;
+            if (style == Style.PALETTE) {
+                align = Paint.Align.LEFT;
+                room = w - shortSide * .40f;
+            } else if (style == Style.BORDER) {
+                centerY = h + bottom * .55f;
+            } else if (style == Style.CALENDAR) {
+                align = Paint.Align.LEFT;
+                inset = drawCalendar(canvas, metadata.captured(), left, h, shortSide, bottom, options,
+                        textColor, !rows.isEmpty());
+                room = w - inset - shortSide * .03f;
+            } else if (style == Style.SIDEBAR && !rows.isEmpty()) {
+                align = Paint.Align.LEFT;
+                inset = shortSide * .105f;
+                room = w - inset - shortSide * .03f;
+                Paint seal = new Paint(Paint.ANTI_ALIAS_FLAG);
+                seal.setColor((textColor & 0xff000000) | 0xbd432b);
+                canvas.drawCircle(left + inset / 2, centerY, Math.min(shortSide * .018f, bottom * .22f), seal);
+            } else if (style == Style.CINEMA && !rows.isEmpty()) {
+                room = w * .68f;
+                Paint line = new Paint();
+                line.setColor((textColor & 0xff000000) | 0xc5a160);
+                float half = Math.max(.5f, shortSide * .001f);
+                canvas.drawRect(left + w * .045f, centerY - half, left + w * .14f, centerY + half, line);
+                canvas.drawRect(left + w * .86f, centerY - half, left + w * .955f, centerY + half, line);
+            }
+            float step = bottom / (rows.size() + (style == Style.BORDER ? 1.0f : .58f));
+            float x = left + (align == Paint.Align.LEFT ? inset : w * .5f);
             for (int i = 0; i < rows.size(); i++) {
                 WatermarkText.CaptionRow row = rows.get(i);
-                float center = h + bottom * .52f + (i - (rows.size() - 1) * .5f) * step;
-                float x = left + (palette ? shortSide * .04f : w * .5f);
-                float room = w - shortSide * (palette ? .40f : .12f);
+                float center = centerY + (i - (rows.size() - 1) * .5f) * step;
                 switch (row.role()) {
                     case CAMERA -> {
                         if (style == Style.BLUR && options.font() == WatermarkText.Font.DEFAULT
@@ -562,7 +646,7 @@ final class WatermarkRenderer {
                 textColor, signatureFont, Paint.Align.LEFT);
     }
 
-    private Overlay prepareOverlay(PhotoLibrary.Metadata metadata, String signature, int w, int h, int side,
+    private Overlay prepareOverlay(PhotoLibrary.Metadata metadata, String signature, int w, int h,
                                    Style style, TextOptions options) {
         boolean stamp = style == Style.STAMP;
         String title = stamp ? CaptureStamp.display(metadata.captured(), options.dateOnly())
@@ -604,7 +688,8 @@ final class WatermarkRenderer {
             }
             lastSize = size;
         }
-        return prepared.isEmpty() ? null : new Overlay(prepared, w, h, side, inset);
+        return prepared.isEmpty() ? null : new Overlay(prepared, w, h,
+                options.frameSizeFor(style).margins(shortSide), inset);
     }
 
     synchronized Typeface textTypeface(WatermarkText.Font font, Style style) {

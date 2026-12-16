@@ -24,7 +24,9 @@ public class CreativeStylesTest {
     }
 
     @Test public void independentFrameSizesMatchExportBudget() {
-        for (var frame : List.of(ExportSizing.Frame.FILM, ExportSizing.Frame.PALETTE, ExportSizing.Frame.INSTANT)) {
+        assertEquals(12, HomeStyles.ALL.size());
+        for (var frame : ExportSizing.Frame.values()) {
+            if (frame == ExportSizing.Frame.OVERLAY) continue;
             assertEquals(frame.size, WatermarkFrame.defaults(frame).size(frame));
             long budget = ExportSizing.estimateBytes(3000, 2000, frame);
             assertArrayEquals(new int[]{3000, 2000}, ExportSizing.fitPhoto(3000, 2000, frame, budget, 4000));

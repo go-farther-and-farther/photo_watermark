@@ -38,6 +38,8 @@ final class CameraFolder implements CameraSource {
 
     @Override public boolean isFolder() { return true; }
 
+    @Override public String historyKey() { return "tree/" + tree.getAuthority() + "/" + root; }
+
     @Override public String open() {
         String name = FolderPhotoSource.name(resolver, tree, root, signal);
         return name == null ? "USB 存储" : "USB 存储 · " + name;

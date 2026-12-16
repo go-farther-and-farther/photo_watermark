@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -271,8 +272,8 @@ final class TonePanel extends LinearLayout {
         samples.forEach((preset, sample) -> sample.show(tile, preset == state.preset()));
     }
 
-    void setHistogram(Bitmap image, int side, int footer) {
-        histogram.show(image, side, footer);
+    void setHistogram(Bitmap image, Rect photoArea) {
+        histogram.show(image, photoArea);
     }
 
     private void buildPresets() {

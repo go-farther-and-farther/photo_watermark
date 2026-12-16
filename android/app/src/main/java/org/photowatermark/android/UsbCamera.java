@@ -23,6 +23,7 @@ final class UsbCamera implements CameraSource {
     private final UsbDevice device;
     private final MtpDevice mtp;
     private int[] cards;
+    private String historyKey;
 
     UsbCamera(UsbManager usb, UsbDevice device) {
         this.usb = usb;
@@ -46,8 +47,21 @@ final class UsbCamera implements CameraSource {
         }
         MtpDeviceInfo info = mtp.getDeviceInfo();
         if (info == null) throw new IOException("读不到相机信息，请唤醒相机后重试");
-        return CameraBrand.title(device.getVendorId(), info.getManufacturer(), info.getModel());
+        String title = CameraBrand.title(device.getVendorId(), info.getManufacturer(), info.getModel());
+        String serial = info.getSerialNumber();
+        if (serial == null || serial.isEmpty()) {
+            try {
+                serial = device.getSerialNumber();
+            } catch (SecurityException ignored) {
+                // 系统可能限制读取序列号，此时按机型区分。
+            }
+        }
+        historyKey = "usb/" + device.getVendorId() + "/" + device.getProductId() + "/"
+                + title + "/" + (serial == null ? "" : serial);
+        return title;
     }
+
+    @Override public String historyKey() { return historyKey; }
 
     @Override public int[] handles() throws IOException {
         int[] slots = mtp.getStorageIds();

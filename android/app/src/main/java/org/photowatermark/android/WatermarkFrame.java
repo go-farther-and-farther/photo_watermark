@@ -11,20 +11,19 @@ record WatermarkFrame(int width, int footer) {
     }
 
     static WatermarkFrame defaults(ExportSizing.Frame frame) {
-        return switch (frame) {
-            case STRIP -> new WatermarkFrame(3, 7);
-            case BORDER -> new WatermarkFrame(4, 10);
-            case BLUR -> new WatermarkFrame(8, 15);
-            case PARAMETER_CARD -> new WatermarkFrame(0, 15);
-            case FILM -> new WatermarkFrame(7, 12);
-            case PALETTE -> new WatermarkFrame(3, 11);
-            case INSTANT -> new WatermarkFrame(6, 19);
-            case OVERLAY -> throw new IllegalArgumentException("无边框样式没有边框设置");
-        };
+        if (frame == ExportSizing.Frame.OVERLAY) throw new IllegalArgumentException("无边框样式没有边框设置");
+        return new WatermarkFrame(frame.side(100), frame.bottom(100));
+    }
+
+    WatermarkFrame upgrade(ExportSizing.Frame frame) {
+        // 旧版自动保存过所有样式的默认值，只迁移与旧默认完全一致的两组尺寸。
+        if (frame == ExportSizing.Frame.STRIP && width == 3 && footer == 7
+                || frame == ExportSizing.Frame.BORDER && width == 4 && footer == 10) return defaults(frame);
+        return this;
     }
 
     ExportSizing.FrameSize size(ExportSizing.Frame frame) {
-        return new ExportSizing.FrameSize(frame == ExportSizing.Frame.PARAMETER_CARD ? 0 : width / 100f,
+        return new ExportSizing.FrameSize(frame, frame == ExportSizing.Frame.PARAMETER_CARD ? 0 : width / 100f,
                 footer / 100f);
     }
 }

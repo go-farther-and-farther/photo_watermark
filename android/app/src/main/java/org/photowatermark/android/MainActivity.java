@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
@@ -507,12 +508,14 @@ public final class MainActivity extends Activity {
         cardStyle = readChoice(prefs, "card_variant", CARD_STYLES, cardStyle);
         overlayStyle = readChoice(prefs, "overlay_variant", OVERLAY_STYLES, overlayStyle);
         homeStyles = HomeStyles.restore(prefs.getString("home_styles", ""));
+        boolean upgradeFrames = !prefs.getBoolean("frame_defaults_112", false);
         for (ExportSizing.Frame frame : ExportSizing.Frame.values()) {
             if (frame == ExportSizing.Frame.OVERLAY) continue;
             WatermarkFrame defaults = WatermarkFrame.defaults(frame);
-            watermarkFrames.put(frame, new WatermarkFrame(
+            WatermarkFrame saved = new WatermarkFrame(
                     prefs.getInt("frame_width_" + frame.name(), defaults.width()),
-                    prefs.getInt("frame_footer_" + frame.name(), defaults.footer())));
+                    prefs.getInt("frame_footer_" + frame.name(), defaults.footer()));
+            watermarkFrames.put(frame, upgradeFrames ? saved.upgrade(frame) : saved);
         }
         collageMode = prefs.getBoolean("collage", false);
         collageTemplate = readChoice(prefs, "template", CollageLayout.Template.values(), collageTemplate);
@@ -610,6 +613,7 @@ public final class MainActivity extends Activity {
                 .putBoolean("keep_exif", keepExif)
                 // 已判定过就不再重复自动开启；记录当前最高画质是否来自自动开启，供设置页提示。
                 .putBoolean("quality_auto_judged", true).putBoolean("quality_auto_on", qualityAuto);
+        preferences.putBoolean("frame_defaults_112", true);
         watermarkFrames.forEach((frame, dimensions) -> preferences
                 .putInt("frame_width_" + frame.name(), dimensions.width())
                 .putInt("frame_footer_" + frame.name(), dimensions.footer()));
@@ -722,7 +726,8 @@ public final class MainActivity extends Activity {
         photoLabel.setCompoundDrawables(icon(R.drawable.ic_info, colors.ink, 19), null, null, null);
         photoLabel.setCompoundDrawablePadding(dp(8));
         photoLabel.setOnClickListener(v -> {
-            if (!collageMode && style == WatermarkRenderer.Style.STAMP && readWatermarkInfo != null) {
+            if (!collageMode && (style == WatermarkRenderer.Style.STAMP || style == WatermarkRenderer.Style.CALENDAR)
+                    && readWatermarkInfo != null) {
                 editPhotoWatermarkInfo(currentPhotoUri(), readWatermarkInfo);
             } else showPhotoDetails();
         });
@@ -1006,7 +1011,7 @@ public final class MainActivity extends Activity {
         }));
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        if (style == WatermarkRenderer.Style.STAMP) fields[6].requestFocus();
+        if (style == WatermarkRenderer.Style.STAMP || style == WatermarkRenderer.Style.CALENDAR) fields[6].requestFocus();
         else form.requestFocus();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
@@ -1134,7 +1139,7 @@ public final class MainActivity extends Activity {
             dismissSignatureKeyboard();
             clearSignatureUndo();
             SignaturePresets.open(this, colors, getPreferences(MODE_PRIVATE), currentSignaturePreset(),
-                    style.hasTextFooter(), this::applySignaturePreset);
+                    style, this::applySignaturePreset);
         });
         LinearLayout.LayoutParams presetSize = new LinearLayout.LayoutParams(dp(88), -1);
         presetSize.leftMargin = dp(6);
@@ -1414,6 +1419,9 @@ public final class MainActivity extends Activity {
         var location = signaturePlacement.forPhoto(photo);
         boolean framed = style.hasTextFooter();
         boolean footer = framed && !location.onPhotoWithFrame();
+        String placement = style.framePosition();
+        frameBottomPosition.setText(placement);
+        frameBottomPosition.setContentDescription("文字位置：" + placement);
         frameBottomPosition.setVisibility(framed ? View.VISIBLE : View.GONE);
         frameBottomPosition.setSelected(footer);
         positionName.setVisibility(framed || location.position() == WatermarkText.Position.CUSTOM ? View.GONE : View.VISIBLE);
@@ -2872,6 +2880,13 @@ public final class MainActivity extends Activity {
         frameWidthSlider.setEnabled(editing);
         footerHeightSlider.setEnabled(editing);
         if (hasFrame) {
+            String label = switch (style) {
+                case SIDEBAR -> "侧栏宽度";
+                case CINEMA -> "上下黑边";
+                default -> "底栏高度";
+            };
+            ((TextView) ((LinearLayout) footerHeightSlider.getParent()).getChildAt(0)).setText(label);
+            footerHeightSlider.setContentDescription(label);
             frameWidthSlider.setProgress(dimensions.width());
             footerHeightSlider.setProgress(dimensions.footer() - WatermarkFrame.MIN_FOOTER);
         }
@@ -3009,7 +3024,7 @@ public final class MainActivity extends Activity {
             styleTile = null;
             refreshStampDate();
             tonePanel.setSample(null);
-            tonePanel.setHistogram(null, 0, 0);
+            tonePanel.setHistogram(null, null);
             updateStyleTiles();
         }
         if (!canPreview()) {
@@ -3100,8 +3115,7 @@ public final class MainActivity extends Activity {
                     details = details.isEmpty() ? rawInfo : rawInfo + "\n" + details;
                 }
                 if (cachedStyleTile == null) cachedStyleTile = WatermarkStyleGlyph.thumbnail(cachedPhoto.bitmap());
-                publishPreview(revision, image, new PreviewDetails(caption, summary, details, read), null,
-                        cachedStyleTile, cachedPhoto.bitmap().getWidth(), cachedPhoto.bitmap().getHeight());
+                publishPreview(revision, image, new PreviewDetails(caption, summary, details, read), null, cachedStyleTile);
             } catch (OutOfMemoryError error) {
                 showPreviewError(revision, "可用内存不足，无法生成预览");
             } catch (PhotoLibrary.UnreadableRawException | IllegalArgumentException error) {
@@ -3162,8 +3176,8 @@ public final class MainActivity extends Activity {
                 Bitmap image = CollageRenderer.render(getContentResolver(), photos, edit, collagePreviewTiles,
                         () -> revision != previewRevision);
                 Bitmap sample = WatermarkStyleGlyph.thumbnail(collagePreviewTiles.get(photos.get(0)).bitmap());
-                publishPreview(revision, new WatermarkRenderer.Preview(image, null), null, edit.layout(),
-                        sample, image.getWidth(), image.getHeight());
+                Rect area = new Rect(0, 0, image.getWidth(), image.getHeight());
+                publishPreview(revision, new WatermarkRenderer.Preview(image, null, area), null, edit.layout(), sample);
             } catch (CancellationException ignored) {
                 // 用户已更换照片、签名、模式或顺序，等最新的预览任务。
             } catch (IOException error) {
@@ -3180,7 +3194,7 @@ public final class MainActivity extends Activity {
     private record PreviewDetails(String caption, String summary, String details, PhotoWatermarkInfo readInfo) {}
 
     private void publishPreview(int revision, WatermarkRenderer.Preview image, PreviewDetails info,
-                                CollageLayout collageLayout, Bitmap sample, int sourceWidth, int sourceHeight) {
+                                CollageLayout collageLayout, Bitmap sample) {
         runOnUiThread(() -> {
             if (isDestroyed() || isFinishing() || revision != previewRevision) {
                 image.bitmap().recycle();
@@ -3190,14 +3204,15 @@ public final class MainActivity extends Activity {
             syncFullscreenPreview();
             previewMessage.setVisibility(View.GONE);
             tonePanel.setSample(sample);
-            int side = (image.bitmap().getWidth() - sourceWidth) / 2;
-            tonePanel.setHistogram(image.bitmap(), side, image.bitmap().getHeight() - side - sourceHeight);
+            tonePanel.setHistogram(image.bitmap(), image.photoArea());
             if (info != null) {
                 photoCaption = info.caption();
                 photoDetails = info.details();
                 readWatermarkInfo = info.readInfo();
                 refreshStampDate();
-                boolean missingTime = style == WatermarkRenderer.Style.STAMP
+                boolean missingTime = (style == WatermarkRenderer.Style.STAMP
+                        || style == WatermarkRenderer.Style.CALENDAR && !currentSignatureLocation().onPhotoWithFrame()
+                        && textContent != WatermarkText.Content.HIDDEN && textContent != WatermarkText.Content.SIGNATURE)
                         && photoWatermarkEdits.getOrDefault(currentPhotoUri(), readWatermarkInfo).captured().isEmpty();
                 photoLabel.setText(missingTime ? "缺拍摄时间 · 点此补填" : info.summary());
                 if (styleTile != sample) {
@@ -3216,7 +3231,7 @@ public final class MainActivity extends Activity {
                 photoDetails = "";
                 readWatermarkInfo = null;
                 refreshStampDate();
-                tonePanel.setHistogram(null, 0, 0);
+                tonePanel.setHistogram(null, null);
                 previewMessage.setText(message);
                 previewMessage.setVisibility(View.VISIBLE);
             }
