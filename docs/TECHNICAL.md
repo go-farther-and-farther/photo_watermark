@@ -8,6 +8,7 @@
 - [配置系统](#配置系统)
 - [数据流](#数据流)
 - [打包说明](#打包说明)
+- [项目网页](#项目网页)
 - [性能](#性能)
 - [扩展指南](#扩展指南)
 
@@ -523,6 +524,14 @@ exe 内已内嵌字体、字标、Logo 与默认配置；exe 旁放同名文件�
 （依赖 requirements.txt，打包 zip 里附 config.py、水印设置.ini、logos）。
 
 ---
+
+## 项目网页
+
+网页入口是 `docs/index.html`，样式、脚本、图片和字体都通过相对路径加载。可直接打开 HTML，也可以在仓库根目录运行 `py -3 -m http.server 8000 --bind 127.0.0.1 --directory docs`，访问 `http://127.0.0.1:8000/`。
+
+首次发布时，在仓库的 Settings → Pages 中选择 **Deploy from a branch**，指定 `main` 和 `/docs` 后保存。保留 `docs/.nojekyll`，GitHub Pages 会按原样提供整个目录。后续推送该目录的修改即可更新网页。
+
+发布新安装包后，同步更新 `README.md` 和 `docs/index.html` 的下载地址、版本号与使用说明。网页只链接已发布的安装包。首屏样片取自 `input/` 下的三张项目演示图，更新时同步 `docs/images/` 的同名文件与页面参数。
 
 ## 扩展指南
 
