@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>照片水印 Photo Watermark · Windows 与 Android 下载</title>
+  <meta name="description" content="免费开源的照片水印工具。自动读取 EXIF，批量添加拍摄参数、相框和签名。查看成片样式，下载 Android 和 Windows 版本。">
+  <meta name="theme-color" content="#152521">
+  <link rel="icon" href="images/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="windows" viewBox="0 0 24 24">
+      <path fill="currentColor" stroke="none" d="M1 1h10.4v10.4H1zm11.6 0H23v10.4H12.6zM1 12.6h10.4V23H1zm11.6 0H23V23H12.6z"/>
+    </symbol>
+    <symbol id="android" viewBox="0 0 24 24">
+      <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M.25 18.9a11.9 11.9 0 0 1 5.86-9.7L4.13 5.75a.65.65 0 0 1 1.13-.65L7.3 8.62a12 12 0 0 1 9.4 0l2.04-3.52a.65.65 0 0 1 1.13.65L17.89 9.2a11.9 11.9 0 0 1 5.86 9.7zM6.6 13.6a1.05 1.05 0 1 0 2.1 0 1.05 1.05 0 0 0-2.1 0m8.7 0a1.05 1.05 0 1 0 2.1 0 1.05 1.05 0 0 0-2.1 0"/>
+    </symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+    <symbol id="zoom" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+  </svg>
+
+  <header id="top">
+    <div class="wrap bar">
+      <a class="brand" href="#top"><img width="40" height="40" src="images/mark.svg" alt="">照片水印</a>
+      <button class="menu" type="button" aria-expanded="false" aria-controls="navigation" aria-label="导航菜单" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h20M2 12h20M2 18h20"/></svg>
+      </button>
+      <nav id="navigation" aria-label="主导航">
+        <a href="#features">功能亮点</a>
+        <a href="#styles">水印样式</a>
+        <a href="#guide">使用指南</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+      <a class="github" href="https://github.com/go-farther-and-farther/photo_watermark">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.66 22.61c.58.11.8-.25.8-.56v-2.17c-3.24.71-3.93-1.38-3.93-1.38-.53-1.35-1.3-1.7-1.3-1.7-1.06-.72.08-.71.08-.71 1.17.08 1.79 1.2 1.79 1.2 1.04 1.78 2.73 1.27 3.39.97.1-.76.4-1.27.74-1.56-2.58-.29-5.29-1.28-5.29-5.75 0-1.27.45-2.31 1.2-3.12-.12-.3-.52-1.49.12-3.09 0 0 .98-.31 3.2 1.19a11.19 11.19 0 0 1 5.82 0c2.22-1.5 3.2-1.19 3.2-1.19.64 1.6.24 2.79.12 3.09.75.81 1.2 1.85 1.2 3.12 0 4.48-2.72 5.45-5.3 5.74.41.36.78 1.07.78 2.16v3.2c0 .31.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
+        GitHub <svg class="small" aria-hidden="true"><use href="#external"/></svg>
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" aria-label="照片水印与拍摄参数示例">
+      <div class="scenes" aria-live="polite">
+        <figure>
+          <img fetchpriority="high" src="images/Sony.JPG" alt="晨雾笼罩的高山湖泊，红色独木舟停在木栈桥边">
+          <figcaption><strong>Sony ZV-E10</strong> <span>24mm</span> <span>f/8</span> <span>1/125s</span> <span>ISO 100</span></figcaption>
+        </figure>
+        <figure aria-hidden="true">
+          <img fetchpriority="low" src="images/FUJIFILM.jpg" alt="迎着阳光盛开的白玉兰">
+          <figcaption><strong>Fujifilm X-Pro3</strong> <span>56mm</span> <span>f/2.8</span> <span>1/500s</span> <span>ISO 160</span></figcaption>
+        </figure>
+        <figure aria-hidden="true">
+          <img fetchpriority="low" src="images/demo_photo.jpg" alt="池塘中盛开的睡莲">
+          <figcaption><strong>Nikon Z7</strong> <span>120mm</span> <span>f/5.6</span> <span>1/200s</span> <span>ISO 64</span></figcaption>
+        </figure>
+      </div>
+      <div class="wrap hero-content">
+        <p class="label" lang="en">Photo Watermark</p>
+        <h1>给照片留个落款</h1>
+        <p class="intro">自动读取拍摄参数，添加边框、日期和签名。<br>从选片、调色到批量导出，全程在本机完成。</p>
+        <div class="downloads">
+          <a class="windows" href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/v1.6.6/photo_watermark-v1.6.6-win64.zip">
+            <svg aria-hidden="true"><use href="#windows"/></svg>下载 Windows 版<svg class="down" aria-hidden="true"><use href="#download"/></svg>
+          </a>
+          <a class="android" href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/android-v1.8.0/photo-watermark-android-1.8.0.apk">
+            <svg aria-hidden="true"><use href="#android"/></svg>下载 Android 版<svg class="down" aria-hidden="true"><use href="#download"/></svg>
+          </a>
+          <span>v1.6.6 · 便携版 ZIP</span>
+          <span>1.8.0 · 预览版 APK</span>
+        </div>
+      </div>
+      <div class="controls" hidden>
+        <span class="counter" aria-hidden="true"><b>01</b><span class="track"></span><span class="total"></span></span>
+        <button type="button" aria-label="上一张样片"><svg class="back" aria-hidden="true"><use href="#next"/></svg></button>
+        <button type="button" aria-label="下一张样片"><svg aria-hidden="true"><use href="#next"/></svg></button>
+      </div>
+    </section>
+
+    <section class="wrap features" id="features" aria-label="功能亮点">
+      <div>
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M4 12V6a2 2 0 0 1 2-2h6m12 0h6a2 2 0 0 1 2 2v6m0 12v6a2 2 0 0 1-2 2h-6m-12 0H6a2 2 0 0 1-2-2v-6"/>
+          <circle cx="18" cy="18" r="8"/><circle class="dot" cx="18" cy="18" r="2.5"/>
+        </svg>
+        <div><h2>自动读取 EXIF</h2><p>机型、焦距和曝光参数</p></div>
+      </div>
+      <div>
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <rect x="4" y="4" width="28" height="28" rx="4"/><path d="M4 25h28M4 20l9-8 13 13M20 19l5-4 7 7"/><circle class="dot" cx="23" cy="10.5" r="2.5"/>
+        </svg>
+        <div><h2>多种水印样式</h2><p>参数条、胶片与个性签名</p></div>
+      </div>
+      <div>
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="m3 12 15-8 15 8-15 8zM3 19l15 8 15-8"/><path class="accent" d="m3 26 15 8 15-8"/>
+        </svg>
+        <div><h2>批量处理</h2><p>一套设置，整组导出</p></div>
+      </div>
+      <div>
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M18 33C8 29 5 23 5 15V8l13-5 13 5v7c0 8-3 14-13 18Z"/><path class="accent" d="m12 17 4 4 8-8"/>
+        </svg>
+        <div><h2>本地运行</h2><p>无需上传，保留原片</p></div>
+      </div>
+    </section>
+
+    <section id="styles" class="section">
+      <div class="wrap">
+        <p class="label" lang="en">Watermark styles</p>
+        <h2>水印样式</h2>
+        <div class="gallery">
+          <a href="images/android-palette.webp">
+            <div class="print"><img src="images/android-palette.webp" loading="lazy" width="960" height="702" alt="白玉兰下方的机型、参数和五枚色点"><svg aria-hidden="true"><use href="#zoom"/></svg></div>
+            <h3>取色条</h3><p>从画面里提取五种颜色，和拍摄参数一起排在白边上。</p>
+          </a>
+          <a href="images/android-film.webp">
+            <div class="print"><img src="images/android-film.webp" loading="lazy" width="960" height="697" alt="湖景照片上下的胶片齿孔和暖色参数"><svg aria-hidden="true"><use href="#zoom"/></svg></div>
+            <h3>胶片</h3><p>用黑色齿孔框住画面，在底片边缘印上机型和曝光参数。</p>
+          </a>
+          <a href="images/android-stamp.webp">
+            <div class="print"><img src="images/android-stamp.webp" loading="lazy" width="960" height="640" alt="海边列车照片右下角的橙色日期"><svg aria-hidden="true"><use href="#zoom"/></svg></div>
+            <h3>时间印</h3><p>用老相机的橙色数字标记拍摄日期，也可以自己填写。</p>
+          </a>
+        </div>
+        <p class="note">三张成片由 Android 版导出。玉兰、湖景和列车为 AI 生成的样图，拍摄参数与日期仅作演示。</p>
+      </div>
+    </section>
+
+    <section id="guide" class="section wrap">
+      <p class="label" lang="en">Quick start</p>
+      <h2>使用指南</h2>
+      <div class="guides">
+        <article>
+          <h3><svg aria-hidden="true"><use href="#windows"/></svg>Windows</h3>
+          <p>下载 v1.6.6 便携版，解压 ZIP 后双击 EXE。选好照片和水印样式，指定输出目录，再开始批量处理。</p>
+          <p>下图为源码版工作台。RAW 显影、连拍选片和多帧超分需要<a href="https://github.com/go-farther-and-farther/photo_watermark#从源码运行">从源码运行</a>。</p>
+          <a class="screen" href="images/windows-workbench.webp"><img loading="lazy" src="images/windows-workbench.webp" width="1360" height="798" alt="放大查看 Windows 源码版工作台的原图与成片对比"></a>
+          <a class="more" href="https://github.com/go-farther-and-farther/photo_watermark/blob/main/docs/USAGE.md">Windows 操作手册 <svg aria-hidden="true"><use href="#external"/></svg></a>
+        </article>
+        <article>
+          <h3><svg aria-hidden="true"><use href="#android"/></svg>Android</h3>
+          <p>在 Android 10 及以上设备打开 APK，按提示安装 1.8.0 开发预览版。从相册选照片，一次最多可选 50 张。</p>
+          <p>点「样式」挑选边框，在「文字」里添加签名。逐张预览后点「保存」，去相册的「照片水印」里查看成片。</p>
+          <div class="phones">
+            <a class="screen" href="images/android-styles.webp"><img loading="lazy" src="images/android-styles.webp" width="675" height="1500" alt="放大查看 Android 样式选择界面"></a>
+            <a class="screen" href="images/android-presets.webp"><img loading="lazy" src="images/android-presets.webp" width="675" height="1500" alt="放大查看 Android 调色预设"></a>
+            <a class="screen" href="images/android-batch.webp"><img loading="lazy" src="images/android-batch.webp" width="675" height="1500" alt="放大查看 Android 批量保存界面"></a>
+          </div>
+          <a class="more" href="https://github.com/go-farther-and-farther/photo_watermark/blob/main/android/README.md">Android 使用指南 <svg aria-hidden="true"><use href="#external"/></svg></a>
+        </article>
+      </div>
+    </section>
+
+    <section id="faq" class="section">
+      <div class="wrap questions">
+        <div><p class="label" lang="en">FAQ</p><h2>常见问题</h2></div>
+        <div>
+          <details>
+            <summary>照片会上传到服务器吗？</summary>
+            <p>照片的读取、编辑和导出都在本机完成。成片另存，原片保留。</p>
+          </details>
+          <details>
+            <summary>为什么有些照片没有拍摄参数？</summary>
+            <p>截图或经聊天软件压缩的图片可能没有 EXIF 信息。可以换用相机原片，或在 Android 版的「详情 → 编辑拍摄信息」里手动补充。</p>
+          </details>
+          <details>
+            <summary>Windows 便携版和源码版有什么区别？</summary>
+            <p>v1.6.6 便携版解压就能加水印。要使用新版工作台，请按<a href="https://github.com/go-farther-and-farther/photo_watermark#从源码运行">源码运行说明</a>安装 Python 和项目依赖。</p>
+          </details>
+          <details>
+            <summary>在哪里看更新或反馈问题？</summary>
+            <p>在 <a href="https://github.com/go-farther-and-farther/photo_watermark/releases">GitHub Releases</a> 查看版本说明与安装包。遇到问题可以<a href="https://github.com/go-farther-and-farther/photo_watermark/issues">提交 Issue</a>，或加入 QQ 交流群 960527149。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="#top"><img width="34" height="34" alt="" src="images/mark.svg">照片水印</a>
+      <a href="https://github.com/go-farther-and-farther/photo_watermark/blob/main/LICENSE">MIT 许可证</a>
+      <a href="https://github.com/go-farther-and-farther/photo_watermark/releases">全部版本</a>
+      <a href="#top">返回顶部 ↑</a>
+    </div>
+  </footer>
+
+  <dialog aria-label="查看大图">
+    <button type="button" aria-label="关闭大图"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg></button>
+    <img alt="">
+  </dialog>
+</body>
+</html>
