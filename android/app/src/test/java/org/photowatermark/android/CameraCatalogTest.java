@@ -57,6 +57,36 @@ public class CameraCatalogTest {
                 CameraCatalog.visible(List.of(old, unknown, newest), CameraCatalog.Filter.ALL));
     }
 
+    @Test public void firstScanAndEmptyCardAreDifferentFromAnUnreadCard() {
+        var first = new CameraCatalog.Scan(null);
+        assertFalse(first.hasPrevious());
+        var next = new CameraCatalog.Scan(first.current);
+        assertTrue(next.hasPrevious());
+        assertTrue(next.add(photo(1, "DSC_0010.NEF", 0), false));
+        assertFalse(new CameraCatalog.Scan(next.current).add(photo(12, "DSC_0010.NEF", 0), false));
+    }
+
+    @Test public void rereadIgnoresTransientHandlesAndFindsBurstsOlderDatesAndJpegPairs() {
+        var first = new CameraCatalog.Scan(null);
+        assertFalse(first.add(photo(1, "DSC_9999.NEF", 30), false));
+        var next = new CameraCatalog.Scan(first.current);
+        assertFalse(next.add(CameraCatalog.photo(88, 0x10001, 800, "DSC_9999.NEF", 5000, 30), false));
+        assertTrue(next.add(photo(2, "DSC_9999.JPG", 30), false));
+        assertTrue(next.add(photo(3, "DSC_0001.NEF", 30), false));
+        assertTrue(next.add(photo(4, "DSC_0002.NEF", 10), false));
+        assertTrue(next.add(photo(1, "DSC_9999.NEF", 70), false));
+        assertTrue(next.add(CameraCatalog.photo(1, 0x10001, 7, "DSC_9999.NEF", 5001, 30), false));
+        assertTrue(next.add(CameraCatalog.photo(1, 0x20001, 7, "DSC_9999.NEF", 5000, 30), false));
+    }
+
+    @Test public void storageImportDistinguishesFoldersWithIdenticalFilenames() {
+        var first = new CameraCatalog.Scan(null);
+        first.add(photo(1, "DSC_1234.JPG", 0), true);
+        var next = new CameraCatalog.Scan(first.current);
+        assertFalse(next.add(photo(2, "DSC_1234.JPG", 0), true));
+        assertTrue(next.add(CameraCatalog.photo(1, 0x10001, 8, "DSC_1234.JPG", 5000, 0), true));
+    }
+
     @Test public void ignoresVideosSidecarsAndPaths() {
         for (String name : List.of("DCIM", "clip.MOV", "DSC_0001.XMP", ".cache.JPG", "../x.JPG",
                 "sub\\test.NEF", "a\nb.JPG", "a".repeat(201) + ".jpg")) assertNull(photo(1, name, 0));

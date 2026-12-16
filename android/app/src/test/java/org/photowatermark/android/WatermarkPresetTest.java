@@ -13,6 +13,14 @@ public class WatermarkPresetTest {
             125, 64, WatermarkText.Content.SIGNATURE_WITH_EXIF,
             WatermarkText.Font.LXGW_WEN_KAI, WatermarkText.Ink.GOLD);
 
+    @Test public void newFramePresetsAndOldSavedDimensionsRoundTripUnchanged() throws Exception {
+        for (Style style : new Style[]{Style.SIDEBAR, Style.CALENDAR, Style.CINEMA, Style.BORDER}) {
+            var preset = new WatermarkPreset(style, new WatermarkFrame(4, 10), false, false,
+                    CardOptions.DEFAULT, TEXT, new ToneState().snapshot());
+            assertEquals(preset, WatermarkPreset.decode(preset.encode()));
+        }
+    }
+
     @Test public void presetRetainsAllToneControlsAndCurrentStyleAcrossNewImports() throws Exception {
         ToneState tone = new ToneState();
         ToneHistory history = new ToneHistory(tone);

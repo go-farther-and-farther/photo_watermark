@@ -47,6 +47,7 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
     private final FolderPreviewLoader large = new FolderPreviewLoader(1440);
     private final FolderPreviewLoader small = new FolderPreviewLoader();
     private final ArrayList<Photo> catalog = new ArrayList<>();
+    private final ArrayList<Photo> added = new ArrayList<>();
     private final LinkedHashSet<Photo> selected = new LinkedHashSet<>();
     private final EnumMap<Filter, Button> filters = new EnumMap<>(Filter.class);
     private final ArrayList<Uri> originals = new ArrayList<>();
@@ -61,6 +62,13 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
     private TextView transferTitle;
     private Button primary;
     private Button latest;
+    private Button newOnly;
+    private LinearLayout empty;
+    private TextView emptyHint;
+    private Button showAll;
+    private boolean onlyNew;
+    private boolean hasPrevious;
+    private boolean saveFailed;
     private Button toggle;
     private LinearLayout strip;
     private FolderPreviewLoader.Preview hero;
@@ -185,6 +193,7 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         folder = source.isFolder();
         if (folder) connector.pause(true);
         disconnected = false;
+        filter = Filter.ALL;
         selected.clear();
         status.setText(folder ? "正在打开 USB 存储…" : "正在连接相机…");
         refresh.setEnabled(false);
@@ -273,8 +282,19 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         status.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         status.setPadding(dp(6), 0, 0, 0);
         status.setMinHeight(dp(36));
-        body.addView(status);
+        LinearLayout summary = row();
+        summary.addView(status, flex());
+        newOnly = button("只看新拍", false, () -> {
+            onlyNew = !onlyNew;
+            updateGallery();
+            grid.setSelection(0);
+        });
+        summary.addView(newOnly, dp(110), dp(38));
+        summary.setMinimumHeight(dp(50));
+        body.addView(summary);
         catalog.clear();
+        added.clear();
+        hasPrevious = onlyNew = saveFailed = false;
         visible = List.of();
         grid = new GridView(getContext());
         grid.setNumColumns(FolderPhotos.columns(getResources().getConfiguration().screenWidthDp));
@@ -287,6 +307,18 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
             return true;
         });
         body.addView(grid, fill());
+        empty = column();
+        empty.setGravity(Gravity.CENTER);
+        emptyHint = text("", 15, colors.muted);
+        empty.addView(emptyHint);
+        showAll = button("查看全部", false, () -> {
+            filter = Filter.ALL;
+            onlyNew = false;
+            updateGallery();
+            grid.setSelection(0);
+        });
+        empty.addView(showAll, space(dp(165), dp(44), 14));
+        body.addView(empty, fill());
         footer("导入并编辑", this::copySelection);
         remaining = -1;
         skipped = 0;
@@ -295,22 +327,46 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         connector.pause(paused || folder);
     }
 
-    @Override public void listed(List<Photo> chunk, int left, int unread) {
-        catalog.addAll(chunk);
-        remaining = left;
-        skipped = unread;
+    @Override public void listed(CameraSession.Page page) {
+        if (remaining == -1) {
+            hasPrevious = page.hasPrevious();
+            onlyNew = hasPrevious && selected.isEmpty();
+        }
+        catalog.addAll(page.photos());
+        added.addAll(page.added());
+        remaining = page.remaining();
+        skipped = page.skipped();
+        saveFailed = page.saveFailed();
         if (remaining == 0) selected.retainAll(new LinkedHashSet<>(catalog));
         updateGallery();
     }
 
     private void updateGallery() {
-        visible = CameraCatalog.visible(catalog, filter);
+        visible = CameraCatalog.visible(onlyNew ? added : catalog, filter);
+        filters.get(Filter.ALL).setText(onlyNew ? "全部格式" : Filter.ALL.label);
         filters.forEach((type, button) -> paint(button, type == filter));
+        newOnly.setVisibility(hasPrevious ? VISIBLE : GONE);
+        newOnly.setText(onlyNew ? "✓ 只看新拍" : "只看新拍");
+        paint(newOnly, onlyNew);
+        boolean noMatch = remaining == 0 && visible.isEmpty();
+        grid.setVisibility(noMatch ? GONE : VISIBLE);
+        empty.setVisibility(noMatch ? VISIBLE : GONE);
+        if (noMatch) {
+            emptyHint.setText(skipped != 0 ? "部分文件未读到，请刷新重试"
+                    : onlyNew && added.isEmpty() ? "上次读卡后没有新照片"
+                    : filter != Filter.ALL ? "没有符合条件的 " + filter.label + " 照片" : "没有找到可读的照片");
+            showAll.setText("查看全部 " + catalog.size() + " 张");
+            showAll.setVisibility(catalog.isEmpty() ? GONE : VISIBLE);
+        }
         if (remaining != 0) {
             status.setText("已找到 " + visible.size() + " 张  ·  正在读卡…");
         } else {
-            String info = visible.isEmpty() ? "没有找到匹配的照片" : visible.size() + " 张  ·  长按查看缩略图";
-            status.setText(info + (skipped == 0 ? "" : "  ·  " + skipped + " 项未读，点刷新重试"));
+            String info = (onlyNew ? "新拍 " : "") + visible.size() + " 张";
+            if (skipped != 0) info += " · " + skipped + " 项未读，刷新重试";
+            else if (saveFailed) info += " · 未能保存读卡记录";
+            else if (!hasPrevious) info += " · 已记录，下次只看新拍";
+            else info += onlyNew ? " · 共 " + catalog.size() + " 张" : " · 新拍 " + added.size() + " 张";
+            status.setText(info);
         }
         updateSelection();
     }
@@ -336,7 +392,8 @@ final class CameraPage extends LinearLayout implements CameraSession.Listener {
         ((Tiles) grid.getAdapter()).notifyDataSetChanged();
         int n = Math.min(10, limit);
         if (remaining == 0 && !visible.isEmpty()) n = Math.min(n, visible.size());
-        latest.setText(selected.isEmpty() ? "选最新 " + n + " 张" : "清空选择");
+        latest.setText(!selected.isEmpty() ? "清空选择" : remaining == 0 && visible.isEmpty()
+                ? "选最新照片" : "选最新 " + n + " 张");
         latest.setEnabled(!selected.isEmpty() || (remaining == 0 && !visible.isEmpty()));
         latest.setAlpha(latest.isEnabled() ? 1f : .5f);
         long size = 0;

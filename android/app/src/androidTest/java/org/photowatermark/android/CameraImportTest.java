@@ -64,6 +64,7 @@ public class CameraImportTest {
         int rawBlocks = 48;
 
         @Override public String open() { return "Nikon Z7（模拟）"; }
+        @Override public String historyKey() { return "test/" + prefix; }
 
         @Override public int[] handles() {
             int[] ids = new int[count];
@@ -130,6 +131,7 @@ public class CameraImportTest {
         if (activity != null) runner.runOnMainSync(activity::finish);
         runner.waitForIdleSync();
         for (Uri uri : testFiles()) resolver.delete(uri, null, null);
+        CameraReadHistory.path(context.getNoBackupFilesDir(), fake.historyKey()).delete();
     }
 
     @Test public void largeNefPreservesSuffixSizeAndReusesCompletedCopy() throws IOException {
@@ -235,6 +237,56 @@ public class CameraImportTest {
         CameraPage page = (CameraPage) await(v -> v instanceof CameraPage);
         runner.runOnMainSync(() -> page.connect(fake));
         await(v -> v instanceof GridView grid && grid.getCount() == 12);
+    }
+
+    @Test public void cameraRecordsAreSourceSpecificAndTruncatedHistoryFallsBackToAll() throws IOException {
+        var root = context.getNoBackupFilesDir();
+        var first = new CameraReadHistory(root, fake.historyKey());
+        var scan = first.begin();
+        assertFalse(scan.hasPrevious());
+        scan.add(fake.photo(1), false);
+        assertTrue(first.save(scan));
+        assertFalse(new CameraReadHistory(root, fake.historyKey()).begin().add(fake.photo(1), false));
+        assertFalse(new CameraReadHistory(root, fake.historyKey() + "/other").begin().hasPrevious());
+        try (var stream = new FileOutputStream(CameraReadHistory.path(root, fake.historyKey()))) {
+            stream.write(1);
+        }
+        assertFalse(first.begin().hasPrevious());
+    }
+
+    @Test public void reconnectOnlyListsAdditionsAndRefreshCanRevealTheFullCard() {
+        open();
+        label("12 张 · 已记录，下次只看新拍");
+        CameraPage page = (CameraPage) await(v -> v instanceof CameraPage);
+        fake.count = 18;
+        runner.runOnMainSync(() -> page.connect(fake));
+        label("新拍 6 张 · 共 18 张");
+        capture("new-only");
+        click("RAW");
+        label("新拍 3 张 · 共 18 张");
+        click("选最新 3 张");
+        click("清空选择");
+        click("✓ 只看新拍");
+        await(v -> v instanceof GridView grid && grid.getCount() == 9);
+        click("刷新");
+        label("上次读卡后没有新照片");
+        capture("new-empty");
+        click("查看全部 18 张");
+        await(v -> v instanceof GridView grid && grid.getCount() == 18);
+        assertTrue(fake.copied.isEmpty());
+    }
+
+    @Test public void incompleteSecondScanPreservesPreviousRecordAcrossMultiplePages() {
+        open();
+        fake.count = 51;
+        fake.busy = 50;
+        click("刷新");
+        label("新拍 38 张 · 1 项未读，刷新重试");
+        click("刷新");
+        label("新拍 39 张 · 共 51 张");
+        click("JPEG");
+        label("新拍 20 张 · 共 51 张");
+        assertTrue(fake.copied.isEmpty());
     }
 
     @Test public void galleryReadsOnlyThumbnailsUntilConfirmed() {

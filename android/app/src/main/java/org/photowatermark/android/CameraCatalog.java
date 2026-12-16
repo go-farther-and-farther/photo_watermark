@@ -1,5 +1,6 @@
 package org.photowatermark.android;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -7,6 +8,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 
 /** 卡内索引和接收规则。相机给出的句柄仅在本次 USB 会话内有效。 */
 final class CameraCatalog {
@@ -57,6 +59,25 @@ final class CameraCatalog {
                 .thenComparing(Photo::name, String.CASE_INSENSITIVE_ORDER.reversed())
                 .thenComparingInt(Photo::handle));
         return result;
+    }
+
+    /** 以整张卡的上次清单为准，不依赖相机时钟或跨会话不稳定的对象、目录句柄。 */
+    static final class Scan {
+        private final Set<UUID> previous;
+        final Set<UUID> current = new HashSet<>();
+
+        Scan(Set<UUID> previous) { this.previous = previous; }
+
+        boolean hasPrevious() { return previous != null; }
+
+        boolean add(Photo photo, boolean folder) {
+            // 磁盘模式的目录标识由路径生成，可用于区分子目录内的同名文件。
+            String identity = photo.storage + "/" + (folder ? photo.parent : 0) + "/"
+                    + photo.name + "/" + photo.size + "/" + photo.time;
+            UUID key = UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
+            current.add(key);
+            return hasPrevious() && !previous.contains(key);
+        }
     }
 
     /** 开启接收时固定旧文件集合。只在文件落盘或明确不需要时确认，忙碌和短读留待重试。 */

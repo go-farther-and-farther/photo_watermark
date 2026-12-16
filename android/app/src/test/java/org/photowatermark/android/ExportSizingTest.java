@@ -53,7 +53,7 @@ public class ExportSizingTest {
     @Test
     public void newFrameDefaultsAndBoundsKeepPercentageControlsConsistent() {
         ExportSizing.FrameSize strip = WatermarkFrame.defaults(ExportSizing.Frame.STRIP).size(ExportSizing.Frame.STRIP);
-        assertEquals(30, strip.side(1000));
+        assertEquals(0, strip.side(1000));
         assertEquals(70, strip.bottom(1000));
 
         var blur = ExportSizing.Frame.BLUR;
@@ -64,6 +64,26 @@ public class ExportSizingTest {
         ExportSizing.FrameSize card = new WatermarkFrame(30, -8).size(ExportSizing.Frame.PARAMETER_CARD);
         assertEquals(0, card.side(1000));
         assertEquals(40, card.bottom(1000));
+    }
+
+    @Test public void onlyLegacyDefaultPairsMoveToTheNewFrameSizes() {
+        var strip = ExportSizing.Frame.STRIP;
+        var border = ExportSizing.Frame.BORDER;
+        assertEquals(new WatermarkFrame(0, 7), new WatermarkFrame(3, 7).upgrade(strip));
+        assertEquals(new WatermarkFrame(8, 16), new WatermarkFrame(4, 10).upgrade(border));
+        assertEquals(new WatermarkFrame(3, 8), new WatermarkFrame(3, 8).upgrade(strip));
+        assertEquals(new WatermarkFrame(4, 11), new WatermarkFrame(4, 11).upgrade(border));
+        assertEquals(new WatermarkFrame(4, 10), new WatermarkFrame(4, 10).upgrade(ExportSizing.Frame.BLUR));
+    }
+
+    @Test public void asymmetricFramesAllocateTheActualWidthAndHeight() {
+        var sidebar = ExportSizing.Frame.SIDEBAR;
+        var cinema = ExportSizing.Frame.CINEMA;
+        assertEquals(new ExportSizing.Margins(30, 30, 120, 30), sidebar.size.margins(1000));
+        assertEquals(new ExportSizing.Margins(0, 110, 0, 110), cinema.size.margins(1000));
+        long base = 8 * MIB + 1500L * 1000 * 9 / 2;
+        assertEquals(base + 1150L * 1560 * 4, ExportSizing.estimateBytes(1000, 1500, sidebar));
+        assertEquals(base + 1500L * 1220 * 4, ExportSizing.estimateBytes(1500, 1000, cinema));
     }
 
     @Test

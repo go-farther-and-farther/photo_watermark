@@ -7,13 +7,14 @@ final class ExportSizing {
     private static final long MAX_BUDGET = 768 * MIB;
 
     enum Frame {
-        STRIP(0, .092f), OVERLAY(0, 0), BLUR(.08f, .15f), BORDER(.042f, .10f), PARAMETER_CARD(0, .15f),
-        FILM(.07f, .12f), PALETTE(.03f, .11f), INSTANT(.06f, .19f);
+        STRIP(0, .07f), OVERLAY(0, 0), BLUR(.08f, .15f), BORDER(.08f, .16f), PARAMETER_CARD(0, .15f),
+        FILM(.07f, .12f), PALETTE(.03f, .11f), INSTANT(.06f, .19f),
+        SIDEBAR(.03f, .12f), CALENDAR(.03f, .18f), CINEMA(0, .11f);
 
         final FrameSize size;
 
         Frame(float sideRatio, float footerRatio) {
-            size = new FrameSize(sideRatio, footerRatio);
+            size = new FrameSize(this, sideRatio, footerRatio);
         }
 
         int side(int shortSide) {
@@ -25,7 +26,20 @@ final class ExportSizing {
         }
     }
 
-    record FrameSize(float sideRatio, float footerRatio) {
+    record Margins(int left, int top, int right, int bottom) {}
+
+    record FrameSize(Frame frame, float sideRatio, float footerRatio) {
+        // 预览、文字拖动和导出内存估算共用同一套边距。侧题签把文字栏放在右侧。
+        Margins margins(int shortSide) {
+            int edge = side(shortSide);
+            int caption = bottom(shortSide);
+            return switch (frame) {
+                case SIDEBAR -> new Margins(edge, edge, caption, edge);
+                case CINEMA -> new Margins(edge, caption, edge, caption);
+                default -> new Margins(edge, edge, edge, caption);
+            };
+        }
+
         int side(int shortSide) {
             return scaled(shortSide, sideRatio);
         }
@@ -88,10 +102,10 @@ final class ExportSizing {
 
     static long estimateBytes(int width, int height, FrameSize frame) {
         int shortSide = Math.min(width, height);
-        int side = frame.side(shortSide);
-        int bottom = frame.bottom(shortSide);
+        Margins margins = frame.margins(shortSide);
         long source = (long) width * height * 4;
-        long output = (width + 2L * side) * (height + (long) side + bottom) * 4;
+        long output = (width + (long) margins.left + margins.right)
+                * (height + (long) margins.top + margins.bottom) * 4;
         // 原图、输出画布，以及解码与编码缓冲的余量。
         return source + output + source / 8 + WORKSPACE_BYTES;
     }

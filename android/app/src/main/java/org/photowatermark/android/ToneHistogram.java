@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.view.View;
 
 /** 从已经完成调色的预览中抽样。挡住工作区时不在界面线程统计像素。 */
@@ -16,8 +17,7 @@ final class ToneHistogram extends View {
     private final Path area = new Path();
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Bitmap image;
-    private int side;
-    private int footer;
+    private Rect photoArea;
     private boolean dirty;
     private int peak;
 
@@ -28,10 +28,9 @@ final class ToneHistogram extends View {
                 : new int[]{0x95db4a42, 0x9536a05b, 0x95416be7};
     }
 
-    void show(Bitmap bitmap, int inset, int bottom) {
+    void show(Bitmap bitmap, Rect area) {
         image = bitmap;
-        side = inset;
-        footer = bottom;
+        photoArea = area;
         dirty = true;
         invalidate();
     }
@@ -40,14 +39,14 @@ final class ToneHistogram extends View {
         dirty = false;
         peak = 1;
         for (int[] channel : counts) java.util.Arrays.fill(channel, 0);
-        int width = image.getWidth() - 2 * side;
-        int height = image.getHeight() - side - footer;
+        int width = photoArea.width();
+        int height = photoArea.height();
         if (width <= 0 || height <= 0) return;
         int dx = Math.max(1, width / 180);
         int dy = Math.max(1, height / 130);
         int[] row = new int[width];
-        for (int y = side; y < side + height; y += dy) {
-            image.getPixels(row, 0, width, side, y, width, 1);
+        for (int y = photoArea.top; y < photoArea.bottom; y += dy) {
+            image.getPixels(row, 0, width, photoArea.left, y, width, 1);
             for (int x = 0; x < width; x += dx) {
                 for (int c = 0; c < 3; c++) {
                     int bin = row[x] >> (17 - c * 8) & 127;

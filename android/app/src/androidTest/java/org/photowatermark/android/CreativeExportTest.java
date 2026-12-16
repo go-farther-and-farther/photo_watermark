@@ -3,6 +3,7 @@ package org.photowatermark.android;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.RectF;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
@@ -70,6 +71,64 @@ public class CreativeExportTest {
                 assertArrayEquals(colors, pixels);
                 result.recycle();
             }
+        }
+    }
+
+    @Test public void newLayoutsMatchExportAndKeepInsideTextWithinTheActualPhoto() {
+        for (int w : new int[]{540, 1080}) {
+            int h = 720;
+            Bitmap input = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            input.eraseColor(Color.BLUE);
+            var metadata = new PhotoLibrary.Metadata("Nikon", "Z 7", "47mm  f/4  1/200s  ISO 400",
+                    Map.of("DateTimeOriginal", "2026:12:16 14:13:00"));
+            try (var photo = new PhotoLibrary.Photo(input, metadata, w * h)) {
+                for (var style : List.of(WatermarkRenderer.Style.STRIP, WatermarkRenderer.Style.BORDER,
+                        WatermarkRenderer.Style.SIDEBAR, WatermarkRenderer.Style.CALENDAR, WatermarkRenderer.Style.CINEMA)) {
+                    var margins = style.frame.size.margins(Math.min(w, h));
+                    int left = margins.left(), top = margins.top();
+                    Bitmap result = renderer.render(photo, style, "署名", ColorAdjustments.DEFAULT, options);
+                    assertEquals(w + left + margins.right(), result.getWidth());
+                    assertEquals(h + top + margins.bottom(), result.getHeight());
+                    assertEquals(Color.BLUE, result.getPixel(left, top));
+                    assertEquals(Color.BLUE, result.getPixel(left + w - 1, top + h - 1));
+                    var preview = renderer.renderPreview(photo, style, "署名", ColorAdjustments.DEFAULT, options);
+                    assertEquals(new android.graphics.Rect(left, top, left + w, top + h), preview.photoArea());
+                    assertTrue(result.sameAs(preview.bitmap()));
+                    preview.bitmap().recycle();
+                    var inside = options.at(new SignaturePlacement.Location(WatermarkText.Position.BOTTOM_CENTER, null, true));
+                    preview = renderer.renderPreview(photo, style, "署名", ColorAdjustments.DEFAULT, inside);
+                    assertFalse("边框上的文字应可见 " + style, result.sameAs(preview.bitmap()));
+                    RectF bounds = new RectF();
+                    preview.overlay().photoBounds(bounds);
+                    assertEquals(new RectF(left, top, w + left, h + top), bounds);
+                    preview.overlay().draw(new Canvas(preview.bitmap()), inside.position(), inside.customPoint());
+                    Bitmap exported = renderer.render(photo, style, "署名", ColorAdjustments.DEFAULT, inside);
+                    assertTrue(preview.bitmap().sameAs(exported));
+                    preview.bitmap().recycle();
+                    result.recycle();
+                    exported.recycle();
+                }
+            }
+        }
+    }
+
+    @Test public void calendarRespectsHiddenTextAndDoesNotInventMissingDates() {
+        Bitmap input = Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888);
+        input.eraseColor(Color.BLUE);
+        var style = WatermarkRenderer.Style.CALENDAR;
+        try (var photo = new PhotoLibrary.Photo(input, new PhotoLibrary.Metadata("", "", "",
+                Map.of("DateTimeOriginal", "2026:12:16 10:00:00")), 240000)) {
+            var hidden = new WatermarkRenderer.TextOptions(WatermarkText.Position.CENTER, 100, false, 100,
+                    WatermarkText.Content.HIDDEN, WatermarkText.Font.DEFAULT, WatermarkText.Ink.AUTO);
+            Bitmap plain = renderer.render(photo, style, "", ColorAdjustments.DEFAULT, hidden);
+            Bitmap dated = renderer.render(photo, style, "", ColorAdjustments.DEFAULT, options);
+            assertFalse(plain.sameAs(dated));
+            Bitmap missing = renderer.render(photo.withWatermarkInfo(PhotoWatermarkInfo.fromReadValues("", "", "")),
+                    style, "", ColorAdjustments.DEFAULT, options);
+            assertTrue(plain.sameAs(missing));
+            missing.recycle();
+            dated.recycle();
+            plain.recycle();
         }
     }
 

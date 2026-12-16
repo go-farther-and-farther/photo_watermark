@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.util.Log;
 import android.util.LruCache;
 
+import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -23,10 +24,13 @@ import org.photowatermark.android.CameraCatalog.Photo;
 
 /** 同一相机一次只发一条指令。按页读元数据，让可见缩略图和用户选中的原片能插队。 */
 final class CameraSession {
+    record Page(List<Photo> photos, List<Photo> added, boolean hasPrevious,
+                int remaining, int skipped, boolean saveFailed) {}
+
     interface Listener {
         void connected(String camera);
         void failed(String message);
-        void listed(List<Photo> chunk, int remaining, int skipped);
+        void listed(Page page);
         void progress(String message);
         void saved(Photo photo, Uri uri);
         void stopped(String error);
@@ -36,6 +40,8 @@ final class CameraSession {
     private final ScheduledExecutorService io = Executors.newSingleThreadScheduledExecutor();
     private final CameraSource source;
     private final CameraStore store;
+    private final File historyRoot;
+    private CameraReadHistory history;
     private final Listener listener;
     private final LruCache<Photo, Bitmap> thumbnails = new LruCache<>(8 * 1024 * 1024) {
         @Override protected int sizeOf(Photo key, Bitmap value) { return value.getAllocationByteCount(); }
@@ -51,6 +57,7 @@ final class CameraSession {
         this.source = source;
         this.listener = listener;
         store = new CameraStore(context.getApplicationContext());
+        historyRoot = context.getNoBackupFilesDir();
     }
 
     private void post(int task, Runnable action) {
@@ -64,6 +71,7 @@ final class CameraSession {
         io.execute(() -> {
             try {
                 camera = source.open();
+                history = new CameraReadHistory(historyRoot, source.historyKey());
                 post(task, () -> listener.connected(camera));
             } catch (IOException | RuntimeException error) {
                 post(task, () -> listener.failed(reason(error)));
@@ -76,30 +84,36 @@ final class CameraSession {
         io.execute(() -> {
             try {
                 int[] handles = source.handles();
-                readPage(task, handles, handles.length, 0);
+                readPage(task, handles, handles.length, 0, history.begin());
             } catch (IOException | RuntimeException error) {
                 post(task, () -> listener.failed(reason(error)));
             }
         });
     }
 
-    private void readPage(int task, int[] handles, int end, int skipped) {
+    private void readPage(int task, int[] handles, int end, int skipped, CameraCatalog.Scan scan) {
         ArrayList<Photo> chunk = new ArrayList<>();
+        ArrayList<Photo> added = new ArrayList<>();
         int start = Math.max(0, end - 40);
         for (int i = end - 1; i >= start; i--) {
             if (generation != task) return;
             try {
                 Photo photo = source.photo(handles[i]);
-                if (photo != null && photo.size() > 0) chunk.add(photo);
-                else if (photo != null) skipped++;
+                if (photo != null && photo.size() > 0) {
+                    chunk.add(photo);
+                    if (scan.add(photo, source.isFolder())) added.add(photo);
+                } else if (photo != null) skipped++;
             } catch (IOException | RuntimeException busy) {
                 skipped++;
             }
         }
-        int failures = skipped;
+        if (generation != task) return;
+        // 相机忙、拔线、切到导入或未读完时不能用半份清单覆盖上次记录。
+        boolean saveFailed = start == 0 && skipped == 0 && !history.save(scan);
+        Page page = new Page(chunk, added, scan.hasPrevious(), start, skipped, saveFailed);
         post(task, () -> {
-            listener.listed(chunk, start, failures);
-            if (start > 0 && generation == task) io.execute(() -> readPage(task, handles, start, failures));
+            listener.listed(page);
+            if (start > 0 && generation == task) io.execute(() -> readPage(task, handles, start, page.skipped(), scan));
         });
     }
 

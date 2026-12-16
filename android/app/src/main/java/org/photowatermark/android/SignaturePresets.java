@@ -80,7 +80,7 @@ final class SignaturePresets {
     }
 
     static void open(Context context, EditorAppearance.Palette colors, SharedPreferences prefs,
-                     Preset current, boolean framed, Consumer<Preset> apply) {
+                     Preset current, WatermarkRenderer.Style style, Consumer<Preset> apply) {
         Map<String, Preset> presets = read(prefs);
         LinearLayout list = new LinearLayout(context);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -110,8 +110,8 @@ final class SignaturePresets {
             LinearLayout copy = new LinearLayout(context);
             copy.setOrientation(LinearLayout.VERTICAL);
             copy.addView(label(context, title, 16, colors.ink));
-            String position = framed && !preset.location().onPhotoWithFrame()
-                    ? "边框底部" : preset.location().position().label;
+            String position = style.hasTextFooter() && !preset.location().onPhotoWithFrame()
+                    ? style.framePosition() : preset.location().position().label;
             copy.addView(label(context, preset.font().label + " · " + preset.ink().label
                     + " · " + position, 12, colors.muted));
             row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
