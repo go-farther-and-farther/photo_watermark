@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
+from pathlib import Path
 
 import cv2
 
@@ -10,6 +11,17 @@ import cv2
 _CV2_DATA = os.path.join(os.path.dirname(cv2.__file__), 'data')
 _CASCADES = [os.path.join(_CV2_DATA, n) for n in
              ('haarcascade_frontalface_default.xml', 'haarcascade_profileface.xml')]
+
+# 只分发 ExifTool 启动器和运行文件。安装器留下的卸载记录可能包含本机路径。
+_EXIFTOOL = Path(os.environ.get('EXIFTOOL_PATH') or
+                 Path(os.environ['LOCALAPPDATA']) / 'Programs/ExifTool/ExifTool.exe')
+_ENGINE = _EXIFTOOL.parent / 'exiftool_files'
+if not (_ENGINE / 'perl.exe').is_file():
+    raise FileNotFoundError(f'缺少 ExifTool 运行文件，请将 EXIFTOOL_PATH 指向便携版程序：{_ENGINE}')
+_EXIF_DATA = [(str(_EXIFTOOL), 'exiftool')] + [
+    (str(p), str(Path('exiftool') / p.parent.relative_to(_EXIFTOOL.parent)))
+    for p in _ENGINE.rglob('*') if p.is_file() and not p.name.lower().startswith('unins')
+]
 
 a = Analysis(
     ['photo_watermark.py'],
@@ -23,8 +35,8 @@ a = Analysis(
     datas=[('logos', 'logos'), ('水印设置.ini', '.'), ('input/demo_photo.jpg', 'input'),
            ('web', 'web'),
             ('assets/wordmarks', 'assets/wordmarks'),
-           ('assets/fonts', 'assets/fonts'),
-           ('C:\\Users\\LQL\\AppData\\Local\\Programs\\ExifTool', 'exiftool')]
+           ('assets/fonts', 'assets/fonts')]
+           + _EXIF_DATA
            + [(p, 'cv2/data') for p in _CASCADES],
     # JPEG 与 JXL 的编解码组件按需加载，PyInstaller 无法从顶层包自动发现。
     # 两种母版都要能读写；JXL 原生模块隐式导入的 Cython 共享组件也必须带上。

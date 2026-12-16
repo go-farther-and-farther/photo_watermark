@@ -7,12 +7,13 @@
 <p><sub>玉兰和湖景为 AI 生成的样图，机型与曝光参数仅用于演示水印排版。</sub></p>
 
 <p>
-  <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/android-v1.8.0/photo-watermark-android-1.8.0.apk"><strong>下载 Android 1.8.0 · APK</strong></a>
+  <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/android-v1.12.0/photo-watermark-android-1.12.0.apk"><strong>下载 Android 1.12.0 · APK</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/v1.6.6/photo_watermark-v1.6.6-win64.zip"><strong>下载 Windows v1.6.6 · ZIP</strong></a>
+  <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/v2.5.0/photo_watermark-v2.5.0-win64.zip"><strong>下载 Windows v2.5.0 · ZIP</strong></a>
 </p>
 
 <p>
+  <a href="https://go-farther-and-farther.github.io/photo_watermark/">项目官网</a> &nbsp;·&nbsp;
   <a href="android/README.md">安卓使用指南</a> &nbsp;·&nbsp;
   <a href="#windows-工作台">Windows 工作台</a> &nbsp;·&nbsp;
   <a href="https://github.com/go-farther-and-farther/photo_watermark/releases">全部版本</a> &nbsp;·&nbsp;
@@ -21,17 +22,19 @@
 
 </div>
 
-## Android 1.8.0
+## Android 1.12.0
 
-适用于 **Android 10 及以上**，当前为开发预览版。[查看更新内容与安装包校验值](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/android-v1.8.0)
+适用于 **Android 10 及以上**，当前为开发预览版。[查看更新内容与安装包校验值](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/android-v1.12.0)
 
 <p align="center">
-  <img src="docs/images/android-styles.webp" width="32%" alt="全部样式，九款水印可选">
+  <img src="docs/images/android-styles-1.12.png" width="32%" alt="全部样式，十二款水印可选">
   <img src="docs/images/android-presets.webp" width="32%" alt="全屏调色，同一张照片的十二种预设效果">
   <img src="docs/images/android-batch.webp" width="32%" alt="给五张照片批量添加拍立得边框和签名">
 </p>
 
-- **选样式**　把机型和参数印在胶片齿孔旁，让取色条从画面里挑出五种颜色，或在右下角印上老相机的橙色日期。进入「样式 → 更多 → 编辑主页」，可以把最常用的四款放在手边。
+- **有线导入**　用 USB 连接相机，挑选 JPEG 或 RAW。第一次完整读卡后，再次连接可以只看新拍的照片。兼容性取决于手机和相机，尚未在实体设备上验证。
+- **选样式**　新增侧题签、日历卡和银幕，共 12 款水印。进入「样式 → 更多 → 编辑主页」，可以把最常用的四款放在手边。
+- **保存方案**　在「方案」里把水印和调色一起保存，下一批照片可以直接套用。重新选图默认从原色开始。
 - **调颜色**　用自己的照片对比 12 种预设，按住看原图。还可以调曲线、颜色混合和颜色分级。界面有七套配色，换主题不影响照片。
 - **存整组**　一次最多选 50 张，统一加签名，逐张预览后批量保存。也可以选 2–9 张拼成一张图。
 
@@ -39,9 +42,7 @@
 
 ## Windows 工作台
 
-**直接使用**　[下载 v1.6.6 便携版](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/v1.6.6)，解压 ZIP 后双击 EXE，可使用基础水印功能。
-
-**体验下图的工作台**　[从源码运行 v2.5.0](#从源码运行)，支持 RAW 显影与调色、连拍对比选片和 RAW 多帧超分。
+[下载 v2.5.0 便携版并查看校验值](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/v2.5.0)。解压 ZIP 后双击 `photo_watermark.exe`，即可使用下图的三栏工作台，支持 RAW 显影与调色、连拍对比选片和 RAW 多帧超分。也可以[从源码运行](#从源码运行)。
 
 [![Windows v2.5.0 工作台截图，中央并排对比原图和调整后照片，右侧为样式设置](docs/images/windows-workbench.webp)](docs/images/windows-workbench.webp)
 
@@ -54,7 +55,7 @@
 
 [![程序导出的睡莲、玉兰、昆虫和湖景四种水印效果](docs/images/watermark-gallery.jpg)](docs/images/watermark-gallery.jpg)
 
-Windows 源码版内置八种水印样式。可以显示相机、镜头、焦距、光圈、快门和 ISO，匹配品牌标识，也可以只留边框或加上自己的签名。
+Windows 版内置八种水印样式。可以显示相机、镜头、焦距、光圈、快门和 ISO，匹配品牌标识，也可以只留边框或加上自己的签名。
 
 </details>
 

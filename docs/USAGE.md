@@ -2,7 +2,7 @@
 
 [返回项目主页](../README.md) · [Windows 更新日志](CHANGELOG.md)
 
-本手册以 Windows 源码版 v2.5.0 为主。
+本手册适用于 Windows v2.5.0。[下载 64 位便携版](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/v2.5.0)，解压后双击 `photo_watermark.exe` 即可使用。
 
 ## 功能特点
 
