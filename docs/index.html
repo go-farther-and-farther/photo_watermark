@@ -64,14 +64,14 @@
         <h1>给照片留个落款</h1>
         <p class="intro">自动读取拍摄参数，添加边框、日期和签名。<br>从选片、调色到批量导出，全程在本机完成。</p>
         <div class="downloads">
-          <a class="windows" href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/v1.6.6/photo_watermark-v1.6.6-win64.zip">
+          <a class="windows" href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/v2.5.0/photo_watermark-v2.5.0-win64.zip">
             <svg aria-hidden="true"><use href="#windows"/></svg>下载 Windows 版<svg class="down" aria-hidden="true"><use href="#download"/></svg>
           </a>
-          <a class="android" href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/android-v1.8.0/photo-watermark-android-1.8.0.apk">
+          <a class="android" href="https://github.com/go-farther-and-farther/photo_watermark/releases/download/android-v1.12.0/photo-watermark-android-1.12.0.apk">
             <svg aria-hidden="true"><use href="#android"/></svg>下载 Android 版<svg class="down" aria-hidden="true"><use href="#download"/></svg>
           </a>
-          <span>v1.6.6 · 便携版 ZIP</span>
-          <span>1.8.0 · 预览版 APK</span>
+          <span>v2.5.0 · 便携版 ZIP</span>
+          <span>1.12.0 · 预览版 APK</span>
         </div>
       </div>
       <div class="controls" hidden>
@@ -137,17 +137,17 @@
       <div class="guides">
         <article>
           <h3><svg aria-hidden="true"><use href="#windows"/></svg>Windows</h3>
-          <p>下载 v1.6.6 便携版，解压 ZIP 后双击 EXE。选好照片和水印样式，指定输出目录，再开始批量处理。</p>
-          <p>下图为源码版工作台。RAW 显影、连拍选片和多帧超分需要<a href="https://github.com/go-farther-and-farther/photo_watermark#从源码运行">从源码运行</a>。</p>
-          <a class="screen" href="images/windows-workbench.webp"><img loading="lazy" src="images/windows-workbench.webp" width="1360" height="798" alt="放大查看 Windows 源码版工作台的原图与成片对比"></a>
+          <p>下载 <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/tag/v2.5.0">v2.5.0 便携版</a>，解压 ZIP 后双击 photo_watermark.exe。把照片拖入工作台，选好样式，再批量导出。</p>
+          <p>中间可放大对比原图和成片，右侧可调色、改签名。工作台还支持 RAW 显影、连拍选片与多帧超分。</p>
+          <a class="screen" href="images/windows-workbench.webp"><img loading="lazy" src="images/windows-workbench.webp" width="1360" height="798" alt="放大查看 Windows 工作台的原图与成片对比"></a>
           <a class="more" href="https://github.com/go-farther-and-farther/photo_watermark/blob/main/docs/USAGE.md">Windows 操作手册 <svg aria-hidden="true"><use href="#external"/></svg></a>
         </article>
         <article>
           <h3><svg aria-hidden="true"><use href="#android"/></svg>Android</h3>
-          <p>在 Android 10 及以上设备打开 APK，按提示安装 1.8.0 开发预览版。从相册选照片，一次最多可选 50 张。</p>
-          <p>点「样式」挑选边框，在「文字」里添加签名。逐张预览后点「保存」，去相册的「照片水印」里查看成片。</p>
+          <p>在 Android 10 及以上设备打开 APK，按提示安装 <a href="https://github.com/go-farther-and-farther/photo_watermark/releases/tag/android-v1.12.0">1.12.0 预览版</a>。从相册一次最多选 50 张，也可尝试通过 USB 从相机导入。</p>
+          <p>在「样式 → 更多」里试试侧题签、日历卡和银幕等 12 款水印。点「保存」导出成片，或在「方案」里存下调色和水印设置。</p>
           <div class="phones">
-            <a class="screen" href="images/android-styles.webp"><img loading="lazy" src="images/android-styles.webp" width="675" height="1500" alt="放大查看 Android 样式选择界面"></a>
+            <a class="screen" href="images/android-styles-1.12.png"><img loading="lazy" src="images/android-styles-1.12.png" width="1260" height="2800" alt="放大查看 Android 的十二款水印样式"></a>
             <a class="screen" href="images/android-presets.webp"><img loading="lazy" src="images/android-presets.webp" width="675" height="1500" alt="放大查看 Android 调色预设"></a>
             <a class="screen" href="images/android-batch.webp"><img loading="lazy" src="images/android-batch.webp" width="675" height="1500" alt="放大查看 Android 批量保存界面"></a>
           </div>
@@ -169,8 +169,8 @@
             <p>截图或经聊天软件压缩的图片可能没有 EXIF 信息。可以换用相机原片，或在 Android 版的「详情 → 编辑拍摄信息」里手动补充。</p>
           </details>
           <details>
-            <summary>Windows 便携版和源码版有什么区别？</summary>
-            <p>v1.6.6 便携版解压就能加水印。要使用新版工作台，请按<a href="https://github.com/go-farther-and-farther/photo_watermark#从源码运行">源码运行说明</a>安装 Python 和项目依赖。</p>
+            <summary>Windows 便携版需要安装 Python 吗？</summary>
+            <p>不需要。解压完整的 ZIP 就能使用工作台。想修改程序时，可以按<a href="https://github.com/go-farther-and-farther/photo_watermark#从源码运行">源码运行说明</a>安装 Python 和项目依赖。</p>
           </details>
           <details>
             <summary>在哪里看更新或反馈问题？</summary>
