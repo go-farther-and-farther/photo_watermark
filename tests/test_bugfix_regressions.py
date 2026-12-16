@@ -16,9 +16,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / 'modules'))
 
-SONY_JPG = PROJECT_ROOT / "input" / "Sony.JPG"
-needs_sony = pytest.mark.skipif(not SONY_JPG.exists(), reason="缺少 Sony 测试样张")
-
 
 @pytest.fixture
 def wm(monkeypatch):
@@ -70,10 +67,10 @@ def test_refresh_globals_syncs_other_style_settings(wm):
     assert abs(pw.WORDMARK_RATIO - 0.055) < 1e-9
 
 
-@needs_sony
-def test_exiftool_requests_make_for_brand_prefix():
-    """ExifTool 不带 -Make 时 entry.get('Make') 永远为空 → 机型丢品牌前缀。
-    修复后：SONY 照片的 model 应是 'SONY ZV-E10'。"""
+@pytest.mark.parametrize("make, model", [("SONY", "ZV-E10"), ("FUJIFILM", "X-Pro3")])
+def test_exiftool_requests_make_for_brand_prefix(tmp_path, make, model):
+    """用临时 JPEG 验证品牌前缀，换掉演示照片也能覆盖这项回归。"""
+    from PIL import Image
     from exif_reader import _EXIFTOOL_FIELDS, find_exiftool, read_exif_file
 
     assert "-Make" in _EXIFTOOL_FIELDS, (
@@ -83,9 +80,13 @@ def test_exiftool_requests_make_for_brand_prefix():
     exe = find_exiftool()
     if not exe:
         pytest.skip("本机未安装 ExifTool")
-    r = read_exif_file(str(SONY_JPG))
+    path = tmp_path / "camera.jpg"
+    exif = Image.Exif()
+    exif[271], exif[272] = make, model
+    Image.new("RGB", (32, 24)).save(path, exif=exif)
+    r = read_exif_file(str(path), exiftool=exe)
     assert r["ok"] is True
-    assert r["model"] == "SONY ZV-E10", f"机型应为「SONY ZV-E10」，实际 {r['model']!r}"
+    assert r["model"] == f"{make} {model}"
 
 
 def _make_mode_image(tmp_path, mode, fill):
