@@ -83,7 +83,8 @@ public class CreativeExportTest {
                     Map.of("DateTimeOriginal", "2026:12:16 14:13:00"));
             try (var photo = new PhotoLibrary.Photo(input, metadata, w * h)) {
                 for (var style : List.of(WatermarkRenderer.Style.STRIP, WatermarkRenderer.Style.BORDER,
-                        WatermarkRenderer.Style.SIDEBAR, WatermarkRenderer.Style.CALENDAR, WatermarkRenderer.Style.CINEMA)) {
+                        WatermarkRenderer.Style.SIDEBAR, WatermarkRenderer.Style.CALENDAR, WatermarkRenderer.Style.CINEMA,
+                        WatermarkRenderer.Style.TICKET, WatermarkRenderer.Style.BLUEPRINT, WatermarkRenderer.Style.REFLECTION)) {
                     var margins = style.frame.size.margins(Math.min(w, h));
                     int left = margins.left(), top = margins.top();
                     Bitmap result = renderer.render(photo, style, "署名", ColorAdjustments.DEFAULT, options);

@@ -153,6 +153,46 @@ final class WatermarkStyleGlyph extends Drawable {
                 mark(canvas, 21, 54, 20, -1);
                 mark(canvas, 16, 58, 30, -1);
             }
+            case TICKET -> {
+                canvas.drawColor(0xfffbf2da);
+                photo(canvas, 2, 2, 60, 47);
+                mark(canvas, 5, 51, 17, ink);
+                mark(canvas, 5, 55, 30, ink);
+                paint.setColor(0xff9b876b);
+                for (int y = 49; y < 61; y += 3) canvas.drawRect(42, y, 43, y + 2, paint);
+                paint.setColor(0xffba512e);
+                for (int x = 46; x < 58; x += 2) canvas.drawRect(x, 51, x + (x % 4 == 0 ? 1.5f : .7f), 58, paint);
+            }
+            case BLUEPRINT -> {
+                canvas.drawColor(0xff123452);
+                paint.setColor(0xff345271);
+                for (int i = 0; i < 62; i += 5) {
+                    canvas.drawRect(i, 0, i + .6f, 62, paint);
+                    canvas.drawRect(0, i, 62, i + .6f, paint);
+                }
+                photo(canvas, 6, 6, 56, 49);
+                paint.setColor(0xff95d6e4);
+                for (int x : new int[]{3, 59}) for (int y : new int[]{3, 52}) {
+                    canvas.drawRect(x - 2, y - .5f, x + 2, y + .5f, paint);
+                    canvas.drawRect(x - .5f, y - 2, x + .5f, y + 2, paint);
+                }
+                mark(canvas, 23, 52, 16, -1);
+                mark(canvas, 17, 56, 28, -1);
+            }
+            case REFLECTION -> {
+                photo(canvas, 0, 0, 62, 46);
+                int layer = canvas.save();
+                canvas.clipRect(0, 46, 62, 62);
+                canvas.scale(1, -1, 0, 46);
+                photo(canvas, 0, 0, 62, 46);
+                canvas.restoreToCount(layer);
+                for (int i = 0; i < 16; i++) {
+                    paint.setColor((132 + i * 7) << 24 | 0x0a1018);
+                    canvas.drawRect(0, 46 + i, 62, 47 + i, paint);
+                }
+                mark(canvas, 22, 50, 18, -1);
+                mark(canvas, 16, 55, 30, -1);
+            }
             case PALETTE -> {
                 photo(canvas, 2, 2, 60, 51);
                 mark(canvas, 5, 55, 16, ink);

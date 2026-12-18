@@ -9,7 +9,8 @@ final class ExportSizing {
     enum Frame {
         STRIP(0, .07f), OVERLAY(0, 0), BLUR(.08f, .15f), BORDER(.08f, .16f), PARAMETER_CARD(0, .15f),
         FILM(.07f, .12f), PALETTE(.03f, .11f), INSTANT(.06f, .19f),
-        SIDEBAR(.03f, .12f), CALENDAR(.03f, .18f), CINEMA(0, .11f);
+        SIDEBAR(.03f, .12f), CALENDAR(.03f, .18f), CINEMA(0, .11f),
+        TICKET(.03f, .16f), BLUEPRINT(.06f, .13f), REFLECTION(0, .20f);
 
         final FrameSize size;
 

@@ -11,7 +11,8 @@ final class HomeStyles {
     static final int LIMIT = 4;
     static final List<Style> ALL = List.of(Style.STRIP, Style.BORDER, Style.PARAMETER_CARD, Style.TEXT,
             Style.BLUR, Style.FILM, Style.STAMP, Style.PALETTE, Style.INSTANT,
-            Style.SIDEBAR, Style.CALENDAR, Style.CINEMA);
+            Style.SIDEBAR, Style.CALENDAR, Style.CINEMA,
+            Style.TICKET, Style.BLUEPRINT, Style.REFLECTION);
     static final List<Style> DEFAULTS = ALL.subList(0, LIMIT);
 
     private HomeStyles() {}

@@ -14,7 +14,8 @@ public class WatermarkPresetTest {
             WatermarkText.Font.LXGW_WEN_KAI, WatermarkText.Ink.GOLD);
 
     @Test public void newFramePresetsAndOldSavedDimensionsRoundTripUnchanged() throws Exception {
-        for (Style style : new Style[]{Style.SIDEBAR, Style.CALENDAR, Style.CINEMA, Style.BORDER}) {
+        for (Style style : new Style[]{Style.SIDEBAR, Style.CALENDAR, Style.CINEMA, Style.BORDER,
+                Style.TICKET, Style.BLUEPRINT, Style.REFLECTION}) {
             var preset = new WatermarkPreset(style, new WatermarkFrame(4, 10), false, false,
                     CardOptions.DEFAULT, TEXT, new ToneState().snapshot());
             assertEquals(preset, WatermarkPreset.decode(preset.encode()));

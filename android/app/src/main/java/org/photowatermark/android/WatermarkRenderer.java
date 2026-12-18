@@ -42,6 +42,9 @@ final class WatermarkRenderer {
         SIDEBAR("侧题签", ExportSizing.Frame.SIDEBAR),
         CALENDAR("日历卡", ExportSizing.Frame.CALENDAR),
         CINEMA("银幕", ExportSizing.Frame.CINEMA),
+        TICKET("票根", ExportSizing.Frame.TICKET),
+        BLUEPRINT("蓝图", ExportSizing.Frame.BLUEPRINT),
+        REFLECTION("倒影", ExportSizing.Frame.REFLECTION),
         NONE("无水印", ExportSizing.Frame.OVERLAY),
         ART("艺术字体", ExportSizing.Frame.OVERLAY),
         CUSTOM("自定义文字", ExportSizing.Frame.OVERLAY);
@@ -302,12 +305,17 @@ final class WatermarkRenderer {
                 case SIDEBAR -> 0xfff5f1e8;
                 case CALENDAR -> 0xfffbf8f2;
                 case CINEMA -> 0xff101114;
+                case TICKET -> 0xfffbf2da;
+                case BLUEPRINT -> 0xff123452;
+                case REFLECTION -> 0xff0a1018;
                 default -> darkBorder ? 0xff191919 : Color.WHITE;
             });
             Paint photoPaint = new Paint(imagePaint);
             applyColor(photoPaint, effective);
 
             RectF photoBox = new RectF(side, top, side + w, top + h);
+            if (style == Style.BLUEPRINT) FrameDecorations.blueprint(canvas, photoBox, shortSide);
+            if (style == Style.REFLECTION) FrameDecorations.reflection(canvas, toned, photoPaint, photoBox, bottom);
             if (style == Style.BLUR) {
                 float radius = Math.min(side, shortSide * .025f);
                 drawBlurredBackground(canvas, toned, photoPaint, photoBox, radius, shortSide);
@@ -322,7 +330,9 @@ final class WatermarkRenderer {
                 canvas.restore();
             }
             switch (style) {
-                case STRIP, BORDER, BLUR, FILM, PALETTE, INSTANT, SIDEBAR, CALENDAR, CINEMA -> {
+                case STRIP, BORDER, BLUR, FILM, PALETTE, INSTANT, SIDEBAR, CALENDAR, CINEMA,
+                        TICKET, BLUEPRINT, REFLECTION -> {
+                    if (style == Style.TICKET) FrameDecorations.ticket(canvas, photoBox, shortSide, bottom);
                     if (style == Style.FILM) drawPerforations(canvas, w, h, side, bottom);
                     if (style == Style.PALETTE) drawPalette(canvas, result, side, w, h, bottom);
                     if (style == Style.BORDER) drawMatLine(canvas, photoBox, side, bottom, shortSide, darkBorder);
@@ -558,6 +568,7 @@ final class WatermarkRenderer {
         WatermarkText.Footer footer = WatermarkText.footer(options.content(), signature,
                 WatermarkRules.cameraTitle(metadata.make(), metadata.model()), metadata.parameters());
         boolean light = style != Style.BLUR && style != Style.FILM && style != Style.CINEMA
+                && style != Style.BLUEPRINT && style != Style.REFLECTION
                 && (style != Style.BORDER || !options.darkFrame());
         int textColor = Math.round(options.opacity() * 2.55f) << 24 | options.ink().colorOn(light);
         Typeface signatureFont = options.font() == WatermarkText.Font.DEFAULT
@@ -584,6 +595,9 @@ final class WatermarkRenderer {
             if (style == Style.PALETTE) {
                 align = Paint.Align.LEFT;
                 room = w - shortSide * .40f;
+            } else if (style == Style.TICKET) {
+                align = Paint.Align.LEFT;
+                room = w - shortSide * .33f;
             } else if (style == Style.BORDER) {
                 centerY = h + bottom * .55f;
             } else if (style == Style.CALENDAR) {

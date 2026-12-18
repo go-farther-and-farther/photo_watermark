@@ -24,12 +24,24 @@ public class CreativeStylesTest {
     }
 
     @Test public void independentFrameSizesMatchExportBudget() {
-        assertEquals(12, HomeStyles.ALL.size());
+        assertEquals(15, HomeStyles.ALL.size());
         for (var frame : ExportSizing.Frame.values()) {
             if (frame == ExportSizing.Frame.OVERLAY) continue;
             assertEquals(frame.size, WatermarkFrame.defaults(frame).size(frame));
             long budget = ExportSizing.estimateBytes(3000, 2000, frame);
             assertArrayEquals(new int[]{3000, 2000}, ExportSizing.fitPhoto(3000, 2000, frame, budget, 4000));
+        }
+    }
+
+    @Test public void newFramesCanBePinnedAndKeepTheirOwnDimensions() {
+        var styles = List.of(Style.TICKET, Style.BLUEPRINT, Style.REFLECTION);
+        assertEquals(styles, HomeStyles.restore(HomeStyles.save(styles)));
+        assertEquals(new WatermarkFrame(3, 16), WatermarkFrame.defaults(Style.TICKET.frame));
+        assertEquals(new WatermarkFrame(6, 13), WatermarkFrame.defaults(Style.BLUEPRINT.frame));
+        assertEquals(new WatermarkFrame(0, 20), WatermarkFrame.defaults(Style.REFLECTION.frame));
+        for (var style : styles) {
+            assertTrue(style.hasTextFooter());
+            assertTrue(style.supportsTextOptions());
         }
     }
 
