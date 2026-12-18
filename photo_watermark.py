@@ -52,12 +52,14 @@ from compressor import (
     normalize_output_exif, compression_output_path,
 )
 
-# 照片调色模板（线性光 8 参数，见 color_grade.py）
+# 照片调色模板、八色带和四通道曲线
 import color_grade
+import tone_curves
 # 带水印成品的 EXIF：保留拍摄参数，去掉定位和机身序列号
 import output_exif
 # 签名（自定义文字）专用字体：内置字体登记、缺字回退、多段混排
 import signature_fonts
+import capture_stamp
 from card_options import CARD_FIELDS, THEMES, CardOptions, load_card_settings
 from parameter_card import render_parameter_card
 from photo_frames import FRAMES, load_frame_sizes, render_frame
@@ -383,6 +385,10 @@ RAW_RECOVER_HIGHLIGHTS = get_config_value('基础设置', 'RAW高光恢复', RAW
 GRADE_TEMPLATES = color_grade.load_templates(_ini_config)
 CARD_OPTIONS, CARD_TEMPLATES = load_card_settings(_ini_config.get('参数卡', '预设', fallback=''))
 FRAME_SIZES = load_frame_sizes(_ini_config)
+STAMP_POSITION = parse_position(get_config_value('时间印', '位置', 'bottom-right'))
+STAMP_DATE_ONLY = get_config_value('时间印', '仅日期', False, 'bool')
+STAMP_SCALE = get_config_value('时间印', '字号百分比', 100, 'int')
+STAMP_INK = get_config_value('时间印', '颜色', '琥珀橙')
 
 # 确保必要变量存在
 if 'DEFAULT_LOGO' not in dir():
@@ -458,6 +464,7 @@ def read_exif(image_path: str) -> Dict[str, str]:
         包含EXIF信息的字典
     """
     exif_data = {
+        'captured': '',
         'camera': '',
         'lens': '',
         'aperture': '',
@@ -579,7 +586,12 @@ def read_exif(image_path: str) -> Dict[str, str]:
             else:
                 exif_data['focal_length'] = f"{focal}mm"
 
-        # 拍摄时间 - 优先从EXIF读取，fallback到文件创建时间
+        # 时间印与日历卡只用有效拍摄时间，旧文字模板继续沿用原来的回退规则。
+        for tag in ('EXIF DateTimeOriginal', 'EXIF DateTimeDigitized'):
+            captured = capture_stamp.normalize(tags.get(tag))
+            if captured:
+                exif_data['captured'] = captured
+                break
         for tag in ['EXIF DateTimeOriginal', 'EXIF DateTimeDigitized', 'Image DateTime']:
             if tag in tags:
                 exif_data['datetime'] = str(tags[tag]).strip()
@@ -1899,6 +1911,15 @@ def apply_single_style(image, style, exif_data, custom_text, logo_path, *, posit
     Returns:
         处理后的Image对象
     """
+    if style in ('stamp', 'calendar') and kwargs.get('captured'):
+        exif_data = dict(exif_data, captured=kwargs['captured'])
+    if style == 'stamp':
+        pos = parse_position((positions or {}).get(style, kwargs.get('position') or STAMP_POSITION))
+        return capture_stamp.render_stamp(
+            image, exif_data, custom_text, position=pos if isinstance(pos, tuple) else POSITION_RATIOS[pos],
+            date_only=STAMP_DATE_ONLY, scale=STAMP_SCALE, ink=STAMP_INK,
+            signature_runs=lambda text, size: _signature_runs('', '', text, get_font(size)),
+            layers=kwargs.get('_preview_layers'))
     if style == 'compose':
         return apply_composition(image, exif_data, custom_text, kwargs.get('composition'), positions)
     if style == 'strip':
@@ -2150,7 +2171,7 @@ def process_single_image(
         photo_positions = kwargs.get('photo_positions')
         if photo_positions:
             kwargs_clean['positions'] = photo_positions.get(photo_edit_key(input_path))
-        for key in ('positions', 'composition'):
+        for key in ('positions', 'composition', 'captured'):
             if key in edit:
                 kwargs_clean[key] = edit[key]
 
@@ -2456,6 +2477,7 @@ def fmt_float(value: float, digits: int = 3) -> str:
 
 def refresh_globals_from_ini():
     global CARD_OPTIONS, CARD_TEMPLATES, FRAME_SIZES
+    global STAMP_POSITION, STAMP_DATE_ONLY, STAMP_SCALE, STAMP_INK
     global BLUR_BORDER_RATIO, BLUR_INTENSITY, BORDER_SIDE_RATIO, BORDER_BOTTOM_RATIO
     """设置窗口保存后，重新读取 ini 并更新程序内配置（立即生效）"""
     global _ini_config, DEFAULT_STYLE, DEFAULT_TEXT, JPEG_QUALITY, JPEG_SUBSAMPLING, AUTO_OPEN_OUTPUT, \
@@ -2515,6 +2537,10 @@ def refresh_globals_from_ini():
     GRADE_TEMPLATES = color_grade.load_templates(_ini_config)
     CARD_OPTIONS, CARD_TEMPLATES = load_card_settings(_ini_config.get('参数卡', '预设', fallback=''))
     FRAME_SIZES = load_frame_sizes(_ini_config)
+    STAMP_POSITION = parse_position(get_config_value('时间印', '位置', 'bottom-right'))
+    STAMP_DATE_ONLY = get_config_value('时间印', '仅日期', False, 'bool')
+    STAMP_SCALE = get_config_value('时间印', '字号百分比', 100, 'int')
+    STAMP_INK = get_config_value('时间印', '颜色', '琥珀橙')
     _art_font_cache.clear()  # 字体可能变了，清缓存
 
 
@@ -2522,7 +2548,7 @@ def refresh_globals_from_ini():
 
 # 预览渲染时允许临时覆盖的全局配置（key = 全局变量名）
 PREVIEW_OVERRIDABLE = (
-    'FRAME_SIZES',
+    'FRAME_SIZES', 'STAMP_DATE_ONLY', 'STAMP_SCALE', 'STAMP_INK',
     'BORDER_HEIGHT_RATIO', 'LOGO_HEIGHT_RATIO', 'FONT_SIZE_RATIO',
     'BLUR_BORDER_RATIO', 'BLUR_INTENSITY', 'BORDER_SIDE_RATIO', 'BORDER_BOTTOM_RATIO',
     'TRANSPARENT_OPACITY', 'TRANSPARENT_FONT_RATIO', 'TRANSPARENT_POSITION',
@@ -2792,7 +2818,9 @@ def render_preview(
     original=False,
     positions=None,
     composition=None,
+    captured=None,
     grade=None,
+    histogram=False,
     _preview_layers=None,
 ):
     """
@@ -2839,6 +2867,10 @@ def render_preview(
             # 5. 调色模板（照片本体；预览与导出一致）
             if not raw_input and not original:
                 image = _apply_grade(image, grade)
+            if histogram:
+                # 只取调色后的照片本体，避免黑边、白底及文字造成额外波峰。
+                sample = image.resize((min(320, image.width), min(320, image.height)), Image.Resampling.NEAREST)
+                counts = tuple(sample.histogram())
 
             # 6. 渲染指定样式（预览按所选样式原样渲染，不做智能样式替换，
             #    让用户能直观对比各样式的差异）
@@ -2846,16 +2878,20 @@ def render_preview(
                 return None
             result = image if original else apply_single_style(image, styles[0], exif_data, custom_text, logo_path,
                                                                card_options=(overrides or {}).get('CARD_OPTIONS'),
-                                                               positions=positions, composition=composition,
+                                                               positions=positions, composition=composition, captured=captured,
                                                                _preview_layers=_preview_layers)
 
             # 7. 缩小到预览尺寸
-            if result.size != image.size:
+            if result.size != image.size and 'preview_aperture' not in result.info:
                 side = (result.width - image.width) / 2
                 result.info['preview_aperture'] = (side / result.width, side / result.height,
                                                    image.width / result.width, image.height / result.height)
             if max_size:
                 result.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+            if histogram:
+                result.info['grade_histogram'] = counts
+            if not original and styles[0] in ('stamp', 'calendar'):
+                result.info['missing_date'] = not (captured or capture_stamp.capture_time(exif_data))
             if _preview_layers and result.size != _preview_layers['size']:
                 for name in ('base', 'overlay'):
                     _preview_layers[name] = _preview_layers[name].resize(result.size, Image.Resampling.LANCZOS)
@@ -2914,7 +2950,7 @@ class ToolTip:
 
 
 def open_settings_window(parent=None, preview_photo='', preview_styles='', preview_brand='', *,
-                         show_grade=False, focus=None) -> bool:
+                         show_grade=False, focus=None, captured=None, local_grade=None) -> bool:
     """
     打开设置窗口，所有设置保存到个人配置 用户设置.ini（不覆盖默认配置
     水印设置.ini）并立即生效
@@ -2925,6 +2961,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         preview_styles: 主窗口勾选的样式列表（预览窗口默认显示第一个）
         preview_brand: 主窗口选择的品牌代码（预览优先使用）
         focus: 只打开指定样式的控件，或用 output 打开输出设置
+        local_grade: 单张高级调色的 [参数, 强度]，确认保存才更新，不写整批设置
 
     Returns:
         True=已保存，False=取消
@@ -2969,6 +3006,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     v_border_bottom = tk.IntVar(value=round(BORDER_BOTTOM_RATIO * 1000))
     frame_vars = {key: (tk.IntVar(value=round(side * 1000)), tk.IntVar(value=round(bottom * 1000)))
                   for key, (side, bottom) in FRAME_SIZES.items()}
+    stamp_only = tk.BooleanVar(value=STAMP_DATE_ONLY)
+    stamp_scale = tk.IntVar(value=STAMP_SCALE)
+    stamp_ink = tk.StringVar(value=STAMP_INK)
     v_logo_h = tk.IntVar(value=int(LOGO_HEIGHT_RATIO * 100))             # 百分比（Logo高度占边框高度）
     position_names = POSITION_LABELS
     custom_position = TRANSPARENT_POSITION if isinstance(TRANSPARENT_POSITION, tuple) else None
@@ -2999,11 +3039,15 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
 
     # 调色模板（照片本体）：模板 + 强度 + 编辑用滑杆
     _grade_off = color_grade.OFF_TEMPLATE
-    v_grade = tk.StringVar(value=GRADE_TEMPLATE if GRADE_TEMPLATE in GRADE_TEMPLATES
-                           else _grade_off)
-    v_grade_strength = tk.IntVar(value=max(0, min(100, int(GRADE_STRENGTH))))
+    _local_name = '当前照片'
+    initial_grade = GRADE_TEMPLATE if GRADE_TEMPLATE in GRADE_TEMPLATES else _grade_off
+    initial_amount = GRADE_STRENGTH
+    if local_grade is not None:
+        initial_grade, initial_amount = _local_name, local_grade[1]
+    v_grade = tk.StringVar(value=initial_grade)
+    v_grade_strength = tk.IntVar(value=max(0, min(100, int(initial_amount))))
     v_raw_highlights = tk.BooleanVar(value=RAW_RECOVER_HIGHLIGHTS)
-    v_grade_preview = tk.StringVar(value=v_grade.get())   # 预览用（编辑时指向临时模板）
+    v_grade_preview = tk.StringVar(value=v_grade.get())
     v_grade_name = tk.StringVar(value='我的模板')
     v_g_expo = tk.IntVar(value=0)
     v_g_cont = tk.IntVar(value=100)
@@ -3052,6 +3096,11 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
 
     # ===== 实时预览（嵌入设置窗口右侧） =====
     preview_cards = [item for item in STYLE_OPTIONS if not style_focus or item[0] == focus]
+    if show_grade:
+        # 高级调色只预览当前样式，避免每次拖动都重复显影全部样式。
+        selected = (preview_styles or DEFAULT_STYLE).split(',')[0].strip()
+        preview_cards = [item for item in STYLE_OPTIONS if item[0] == selected] or [STYLE_OPTIONS[1]]
+    card_w, card_h = (414, 390) if show_grade else (205, 140)
     preview_state = {
         'seq': 0,
         'photo': '' if focus_output else preview_photo or get_demo_photo(),
@@ -3065,6 +3114,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     def selected_frame_sizes():
         return {key: (side.get() / 1000, bottom.get() / 1000)
                 for key, (side, bottom) in frame_vars.items()}
+
+    def valid_frame_size(key, side, bottom):
+        return (0 if key == 'cinema' else .001) <= side <= .5 and .001 <= bottom <= .5
 
     def build_preview_overrides() -> dict:
         """从设置窗口当前控件值收集临时覆盖配置（未保存也生效于预览）"""
@@ -3091,12 +3143,11 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             'WORDMARK_RATIO': v_wm_ratio.get() / 1000.0,
             'WORDMARK_TEXT_COLOR': parse_color(v_wm_color.get()),
             'WORDMARK_TEXT_SHADOW': v_wm_shadow.get(),
-            'GRADE_TEMPLATE': v_grade_preview.get(),
-            'GRADE_STRENGTH': v_grade_strength.get(),
             'RAW_RECOVER_HIGHLIGHTS': v_raw_highlights.get(),
             'SIGNATURE_FONT': _sig_key.get(v_sig_font.get(), signature_fonts.DEFAULT_KEY),
             'CARD_OPTIONS': current_card(),
-            'FRAME_SIZES': {key: (side, bottom) if 0 < side <= .5 and 0 < bottom <= .5 else FRAME_SIZES[key]
+            'STAMP_DATE_ONLY': stamp_only.get(), 'STAMP_SCALE': stamp_scale.get(), 'STAMP_INK': stamp_ink.get(),
+            'FRAME_SIZES': {key: (side, bottom) if valid_frame_size(key, side, bottom) else FRAME_SIZES[key]
                             for key, (side, bottom) in selected_frame_sizes().items()},
         }
 
@@ -3128,10 +3179,11 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         brand = _brand_code.get(v_brand.get(), '') or preview_brand
         custom_text = v_text.get()
         overrides = build_preview_overrides()
+        grade = preview_grade()
         original = v_original.get()
         photo = preview_state['photo']
         # 无水印(仅压缩)不改变照片本体，预览没有信息量，不参与
-        styles_list = [s for s in preview_state['styles'] if s != 'none']
+        styles_list = [s for s in preview_state['styles'] if show_grade or s != 'none']
         done = {'results': {}, 'ready': False, 'cancel': False}
         # 取消上一次还在跑的渲染线程，避免拖动滑杆时线程越积越多
         prev = preview_state.get('inflight')
@@ -3148,7 +3200,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
                     img = original_image if original and original_image is not None else render_preview(
                         photo, [st],
                         brand=brand, custom_text=custom_text,
-                        overrides=overrides, max_size=800, original=original,
+                        overrides=overrides, max_size=800, original=original, captured=captured,
+                        grade=grade, histogram=True,
                     )
                 except Exception as exc:
                     # 单样式失败不拖垮整组：该格标红提示，其余照常
@@ -3179,6 +3232,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             pass
 
     def _show_preview(results):
+        first = next((img for img in results.values() if img is not None), None)
+        advanced_curves.set_histogram(first.info.get('grade_histogram') if first else None)
         for st, (cv, cap_lb) in pv_cells.items():
             img = results.get(st)
             if img is None:
@@ -3186,7 +3241,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
                 cv.itemconfig(pv_img_ids[st], image='')
                 cap_lb.config(foreground='#999999')
                 continue
-            photo = make_preview_photoimage(win, img, max_w=205, max_h=140)
+            photo = make_preview_photoimage(win, img, max_w=card_w, max_h=card_h)
             preview_state['photo_img'][st] = photo  # 保持引用防止被回收
             cv.itemconfig(pv_img_ids[st], image=photo)
             cap_lb.config(foreground='#1f3a5f')
@@ -3304,6 +3359,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             for key, (side, bottom) in load_frame_sizes(cp).items():
                 frame_vars[key][0].set(round(side * 1000))
                 frame_vars[key][1].set(round(bottom * 1000))
+            stamp_only.set(False)
+            stamp_scale.set(100)
+            stamp_ink.set('琥珀橙')
             v_logo_h.set(int(round(gd('白条边框', 'Logo高度', 0.7, float) * 100)))
             position = parse_position(gd('半透明水印', '位置', 'bottom-right'))
             if isinstance(position, tuple):
@@ -3328,10 +3386,17 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
 
     def on_save():
         from tkinter import messagebox
+        if local_grade is not None:
+            local_grade[:] = preview_grade()
+            if inflight := preview_state.get('inflight'):
+                inflight['cancel'] = True
+            saved['flag'] = True
+            win.destroy()
+            return
         sizes = selected_frame_sizes()
         for key, (side, bottom) in sizes.items():
-            if (focus is None or focus == key) and not (0 < side <= .5 and 0 < bottom <= .5):
-                messagebox.showerror('保存失败', f'{FRAMES[key].label}的边框宽度和底栏高度应在 0.001 到 0.5 之间。',
+            if (focus is None or focus == key) and not valid_frame_size(key, side, bottom):
+                messagebox.showerror('保存失败', f'{FRAMES[key].label}的尺寸应在 0.001 到 0.5 之间，银幕侧边可设为 0。',
                                      parent=win)
                 return
         selected_grade = v_grade.get()
@@ -3343,6 +3408,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
                 messagebox.showerror('调色保存失败', str(error), parent=win)
                 return
         save_items = [
+            ('时间印', '仅日期', '是' if stamp_only.get() else '否'),
+            ('时间印', '字号百分比', str(max(50, min(200, stamp_scale.get())))),
+            ('时间印', '颜色', stamp_ink.get()),
             ('基础设置', '自定义文字', v_text.get()),
             ('基础设置', '签名字体', _sig_key.get(v_sig_font.get(), signature_fonts.DEFAULT_KEY)),
             ('基础设置', '默认样式', _style_code.get(v_style.get(), v_style.get())),
@@ -3386,12 +3454,14 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         for key, (side, bottom) in sizes.items():
             section = FRAMES[key].label
             save_items.extend([(section, '边框宽度', fmt_float(side)), (section, '底栏高度', fmt_float(bottom))])
-        if focus_output:
+        if show_grade:
+            save_items = [item for item in save_items if item[1] in {'调色模板', '调色强度', 'RAW高光恢复'}]
+        elif focus_output:
             output_keys = {'JPEG质量', 'JPEG色度采样', '自动打开输出', '保留拍摄参数'}
             save_items = [item for item in save_items if item[0] == '压缩设置'
                           or (item[0] == '基础设置' and item[1] in output_keys)]
         elif style_focus:
-            sections = {'strip': {'白条边框'}, 'transparent': {'半透明水印'},
+            sections = {'strip': {'白条边框'}, 'transparent': {'半透明水印'}, 'stamp': {'时间印'},
                         'border': {'纯色边框', '颜色设置'}, 'blur': {'模糊边框'},
                         'art': {'艺术字体'}, 'wordmark': {'官方字标'},
                         'parameter_card': {'参数卡'}, 'leica_card': {'参数卡'}}
@@ -3422,7 +3492,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     # 顶部深蓝标题栏
     s_hdr = tk.Frame(win, bg='#1e3a5f')
     s_hdr.pack(fill='x')
-    tk.Label(s_hdr, text="设置", font=('Microsoft YaHei UI', 13, 'bold'),
+    title = ('本张调色' if local_grade is not None else '整批调色') if show_grade else '设置'
+    tk.Label(s_hdr, text=title, font=('Microsoft YaHei UI', 13, 'bold'),
              bg='#1e3a5f', fg='#ffffff').pack(side='left', padx=14, pady=10)
     tk.Label(s_hdr, text=VERSION, font=('Microsoft YaHei UI', 9),
              bg='#2e5a8f', fg='#d9e7f6', padx=6, pady=1).pack(side='left', pady=10)
@@ -3431,7 +3502,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     reset_lb = tk.Label(s_hdr, text="恢复默认", font=('Microsoft YaHei UI', 9),
                         bg='#1e3a5f', fg='#d9e7f6', cursor='hand2')
     reset_lb.pack(side='right', padx=(0, 4), pady=10)
-    reset_lb.bind('<Button-1>', lambda e: on_restore_defaults())
+    reset_lb.bind('<Button-1>', lambda e: v_grade.set(_grade_off) if show_grade else on_restore_defaults())
     tk.Frame(win, height=2, bg='#2e5a8f').pack(fill='x')
 
     # 内容可横向、纵向滚动，小屏幕也能访问全部设置；保存按钮固定在底部。
@@ -3675,7 +3746,18 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     add_scale(f_blur, 1, "模糊强度:", v_blur_intensity, 1, 100, "%d")
     add_scale(f6, 4, "边框宽度:", v_border_side, 10, 160, "%.3f", 1000)
     add_scale(f6, 5, "底部宽度:", v_border_bottom, 10, 220, "%.3f", 1000)
-    frame_groups = {}
+    stamp_group = ttk.LabelFrame(tab_s, text='时间印', padding=10)
+    stamp_group.pack(fill='x', pady=(8, 0))
+    stamp_group.columnconfigure(1, weight=1)
+    ttk.Checkbutton(stamp_group, text='只显示日期，省略时分', variable=stamp_only).grid(
+        row=0, column=0, columnspan=3, sticky='w')
+    add_scale(stamp_group, 1, '字号 (%):', stamp_scale, 50, 200, '%d', neutral=100)
+    ttk.Label(stamp_group, text='颜色').grid(row=2, column=0, sticky='w')
+    ttk.Combobox(stamp_group, state='readonly', values=list(capture_stamp.INKS),
+                 textvariable=stamp_ink, width=12).grid(row=2, column=1, sticky='w')
+    ttk.Label(stamp_group, text='缺拍摄时间时不印日期，可在工作台「文字」里单张补填。').grid(
+        row=3, column=0, columnspan=4, sticky='w', pady=(6, 0))
+    frame_groups = {'stamp': stamp_group}
     for key, frame in FRAMES.items():
         group = ttk.LabelFrame(tab_s, text=frame.label, padding=10)
         group.pack(fill='x', pady=(8, 0))
@@ -3683,8 +3765,10 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         ttk.Label(group, text="按照片短边的比例设置，0.05 表示 5%。").grid(
             row=0, column=0, columnspan=4, sticky='w', pady=(0, 4))
         side, bottom = frame_vars[key]
-        add_scale(group, 1, "边框宽度:", side, 10, 160, "%.3f", 1000, neutral=round(frame.side * 1000))
-        add_scale(group, 2, "底栏高度:", bottom, 70, 250, "%.3f", 1000, neutral=round(frame.bottom * 1000))
+        add_scale(group, 1, "边框宽度:", side, 0 if key == 'cinema' else 10, 160, "%.3f", 1000,
+                  neutral=round(frame.side * 1000))
+        label = {'sidebar': '侧栏宽度:', 'cinema': '上下黑边:'}.get(key, '底栏高度:')
+        add_scale(group, 2, label, bottom, 70, 250, "%.3f", 1000, neutral=round(frame.bottom * 1000))
         frame_groups[key] = group
 
     # ===== 右侧：实时预览（2 列网格，全部样式同步更新） =====
@@ -3740,8 +3824,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
 
     tab_c = ttk.Frame(nb, padding=12)
     nb.add(tab_c, text="  调色  ")
-    ttk.Label(tab_c, text="调整照片本体。调好后可另存为模板，应用到整批照片。"
-                          "选模板即用，调完滑杆可另存为自己的模板。",
+    grade_help = ('保存只修改当前照片。另存为模板后可在其他照片上选用。' if local_grade is not None else
+                  '调整仅作用于照片本体。可以把光线、分颜色和曲线一起另存为模板。')
+    ttk.Label(tab_c, text=grade_help,
               foreground='#666666').pack(anchor='w', pady=(0, 8))
 
     _EDIT = '__编辑中__'
@@ -3761,16 +3846,34 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             whites=v_g_whites.get() / 100.0,
             blacks=v_g_blacks.get() / 100.0,
             brightness=v_g_bright.get() / 100.0,
+            curves=advanced_curves.curves,
             black_auto=bool(v_g_auto.get()),
             **{key: value.get() / 100.0 for key, value in v_color_mix.items()},
         )
 
+    def grade_options():
+        names = color_grade.template_names(GRADE_TEMPLATES)
+        return [*names, _local_name] if local_grade is not None else names
+
+    def selected_params(name):
+        if local_grade is not None and name == _local_name:
+            return local_grade[0]
+        return GRADE_TEMPLATES.get(name)
+
+    def preview_grade():
+        # 后台只接收当前参数的快照，未保存的曲线不放入共享模板表。
+        name = v_grade_preview.get()
+        params = _grade_edit_vars() if name == _EDIT else dict(selected_params(name) or {})
+        return params, v_grade_strength.get()
+
     def _load_grade_ui(name):
-        p = GRADE_TEMPLATES.get(name)
+        p = selected_params(name)
         if p is None:
             if name != color_grade.OFF_TEMPLATE:
                 return
             p = dict(color_grade.IDENTITY, black_auto=False)
+        p = dict(color_grade.IDENTITY, **p)
+        advanced_curves.load(p.get('curves'))
         v_g_expo.set(int(round(p['exposure'] * 100)))
         v_g_cont.set(int(round(p['contrast'] * 100)))
         v_g_hi.set(int(round(p['highlights'] * 100)))
@@ -3787,7 +3890,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         for key, value in v_color_mix.items():
             value.set(round(p.get(key, 0) * 100))
         v_g_auto.set(bool(p.get('black_auto')))
-        v_grade_name.set(name)
+        v_grade_name.set('我的模板' if local_grade is not None and name == _local_name else name)
 
     def _on_grade_pick(*_a):
         _load_grade_ui(v_grade.get())
@@ -3795,7 +3898,6 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         refresh_preview()
 
     def _on_grade_edit(*_a):
-        GRADE_TEMPLATES[_EDIT] = _grade_edit_vars()
         v_grade_preview.set(_EDIT)
         refresh_preview()
 
@@ -3813,7 +3915,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     c1.columnconfigure(1, weight=1)
     ttk.Label(c1, text="使用模板:").grid(row=0, column=0, sticky='w', pady=4)
     cb_grade = ttk.Combobox(c1, textvariable=v_grade, state='readonly', width=14,
-                            values=color_grade.template_names(GRADE_TEMPLATES))
+                            values=grade_options())
     cb_grade.grid(row=0, column=1, sticky='ew', pady=4)
     ToolTip(cb_grade, "「原图」= 不调色。其余模板只作用于照片本体，\n"
                       "边框颜色、水印、Logo 不受影响。")
@@ -3826,7 +3928,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
                      "同名模板会被覆盖；「原图」是保留名。")
 
     def _refresh_grade_combo():
-        cb_grade['values'] = color_grade.template_names(GRADE_TEMPLATES)
+        cb_grade['values'] = grade_options()
 
     def _save_grade_template():
         from tkinter import messagebox
@@ -3848,7 +3950,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         if color_grade.is_builtin(name):
             messagebox.showinfo('内置模板', '内置模板不能删除，只能覆盖。', parent=win)
             return
-        if name in (color_grade.OFF_TEMPLATE, _EDIT) or not name:
+        if name in (color_grade.OFF_TEMPLATE, _EDIT) or not name or (local_grade is not None and name == _local_name):
             return
         if not messagebox.askyesno('删除模板', f'删除模板「{name}」？', parent=win):
             return
@@ -3910,8 +4012,15 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         for row, (axis, axis_label) in enumerate(color_grade.COLOR_AXES):
             add_scale(page, row, axis_label, v_color_mix[f'{band}_{axis}'], -100, 100, "%d", neutral=0)
     ttk.Label(tab_hsl, text="设置随调色模板保存，可在「调色」页另存模板。", wraplength=325).pack(anchor='w', pady=8)
+    from curve_editor import CurveEditor
+    advanced_curves = CurveEditor(nb, _on_grade_edit, size=335)
+    nb.add(advanced_curves, text="  曲线  ")
     if show_grade:
         nb.select(tab_c)
+        for page in (tab_g, tab_s, tab_card):
+            nb.hide(page)
+        if local_grade is not None:
+            raw_highlights.grid_remove()
     if focus_output or style_focus:
         if focus_output:
             for group in (g1, g2, g4):
@@ -3944,7 +4053,6 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             if tab_id != str(active_tab):
                 nb.hide(tab_id)
     _load_grade_ui(v_grade.get())
-    GRADE_TEMPLATES[_EDIT] = _grade_edit_vars()
     v_grade_preview.set(v_grade.get())
 
     f5 = ttk.LabelFrame(outer, text=" 实时预览 ", padding=8)
@@ -3963,13 +4071,13 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         _r, _c = _i // 2, _i % 2
         _cell = ttk.Frame(_pv_g)
         _cell.grid(row=_r, column=_c, padx=4, pady=4, sticky='n')
-        _cv = tk.Canvas(_cell, width=205, height=140, bg='#f5f6f8',
+        _cv = tk.Canvas(_cell, width=card_w, height=card_h, bg='#f5f6f8',
                         highlightthickness=1, highlightbackground='#d5dce8', bd=0)
         _cv.pack()
         _cap = ttk.Label(_cell, text=label, anchor='center')
         _cap.pack(fill='x')
         pv_cells[key] = (_cv, _cap)
-        pv_img_ids[key] = _cv.create_image(102, 70, image='')
+        pv_img_ids[key] = _cv.create_image(card_w // 2, card_h // 2, image='')
 
     # ===== 底部按钮 =====
     btns = ttk.Frame(win, padding=(10, 8))
@@ -3994,6 +4102,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         for _var in (v_text, v_bg, v_bg_alpha, v_strip_h, v_logo_h, v_blur_side, v_blur_intensity,
                      v_border_side, v_border_bottom,
                      *(var for pair in frame_vars.values() for var in pair),
+                     stamp_only, stamp_scale, stamp_ink,
                      v_pos, v_alpha, v_font, v_border_color, v_border_text, v_brand, v_smart,
                      v_art_font, v_art_params, v_art_shadow, v_art_color, v_art_pick,
                      v_wm_ratio, v_wm_color, v_wm_shadow, v_sig_font):
@@ -4018,6 +4127,7 @@ STYLE_OPTIONS = [
     ('wordmark', '官方LOGO', '品牌官方LOGO字标+机型+参数，叠加照片底部'),
     ('parameter_card', '取色参数卡', '从照片下缘取色，分开显示已有的拍摄参数'),
     ('leica_card', '徕卡参数卡', '加入徕卡标志，保留照片的机身与拍摄参数'),
+    ('stamp', '时间印', '复古七段数字，读取拍摄时间，可拖动位置'),
     *((key, frame.label, frame.description) for key, frame in FRAMES.items()),
     ('none', '无水印(仅压缩)', '不加水印，压缩/转换输出 JPG 到子文件夹（游戏截图、批量减小体积）'),
 ]
@@ -4089,9 +4199,9 @@ def choose_style_gui(default_style: str = '') -> str:
 
     sf = ttk.LabelFrame(frame, text=" 水印样式 ", padding=10)
     sf.pack(fill='x', pady=(0, 12))
+    columns = 3 if root.winfo_screenwidth() >= 960 else 2
     for i, (key, label, desc) in enumerate(STYLE_OPTIONS):
-        row = i // 2
-        col = i % 2
+        row, col = divmod(i, columns)
         cell = ttk.Frame(sf)
         cell.grid(row=row, column=col, sticky='w', padx=(0, 30), pady=3)
         ttk.Checkbutton(cell, text=label, variable=style_vars[key]).pack(anchor='w')
@@ -4189,6 +4299,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
     from preview_viewport import CanvasPreview, Viewport
 
     photo_positions, photo_grades, copied_watermarks = {}, {}, {}
+    photo_times = {}
     compose_positions = {}
     viewport = Viewport()
     position_undo = []
@@ -4260,7 +4371,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         key = current_photo_key()
         if processing or key is None:
             return
-        for edits in (copied_watermarks, photo_positions, photo_grades):
+        for edits in (copied_watermarks, photo_positions, photo_grades, photo_times):
             edits.pop(key, None)
         update_preview_photo(pv_state['photo'])
         update_export_preview()
@@ -4365,6 +4476,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         brand = edit.get('brand', brand)
         custom_text = edit.get('text', DEFAULT_TEXT)
         render_options = dict(composition=edit.get('composition', selected_composition()),
+                              captured=photo_times.get(key), histogram=True,
                               overrides=edit.get('look'), grade=deepcopy(photo_grades.get(key)))
         original = pv_state.get('original', False)
         positions = effective_positions(photo)
@@ -4402,7 +4514,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
             compare = pv_state['view'] == 'compare'
             detail = viewport.zoomed
             maximum = 0 if detail else 1600
-            layers = {} if style in ('transparent', 'art') and not original and not compare else None
+            layers = {} if style in ('transparent', 'art', 'stamp') and not original and not compare else None
 
             def work():
                 try:
@@ -4432,10 +4544,15 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
             n = len(done['results'])
             if pv_state['view'] == 'all':
                 if n != shown['n']:
+                    sample = next((im for im in tuple(done['results'].values()) if im is not None), None)
+                    if sample or done['ready']:
+                        curve_editor.set_histogram(sample.info.get('grade_histogram') if sample else None)
                     _show_main_preview_all(dict(done['results']), final=done['ready'])
                     shown['n'] = n
             elif done['ready']:
                 pv_state['detail'] = detail
+                sample = done['single']
+                curve_editor.set_histogram(sample.info.get('grade_histogram') if sample else None)
                 if pv_state['view'] == 'compare':
                     _show_main_preview_compare(done.get('before'), done['single'])
                 else:
@@ -4497,6 +4614,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         _clear_watermark_drag()
         pv_single_cv.delete('watermark_outline')
         pv_state['watermark_layers'] = (seq, layers) if img is not None and layers else None
+        missing_date = img is not None and img.info.get('missing_date')
         if pv_state['watermark_layers']:
             watermark_hint.configure(text='拖动水印 · 仅调整这张' if local_position.get() else '拖动水印 · 应用到同批')
             watermark_hint.pack(side='left', padx=(8, 0))
@@ -4505,6 +4623,9 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         else:
             watermark_hint.pack_forget()
             btn_reset_position.pack_forget()
+        if missing_date:
+            watermark_hint.configure(text='缺拍摄日期，可在「文字」中补填')
+            watermark_hint.pack(side='left', padx=(8, 0))
         single_surface.image = img
         redraw_surfaces()
 
@@ -4634,17 +4755,19 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         return 'break'
 
     def _write_batch_position(active, position):
-        global TRANSPARENT_POSITION, ART_POSITION
+        global TRANSPARENT_POSITION, ART_POSITION, STAMP_POSITION
         if active.startswith('compose_'):
             if position is None:
                 compose_positions.pop(active, None)
             else:
                 compose_positions[active] = position
             return
-        scope = '艺术字体' if active == 'art' else '半透明水印'
+        scope = {'art': '艺术字体', 'stamp': '时间印'}.get(active, '半透明水印')
         with _PREVIEW_LOCK:
             if active == 'art':
                 ART_POSITION = position
+            elif active == 'stamp':
+                STAMP_POSITION = position
             else:
                 TRANSPARENT_POSITION = position
         if not update_ini_value(scope, '位置', watermark_position_setting(position)):
@@ -4655,7 +4778,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
             return
         active = position_layer()
         if active is None:
-            status_var.set('在「样式」中选择自由组合、半透明或艺术字体，即可调整文字位置')
+            status_var.set('选择自由组合、半透明、时间印或艺术字体，即可调整文字位置')
             return
         photo = pv_state['photo']
         if local_position.get() and result['paths'] and photo:
@@ -4664,7 +4787,8 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
             position_undo[:] = [(key, active, edits.get(active))]
             edits[active] = position
         else:
-            previous = {'art': ART_POSITION, 'transparent': TRANSPARENT_POSITION}.get(active, compose_positions.get(active))
+            previous = {'art': ART_POSITION, 'transparent': TRANSPARENT_POSITION,
+                        'stamp': STAMP_POSITION}.get(active, compose_positions.get(active))
             position_undo[:] = [(None, active, previous)]
             _write_batch_position(active, position)
         refresh_main_preview()
@@ -4793,6 +4917,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         custom_text = edit.get('text', DEFAULT_TEXT)
         settings = edit.get('composition', selected_composition())
         grade = deepcopy(photo_grades.get(current_photo_key()))
+        captured = photo_times.get(current_photo_key())
         win = fs_state['win']
         try:
             fs_state['style_lb'].config(
@@ -4804,7 +4929,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         def work():
             done['img'] = render_preview(photo, [style], brand=brand,
                                          custom_text=custom_text, max_size=2400, positions=placements,
-                                         composition=settings, overrides=edit.get('look'), grade=grade)
+                                         composition=settings, overrides=edit.get('look'), grade=grade, captured=captured)
             done['ready'] = True
 
         threading.Thread(target=work, daemon=True).start()
@@ -4875,7 +5000,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         status_var.set(f"已选择 {len(result['paths'])} 个文件/文件夹，可调整样式后点「开始处理」")
         photos = list(iter_preview_photos(result['paths']))
         imported = {photo_edit_key(path) for path in photos}
-        for edits in (photo_positions, copied_watermarks, photo_grades):
+        for edits in (photo_positions, copied_watermarks, photo_grades, photo_times):
             for key in set(edits) - imported:
                 edits.pop(key)
         btn_start.config(state='normal' if photos else 'disabled')
@@ -4940,6 +5065,8 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
             edits[key] = batch_edit.copy()
             edits[key].update(copied_watermarks.get(key, {}))
             edits[key].update(grade=photo_grades.get(key, batch_edit['grade']), positions=effective_positions(source))
+            if key in photo_times:
+                edits[key]['captured'] = photo_times[key]
         edits = deepcopy(edits)
         plan = gui_export_plan(selection[0], selection[1], output, edits, photos=photo_strip.photos)
         if not plan:
@@ -4970,6 +5097,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
                 return
             processing = False
             quick_grade.set_enabled(True)
+            curve_editor.set_enabled(True)
             for panel in mix_panels.values():
                 panel.set_enabled(True)
             for control, state in previous_states:
@@ -4979,6 +5107,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
 
         processing = True
         quick_grade.set_enabled(False)
+        curve_editor.set_enabled(False)
         for panel in mix_panels.values():
             panel.set_enabled(False)
         for control in controls:
@@ -5049,16 +5178,22 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         _persist_quick_grade()
         if text_vars['saved'] != signature_value.get():
             save_signature()
+        key = current_photo_key()
+        local = list(photo_grades[key]) if show_grade and key in photo_grades else None
         changed = open_settings_window(
             root,
             preview_photo=pv_state['photo'] or get_demo_photo(),
-            preview_styles=','.join(_checked_styles()),
+            preview_styles=(pv_state['single_style'] if show_grade and pv_state['view'] != 'all'
+                            else ','.join(_checked_styles())),
             preview_brand=_brand_code.get(brand_var.get(), ''),
             show_grade=show_grade,
             focus=focus,
+            captured=photo_times.get(key), local_grade=local,
         )
         if changed:
-            if focus is None:
+            if local is not None:
+                photo_grades[key] = tuple(local)
+            if focus is None and not show_grade:
                 new_defaults = [s.strip() for s in DEFAULT_STYLE.split(',') if s.strip()] or ['strip']
                 for key, _, _ in styles:
                     style_vars[key].set(key in new_defaults)
@@ -5264,7 +5399,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         targets = sum(path != pv_state.get('picked') for path in selecting) if key else 0
         selection_status.set(f'可复制到 {targets} 张 · Ctrl / Shift 多选' if targets else 'Ctrl / Shift 多选照片')
         copy_button.configure(state='normal' if targets and not processing else 'disabled')
-        custom = key in copied_watermarks or key in photo_positions or key in photo_grades
+        custom = key in copied_watermarks or key in photo_positions or key in photo_grades or key in photo_times
         reset_edit_button.configure(state='normal' if custom and not processing else 'disabled')
 
     pv_panel = ttk.Frame(frame, style='Workspace.TFrame', padding=8)
@@ -5333,6 +5468,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
 
     # 调色模板（只作用于照片本体；「原图」=关闭）
     from quick_grade_panel import QuickGradePanel
+    from curve_editor import CurveEditor
 
     quick_grade_name = '当前调色'
     photo_grade_name = '当前照片'
@@ -5389,10 +5525,11 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         global GRADE_TEMPLATE
         if processing:
             return
+        default = tone_curves.EMPTY if key == 'curves' else color_grade.IDENTITY[key]
         if grade_local.get():
             current = current_photo_key()
             params, amount = photo_grades[current]
-            if value != params.get(key, color_grade.IDENTITY[key]):
+            if value != params.get(key, default):
                 photo_grades[current] = (dict(params, **{key: value}), amount)
                 grade_var_local.set(photo_grade_name)
                 refresh_main_preview()
@@ -5400,7 +5537,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         source = quick_state['pending']
         if source is None:
             source = GRADE_TEMPLATES.get(GRADE_TEMPLATE, {})
-        if value == source.get(key, color_grade.IDENTITY[key]):
+        if value == source.get(key, default):
             return
         params = dict(source, **{key: value})
         quick_state['pending'] = params
@@ -5477,9 +5614,12 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
     mix_tab = ttk.Frame(grade_tools, style='Workspace.TFrame', padding=7)
     grade_tools.add(light_tab, text='光线')
     grade_tools.add(mix_tab, text='分颜色')
+    curve_editor = CurveEditor(grade_tools, lambda curves: _on_quick_grade('curves', curves),
+                               _persist_quick_grade, style_prefix='Workspace.')
+    grade_tools.add(curve_editor, text='曲线')
     light_fields = tuple(field for field in color_grade.PARAM_DEFS
                          if field[1] in {'exposure', 'contrast', 'highlights', 'shadows', 'whites',
-                                         'blacks', 'brightness', 'saturation', 'temp'})
+                                         'blacks', 'brightness', 'saturation', 'temp', 'tint', 'vibrance', 'midtones'})
     quick_grade = QuickGradePanel(light_tab, _on_quick_grade, _persist_quick_grade, stack=True,
                                   fields=light_fields,
                                   style_prefix='Workspace.')
@@ -5500,6 +5640,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
     def load_grade_panels():
         params, _ = photo_grades.get(current_photo_key()) or current_grade()
         quick_grade.load(params)
+        curve_editor.load(params.get('curves'))
         for label, panel in mix_panels.items():
             if label == band_var.get():
                 panel.load(params)
@@ -5559,6 +5700,36 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
                            values=tuple(font_for_name), state='readonly', width=22)
     font_cb.pack(fill='x', pady=(0, 14))
     font_cb.bind('<<ComboboxSelected>>', edit_font)
+
+    def edit_capture_time():
+        from tkinter import messagebox, simpledialog
+        key = current_photo_key()
+        if processing or not key:
+            status_var.set('请先选中一张照片')
+            return
+        value = photo_times.get(key, '')
+        if not value:
+            value = capture_stamp.capture_time(read_exif(pv_state['photo']))
+        while True:
+            value = simpledialog.askstring('本张拍摄时间', '格式为 YYYY-MM-DD 或 YYYY-MM-DD HH:MM\n'
+                                           '只用于本张的时间印和日历卡，留空恢复自动读取。',
+                                           initialvalue=value, parent=root)
+            if value is None:
+                return
+            if not value.strip():
+                photo_times.pop(key, None)
+                break
+            normalized = capture_stamp.normalize(value)
+            if normalized:
+                photo_times[key] = normalized
+                break
+            messagebox.showerror('日期无效', '请检查年月日和时分，例如 2026-12-18 15:30。', parent=root)
+        status_var.set('拍摄时间已设为 ' + photo_times[key] if key in photo_times else '已恢复自动读取拍摄时间')
+        refresh_main_preview()
+        update_copy_controls()
+
+    ttk.Button(text_tab, text='本张拍摄时间…', style='Workspace.TButton',
+               command=edit_capture_time).pack(fill='x', pady=(0, 8))
     ttk.Label(text_tab, text='位置', style='Workspace.TLabel', font=base_font).pack(anchor='w')
     layer_name = tk.StringVar(root, value=COMPOSE_FIELDS['signature'])
     layer_ids = {value: key for key, value in COMPOSE_FIELDS.items()}
@@ -5570,7 +5741,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         selected = pv_state['single_style']
         if selected == 'compose':
             return 'compose_' + layer_ids[layer_name.get()]
-        return selected if selected in ('transparent', 'art') else None
+        return selected if selected in ('transparent', 'art', 'stamp') else None
 
     scope_buttons = []
     for label, value in (('跟随整批', False), ('仅调整这张', True)):
@@ -5587,7 +5758,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         button.grid(row=i//3, column=i%3, sticky='ew', padx=2, pady=2)
         positions_grid.columnconfigure(i%3, weight=1)
         position_buttons.append(button)
-    ttk.Label(text_tab, text='组合水印可分别定位。半透明和艺术字体支持拖动。',
+    ttk.Label(text_tab, text='组合水印可分别定位。半透明、时间印和艺术字体支持拖动。',
               style='Workspace.TLabel', wraplength=225).pack(anchor='w', pady=(2, 8))
     ttk.Label(text_tab, text='外观', style='Workspace.TLabel', font=base_font).pack(anchor='w', pady=(5, 4))
     color_value = tk.StringVar(root)
@@ -6229,7 +6400,7 @@ def main():
         '-p', '--position',
         choices=['top-left', 'top-right', 'bottom-left', 'bottom-right'],
         default=None,
-        help='半透明水印的位置',
+        help='半透明水印或时间印的位置',
     )
     parser.add_argument(
         '--border-color',
@@ -6267,7 +6438,7 @@ def main():
         '--grade',
         default=None,
         metavar='模板名',
-        help='调色模板（如 标准/视频感/清新/暖调/黑白，或自定义模板名；原图=不调色）',
+        help='调色模板（如 标准/清新/电影冷调/复古暖调/高反差黑白，或自定义模板名；原图=不调色）',
     )
     parser.add_argument(
         '--grade-strength',
@@ -6475,7 +6646,7 @@ def main():
         result = render_cli_preview(
             input_path, style, args.text,
             logo_path=args.logo,
-            position=TRANSPARENT_POSITION if args.position is None else args.position,
+            position=args.position if args.position is not None else (STAMP_POSITION if style == 'stamp' else TRANSPARENT_POSITION),
             border_color=border_color,
             text_color=text_color,
             opacity=TRANSPARENT_OPACITY if args.opacity is None else args.opacity,

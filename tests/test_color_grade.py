@@ -14,6 +14,58 @@ sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / 'modules'))
 
 import color_grade as cg  # noqa: E402
+import tone_curves as tc  # noqa: E402
+
+
+def test_master_then_channels_and_strength():
+    curves = tc.decode('0,0;64,128;255,255|0,0;128,40;255,255||0,255;255,0')
+    rgb = np.full((1, 1, 3), 64, np.uint8)
+    result = cg.grade_array(rgb, dict(curves=curves))
+    np.testing.assert_allclose(result * 255, [[[40, 128, 127]]], atol=1e-4)
+    half = cg.grade_array(rgb, dict(curves=curves), strength=.5)
+    np.testing.assert_allclose(half * 255, [[[52, 96, 95.5]]], atol=1e-4)
+    np.testing.assert_allclose(cg.grade_array(rgb, dict(curves=curves), 0) * 255, rgb)
+    # 半级按安卓查表方式向上取整，通道互不污染。
+    ramp = np.full((1, 1, 3), 1, np.uint8)
+    rounded = cg.grade_array(ramp, dict(curves=tc.decode('||0,0;2,1;255,255|')))
+    np.testing.assert_allclose(rounded * 255, [[[1, 1, 1]]], atol=1e-4)
+
+
+@pytest.mark.parametrize('name', ['黑白', '高反差黑白'])
+def test_monochrome_removes_tint_in_near_gray_shadows(name):
+    rgb = np.array([[[12, 15, 14], [65, 72, 60], [176, 174, 173]]], np.uint8)
+    result = cg.grade_array(rgb, cg.BUILTIN_TEMPLATES[name])
+    assert np.all(result[..., 0] == result[..., 1])
+    assert np.all(result[..., 1] == result[..., 2])
+
+
+def test_identity_preserves_raw_precision_and_curves_work_in_bands():
+    rgb = np.arange(45 * 64 * 3, dtype=np.uint16).reshape(45, 64, 3) * 7
+    np.testing.assert_array_equal(cg.grade_array(rgb, {}), cg.grade_array(rgb, {'curves': tc.decode('0,0;94,94;255,255|||')}))
+    params = dict(cg.BUILTIN_TEMPLATES['电影冷调'], blue_hue=.2)
+    assert cg.grade_rgb_to_image(rgb, params, band_rows=8).tobytes() == cg.grade_rgb_to_image(rgb, params).tobytes()
+
+
+@pytest.mark.parametrize('bad', ['0,0;10,25;10,26;255,255', '0,4;18,2', '0,-2;255,0', 'a,b', '0,1;2;255,2',
+                                ';'.join(f'{i},0' for i in range(16)) + ';255,255'])
+def test_invalid_curve_resets_only_affected_channel(bad):
+    assert tc.encode(tc.decode(bad + '|0,0;255,180||')) == '|0,0;255,180||'
+
+
+def test_curves_template_roundtrip_and_reset(tmp_path):
+    def reload():
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read(tmp_path / '用户设置.ini', encoding='utf-8')
+        return cg.load_templates(cp)['自定义曲线']
+
+    params = dict(cg.BUILTIN_TEMPLATES['复古暖调'], red_sat=.17)
+    cg.save_template(tmp_path, '自定义曲线', params)
+    loaded = reload()
+    assert loaded['curves'] == params['curves']
+    assert loaded['red_sat'] == .17
+    cg.save_template(tmp_path, '自定义曲线', dict(loaded, curves=tc.EMPTY))
+    assert 'curves' not in reload()
+    assert '曲线 =' not in (tmp_path / '用户设置.ini').read_text(encoding='utf-8')
 
 
 def _grad(h=32, w=32):

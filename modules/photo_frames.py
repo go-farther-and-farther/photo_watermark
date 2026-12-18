@@ -1,10 +1,11 @@
-"""与安卓版共用版式的胶片、取色条和拍立得相框。尺寸相对调色后照片的短边。"""
+"""与安卓版共用版式的相框。尺寸相对调色后照片的短边。"""
 import re
 from dataclasses import dataclass
 
 from PIL import Image, ImageDraw
 
 import signature_fonts
+from capture_stamp import capture_time
 from parameter_card import exposure_values
 
 
@@ -22,6 +23,9 @@ FRAMES = {
     'film': Frame('胶片', '深色齿孔边框，暖色字分列机型和参数', .07, .12, '#171512', '#ffba61'),
     'palette': Frame('取色条', '从调色后的照片提取五种颜色，按明暗排在底栏右侧', .03, .11, '#ffffff', '#101010'),
     'instant': Frame('拍立得', '暖白宽底，斜体机型与签名居中排列', .06, .19, '#fff6e5', '#101010'),
+    'sidebar': Frame('侧题签', '右侧竖排机型、参数与签名，朱红圆点起笔', .03, .12, '#f5f1e8', '#101010'),
+    'calendar': Frame('日历卡', '拍摄日期与机型分栏，缺少日期时收起日期栏', .03, .18, '#fbf8f2', '#101010'),
+    'cinema': Frame('银幕', '上下黑边，金色细线与居中字幕', 0, .11, '#101114', '#ffffff'),
 }
 
 
@@ -30,7 +34,7 @@ def load_frame_sizes(config):
     def ratio(section, key, default):
         try:
             value = config.getfloat(section, key, fallback=default)
-            return value if .001 <= value <= .5 else default
+            return value if (0 if default == 0 else .001) <= value <= .5 else default
         except ValueError:
             return default
 
@@ -126,18 +130,40 @@ def _fit_caption(text, size, room, fonts):
     return (runs, box) if lo else ([], (0, 0, 0, 0))
 
 
+def _calendar(draw, captured, short, height, has_rows, get_font):
+    """在底栏左侧绘制日和年月，返回相机文字起点。"""
+    column = short * (.23 if captured else .025)
+    if captured:
+        for text, y, size, ink in ((captured[8:10], .37, .52, '#b43e2e'),
+                                  (captured[:7].replace('-', '.'), .77, .17, '#101010')):
+            runs, box = _fit_caption(text, size * height, column * .86,
+                                     lambda px: (get_font(px, size == .52), None))
+            origin = ((column - box[0] - box[2]) / 2, y * height - (box[1] + box[3]) / 2)
+            signature_fonts.draw_runs(draw, origin, runs, ink)
+    if has_rows:
+        draw.line((column, height * .19, column, height * .81), '#c2b9af' if captured else '#b43e2e',
+                  width=max(1, round(short * (.0018 if captured else .007))))
+    return column + short * .044
+
+
 def render_frame(image, style, exif, signature, *, sizes, get_font, signature_font):
     """给完整照片加框，签名沿用桌面版所选字体及缺字回退。"""
     frame = FRAMES[style]
     width, height = image.size
     short = min(image.size)
-    side, bottom = (max(1, int(short * ratio + .5)) for ratio in sizes[style])
-    canvas = Image.new('RGB', (width + 2 * side, height + side + bottom), frame.paper)
-    draw = ImageDraw.Draw(canvas)
+    side, bottom = (max(1, int(short * ratio + .5)) if ratio else 0 for ratio in sizes[style])
+    top = bottom if style == 'cinema' else side
+    right, foot = (bottom, side) if style == 'sidebar' else (side, bottom)
+    canvas = Image.new('RGB', (width + side + right, height + top + foot), frame.paper)
+    canvas.info['preview_aperture'] = (side / canvas.width, top / canvas.height,
+                                       width / canvas.width, height / canvas.height)
     if style == 'film':
-        bottom = _perforations(draw, canvas.width, short, side, bottom, canvas.height)
-    elif style == 'palette':
-        _dots(canvas, image, side, bottom)
+        bottom = max(1, round(_perforations(ImageDraw.Draw(canvas), canvas.width, short, side, bottom, canvas.height)))
+
+    # 只旋转窄题签，照片本体保持原方向、原分辨率。
+    span = height if style == 'sidebar' else width
+    strip = Image.new('RGB', (span, bottom), frame.paper)
+    draw = ImageDraw.Draw(strip)
 
     camera = _camera_title(exif)
     parameters = '  ·  '.join(exposure_values(exif))
@@ -145,7 +171,7 @@ def render_frame(image, style, exif, signature, *, sizes, get_font, signature_fo
     texts = {'camera': camera, 'parameters': parameters, 'signature': signature}
 
     def fonts(role, pixels):
-        base = get_font(pixels, role == 'camera' and style == 'palette')
+        base = get_font(pixels, role == 'camera' and style in ('palette', 'calendar', 'cinema'))
         if role == 'signature':
             font, fallback = signature_font(base)
             if font:
@@ -155,6 +181,8 @@ def render_frame(image, style, exif, signature, *, sizes, get_font, signature_fo
             path = 'C:/Windows/Fonts/consola.ttf'
         elif style == 'instant' and role != 'parameters':
             path, _ = signature_fonts.resolve('playfair')
+        elif style == 'sidebar' and role == 'camera':
+            path, _ = signature_fonts.resolve('noto_serif_sc')
         if path:
             try:
                 return signature_fonts.load(path, pixels), base
@@ -167,7 +195,7 @@ def render_frame(image, style, exif, signature, *, sizes, get_font, signature_fo
         if not text or size < 1:
             return
         runs, box = _fit_caption(text, size, room, lambda pixels: fonts(role, pixels))
-        origin = (x - box[0] - align * (box[2] - box[0]), side + height + y - (box[1] + box[3]) / 2)
+        origin = (x - box[0] - align * (box[2] - box[0]), y - (box[1] + box[3]) / 2)
         signature_fonts.draw_runs(draw, origin, runs, frame.ink)
 
     if style == 'film':
@@ -175,21 +203,40 @@ def render_frame(image, style, exif, signature, *, sizes, get_font, signature_fo
         inner = width - 2 * inset
         split = bool(signature and (camera or parameters))
         y = bottom * (.34 if split else .50)
-        caption('camera', side + inset, y, inner * (.36 if parameters else 1), bottom * .44, 0)
-        caption('parameters', side + width - inset, y, inner * (.61 if camera else 1), bottom * .35, 1)
-        caption('signature', side + inset, bottom * (.74 if split else .5), inner, bottom * .26, 0)
+        caption('camera', inset, y, inner * (.36 if parameters else 1), bottom * .44, 0)
+        caption('parameters', width - inset, y, inner * (.61 if camera else 1), bottom * .35, 1)
+        caption('signature', inset, bottom * (.74 if split else .5), inner, bottom * .26, 0)
     else:
         order = ('camera', 'parameters', 'signature') if camera else ('signature', 'parameters')
         rows = [role for role in order if texts[role]]
         step = bottom / (len(rows) + .58)
         sizes_px = {'camera': min(bottom * .43, step * .93), 'parameters': min(bottom * .30, step * .72),
                     'signature': min(bottom * .29, step * .80)}
+        x, room, align = span / 2, span - short * .12, .5
+        if style == 'palette':
+            x, room, align = short * .04, span - short * .40, 0
+        elif style == 'sidebar' and rows:
+            x, room, align = short * .105, span - short * .135, 0
+            r = min(short * .018, bottom * .22)
+            cy = bottom * .52
+            draw.ellipse((x / 2 - r, cy - r, x / 2 + r, cy + r), fill='#bd432b')
+        elif style == 'calendar':
+            x = _calendar(draw, capture_time(exif), short, bottom, bool(rows), get_font)
+            room, align = span - x - short * .03, 0
+        elif style == 'cinema' and rows:
+            room = span * .68
+            for start in (.045, .86):
+                draw.line((span * start, bottom * .52, span * (start + .095), bottom * .52),
+                          '#c5a160', width=max(1, round(short * .002)))
         for index, role in enumerate(rows):
             y = bottom * .52 + (index - (len(rows) - 1) / 2) * step
-            if style == 'palette':
-                caption(role, side + short * .04, y, width - short * .40, sizes_px[role], 0)
-            else:
-                caption(role, side + width / 2, y, width - short * .12, sizes_px[role], .5)
+            caption(role, x, y, room, sizes_px[role], align)
 
-    canvas.paste(image, (side, side))
+    if style == 'sidebar':
+        canvas.paste(strip.transpose(Image.Transpose.ROTATE_270), (side + width, top))
+    else:
+        canvas.paste(strip, (side, top + height))
+    if style == 'palette':
+        _dots(canvas, image, side, bottom)
+    canvas.paste(image, (side, top))
     return canvas

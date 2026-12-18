@@ -952,11 +952,14 @@ def test_copy_edit_to_selected_photos_and_review_export(display, tmp_path, monke
     import photo_watermark as pw
     from preview_strip import PreviewStrip
     from quick_grade_panel import QuickGradePanel
+    from curve_editor import CurveEditor
+    from tkinter import simpledialog
 
     photos = [tmp_path / f'{label}.png' for label in 'ABC']
     for file in photos:
         Image.new('RGB', (640, 420), '#224466').save(file)
     monkeypatch.setattr(filedialog, 'askopenfilenames', lambda **_: tuple(map(str, photos)))
+    monkeypatch.setattr(simpledialog, 'askstring', lambda *args, **kwargs: '2024-02-29 07:08')
     monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
     monkeypatch.setattr(pw, 'DEFAULT_STYLE', 'compose')
     monkeypatch.setattr(pw, 'GRADE_TEMPLATE', pw.color_grade.OFF_TEMPLATE)
@@ -986,11 +989,20 @@ def test_copy_edit_to_selected_photos_and_review_export(display, tmp_path, monke
             win.update()
             control(ttk.Radiobutton, '仅调整这张').invoke()
             control(ttk.Button, '左上').invoke()
+            control(ttk.Button, '本张拍摄时间…').invoke()
             dock.select(2)
             win.update()
             control(ttk.Checkbutton, '调色仅用于当前照片').invoke()
             panel = next(w for w in walk(win) if isinstance(w, QuickGradePanel))
             next(w for w in walk(panel) if isinstance(w, ttk.Scale)).set(-.75)
+            editor = next(w for w in walk(win) if isinstance(w, CurveEditor))
+            editor.master.select(editor)
+            win.update()
+            x, y = map(round, editor._pixel(124, 146))
+            editor.canvas.event_generate('<ButtonPress-1>', x=x, y=y)
+            editor.canvas.event_generate('<ButtonRelease-1>', x=x, y=y)
+            assert len(editor.points) == 3
+            curves = editor.curves
 
             strip = next(w for w in walk(win) if isinstance(w, PreviewStrip))
             strip.canvas.event_generate('<Button-1>', x=10, y=strip.CANVAS_HEIGHT + 8, state=4)
@@ -1007,7 +1019,9 @@ def test_copy_edit_to_selected_photos_and_review_export(display, tmp_path, monke
             keys = list(map(pw.photo_edit_key, photos))
             assert observed['edits'][keys[0]]['positions']['compose_signature'] == 'top-left'
             assert observed['edits'][keys[1]]['positions']['compose_signature'] == 'top-left'
-            assert observed['edits'][keys[1]]['grade'][0] == {'exposure': -.75}
+            assert observed['edits'][keys[1]]['grade'][0] == {'exposure': -.75, 'curves': curves}
+            assert observed['edits'][keys[0]]['captured'] == '2024-02-29 07:08'
+            assert 'captured' not in observed['edits'][keys[1]]
             assert observed['edits'][keys[2]]['positions'] == {}
             assert observed['edits'][keys[2]]['grade'][0] == {}
             assert len(observed['plan']) == 3

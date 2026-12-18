@@ -7,9 +7,9 @@
 照片是 sRGB，直接套是双重编码（实测中灰 0.18 → 0.05，暗 1.8 档）。这里把它的
 stage-2 look（黑点/曝光/高光肩/门控色度）搬到线性光上，黑点按照片自适应。
 
-管线（全部线性光，8bit sRGB 进出）：
-    sRGB 解码 -> 白平衡 -> 曝光 -> 黑点 -> 对比 -> 高光肩 -> 阴影 -> 白/黑色阶
-    -> 中间调 -> 门控饱和 -> 编码 -> 亮度 -> 八色带分颜色
+管线（8 位或 16 位 sRGB 输入，分块计算后输出 8 位）：
+    sRGB 解码 -> 白平衡 -> 曝光 -> 黑点 -> 对比 -> 高光肩 -> 阴影 -> 中间调
+    -> 白/黑色阶 -> 门控饱和 -> 编码 -> 亮度 -> 八色带分颜色 -> 总曲线与 RGB 曲线
 强度 = 参数朝恒等值缩放后只跑一遍（不做两次重采样）。
 """
 from __future__ import annotations
@@ -18,6 +18,8 @@ import configparser
 from pathlib import Path
 
 import numpy as np
+
+import tone_curves
 
 LUM = np.array([0.2126, 0.7152, 0.0722], np.float32)
 # 八色带：内部名、中文标签、色相中心（度）——定稿值见
@@ -62,7 +64,7 @@ def _merge_params(params):
     全链路从未生效（内置模板的 black_auto=True 同样被吞）。
     """
     p = dict(IDENTITY)
-    p.update({k: v for k, v in params.items() if k in IDENTITY or k == 'black_auto'})
+    p.update({k: v for k, v in params.items() if k in IDENTITY or k in ('black_auto', 'curves')})
     return p
 
 SECTION_PREFIX = '调色模板:'
@@ -98,6 +100,19 @@ BUILTIN_TEMPLATES = {
                saturation=1.15, temp=0.35, tint=0.0, black=0.0, black_auto=True),
     '黑白': dict(exposure=0.0, contrast=1.15, highlights=0.03, shadows=0.0,
                saturation=0.0, temp=0.0, tint=0.0, black=0.0, black_auto=False),
+    # 采用手机版的主题，按桌面线性调色引擎的参数范围调校。
+    '冷色': dict(temp=-.44, contrast=1.05, saturation=1.04, tint=.05),
+    '柔和': dict(contrast=.86, highlights=.13, shadows=.008, saturation=.92),
+    '鲜艳': dict(contrast=1.12, vibrance=.34, saturation=1.14, highlights=.05),
+    '人像柔调': dict(exposure=.12, contrast=.93, temp=.15, tint=.08, highlights=.12,
+                 shadows=.006, orange_light=.12, red_sat=-.07),
+    '复古暖调': dict(contrast=.95, saturation=.82, temp=.38, blacks=.08, highlights=.1,
+                 curves=tone_curves.decode('0,14;110,118;255,242|||0,9;180,163;255,232')),
+    '电影冷调': dict(contrast=1.12, temp=-.24, saturation=.87, highlights=.09,
+                 curves=tone_curves.decode('0,7;64,55;192,201;255,249|0,0;80,68;255,255||0,19;150,154;255,238')),
+    '高反差黑白': dict(contrast=1.36, saturation=0., black_auto=True, highlights=.04),
+    '低饱和': dict(saturation=.54, contrast=.96, shadows=.004),
+    '清透': dict(exposure=.14, contrast=1.08, temp=-.12, whites=.09, vibrance=.16, shadows=.005),
 }
 
 
@@ -208,17 +223,19 @@ def grade_array(rgb01, params, strength=1.0, black_auto_value=None):
         y = x @ LUM
         mx = x.max(axis=2)
         mn = x.min(axis=2)
-        k = 1.0 + (sat - 1.0) * _smoothstep((mx - mn) / CHROMA_GATE)
+        # 降至零饱和度时也要去掉近灰区域的残色，避免黑白预设的暗部偏色。
+        weight = 1.0 if p['saturation'] == 0 else _smoothstep((mx - mn) / CHROMA_GATE)
+        k = 1.0 + (sat - 1.0) * weight
         if vibrance:
             relative_chroma = (mx - mn) / np.maximum(mx, 1e-6)
             k += vibrance * (1.0 - _smoothstep(relative_chroma))
-        x = y[..., None] + k[..., None] * (x - y[..., None])
+        x = y[..., None] + np.asarray(k, dtype=np.float32)[..., None] * (x - y[..., None])
     srgb = linear_to_srgb(x).astype(np.float32)
     # 8) 亮度：编码后在显示域整体增减（安卓 brightness 的 0.42/255 偏移）
     brightness = p['brightness'] * t
     if brightness:
         srgb = np.clip(srgb + brightness * BRIGHTNESS_GAIN, 0.0, 1.0)
-    return _mix_colors(srgb, p, t)
+    return tone_curves.apply(_mix_colors(srgb, p, t), p.get('curves'), t)
 
 
 # ---------- 八色带分颜色（sRGB 8 位域） ----------
@@ -443,6 +460,9 @@ def parse_template_section(items):
                 break
         fixed.append((key, value))
     p = dict(IDENTITY, black_auto=False)
+    curves = tone_curves.decode(dict(fixed).get('曲线'))
+    if curves != tone_curves.EMPTY:
+        p['curves'] = curves
     for key, name, ident, lo, hi in PARAM_DEFS:
         vals = [v for k, v in fixed if k == key]
         if not vals:
@@ -518,6 +538,10 @@ def save_template(base_dir, name, params):
             if field != 'black':
                 cp.set(sec, key, f'{p[field]:.4f}')
         cp.set(sec, '黑点', 'auto' if black == 'auto' else f"{float(black):.4f}")
+        if p.get('curves', tone_curves.EMPTY) != tone_curves.EMPTY:
+            cp.set(sec, '曲线', tone_curves.encode(p['curves']))
+        else:
+            cp.remove_option(sec, '曲线')
     return _write_user_sections(base_dir, mutate)
 
 

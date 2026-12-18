@@ -28,7 +28,8 @@ needs_long = pytest.mark.skipif(not LONG_FILE.is_file(), reason='缺少内置字
 needs_mont = pytest.mark.skipif(not MONT_FILE.is_file(), reason='缺少内置字体 Montserrat-Italic.ttf')
 
 # 签名单独占一行的样式：换字体时只有签名段参与排版
-STANDALONE_STYLES = ['blur', 'art', 'wordmark', 'parameter_card', 'leica_card', 'film', 'palette', 'instant']
+STANDALONE_STYLES = ['blur', 'art', 'wordmark', 'parameter_card', 'leica_card', 'film', 'palette', 'instant',
+                     'stamp', 'sidebar', 'calendar', 'cinema']
 # 签名和参数/日期连成一行的样式
 MERGED_STYLES = ['strip', 'transparent', 'border']
 ALL_STYLES = MERGED_STYLES + STANDALONE_STYLES
@@ -259,7 +260,7 @@ def _save_and_collect(root, inspect, **kwargs):
     return saved_items
 
 
-@pytest.mark.parametrize('focus', [None, 'art', 'film', 'palette', 'instant'])
+@pytest.mark.parametrize('focus', [None, 'art', 'film', 'palette', 'instant', 'stamp', 'sidebar', 'calendar', 'cinema'])
 def test_settings_signature_font_dropdown_saves_key(root, monkeypatch, focus):
     """总设置和样式页都能选签名字体：默认「跟随全局字体」，选「龙藏手写」保存为 key。"""
     from tkinter import ttk
@@ -281,16 +282,17 @@ def test_settings_signature_font_dropdown_saves_key(root, monkeypatch, focus):
     assert ('基础设置', '签名字体', 'longcang') in saved_items
 
 
-@pytest.mark.parametrize('style,section', [('film', '胶片'), ('palette', '取色条'), ('instant', '拍立得')])
+@pytest.mark.parametrize('style,section', [(k, f.label) for k, f in pw.FRAMES.items()])
 def test_frame_dialog_only_writes_selected_frame(root, style, section):
-    """单独调一款相框，不改另外两款的尺寸。"""
+    """单独调一款相框，不改其他款的尺寸。"""
     from tkinter import ttk
 
     def inspect(win):
         for w in _walk(win):
             if isinstance(w, ttk.LabelFrame) and w.winfo_viewable() and w.cget('text') == section:
                 _scale_after(w, '边框宽度:').set(51)
-                _scale_after(w, '底栏高度:').set(173)
+                label = {'sidebar': '侧栏宽度:', 'cinema': '上下黑边:'}.get(style, '底栏高度:')
+                _scale_after(w, label).set(173)
 
     items = _save_and_collect(root, inspect, focus=style)
     assert [(s, k, v) for s, k, v in items if s != '基础设置'] == [
@@ -300,8 +302,10 @@ def test_frame_dialog_only_writes_selected_frame(root, style, section):
 def test_grade_page_saves_light_sliders_and_band_values(root, monkeypatch):
     """调色页：三个光线滑杆和八色带子页的值，点「保存」时写进「当前调色」模板。"""
     from tkinter import ttk
+    from curve_editor import CurveEditor
 
     templates = []
+    monkeypatch.setattr(pw, 'GRADE_TEMPLATE', '电影冷调')
     monkeypatch.setattr(pw.color_grade, 'save_template',
                         lambda base, name, params: templates.append((name, params)))
     seen = {}
@@ -309,19 +313,82 @@ def test_grade_page_saves_light_sliders_and_band_values(root, monkeypatch):
     def inspect(win):
         tabs = [[n.tab(t, 'text').strip() for t in n.tabs()] for n in _walk(win) if isinstance(n, ttk.Notebook)]
         seen['bands'] = next(names for names in tabs if '红' in names)
+        editor = next(w for w in _walk(win) if isinstance(w, CurveEditor))
+        seen['curves'] = editor.curves
+        editor.channel.current(3)
+        editor.reset.invoke()
         _scale_after(win, '白色色阶:').set(40)
         _scale_after(win, '黑色色阶:').set(-25)
         _scale_after(win, '亮度:').set(10)
         _scale_after(win, '色相').set(60)          # 第一个「色相」在红色带子页
 
-    try:
-        _save_and_collect(root, inspect, show_grade=True)
-    finally:
-        pw.GRADE_TEMPLATES.pop('__编辑中__', None)
+    _save_and_collect(root, inspect, show_grade=True)
     assert seen['bands'] == ['红', '橙', '黄', '绿', '浅绿', '蓝', '紫', '洋红']
     assert len(templates) == 1
     name, params = templates[0]
     assert name == '当前调色'
+    assert seen['curves'] == pw.GRADE_TEMPLATES['电影冷调']['curves']
+    assert params['curves'] == seen['curves'][:3] + (pw.tone_curves.LINE,)
     assert (params['whites'], params['blacks'], params['brightness'], params['red_hue']) == (0.4, -0.25, 0.1, 0.6)
     assert {key for key in params if key.endswith(BAND_AXES)} == {
         f'{band[0]}_{axis}' for band in pw.color_grade.COLOR_BANDS for axis in BAND_AXES}
+
+
+def test_advanced_curves_respect_single_photo_scope(root, monkeypatch):
+    from curve_editor import CurveEditor
+
+    templates = []
+    monkeypatch.setattr(pw.color_grade, 'save_template', lambda *args: templates.append(args))
+    params = dict(pw.color_grade.BUILTIN_TEMPLATES['电影冷调'])
+    local = [params, 71]
+
+    def inspect(win):
+        editor = next(w for w in _walk(win) if isinstance(w, CurveEditor))
+        editor.reset.invoke()
+        _scale_after(win, '亮度:').set(23)
+
+    writes = _save_and_collect(root, inspect, show_grade=True, local_grade=local)
+    assert not writes and not templates
+    assert local[1] == 71 and local[0]['brightness'] == .23
+    assert local[0]['curves'] == (pw.tone_curves.LINE,) + params['curves'][1:]
+    assert '__编辑中__' not in pw.GRADE_TEMPLATES
+
+
+def test_curve_editor_add_drag_clamp_remove_and_reload(root):
+    from curve_editor import CurveEditor
+
+    changes, commits = [], []
+    editor = CurveEditor(root, changes.append, lambda: commits.append(True), size=273)
+    editor.pack()
+    root.deiconify()
+    root.update()
+    cv = editor.canvas
+
+    def event(name, x, y):
+        px, py = editor._pixel(x, y)
+        cv.event_generate(name, x=round(px), y=round(py))
+
+    editor.set_histogram((4,) * 768)
+    editor.load(None)
+    assert not changes and not commits
+    event('<ButtonPress-1>', 130, 150)
+    event('<B1-Motion>', 120, 140)
+    assert not commits
+    event('<ButtonRelease-1>', 120, 140)
+    assert changes[-1][0][1] == (120, 140)
+    assert len(commits) == 1
+    event('<ButtonPress-1>', 0, 0)
+    event('<B1-Motion>', 72, 25)
+    event('<ButtonRelease-1>', 72, 25)
+    assert editor.points[0] == (0, 25)
+    event('<ButtonPress-1>', 120, 140)
+    event('<B1-Motion>', 0, 100)
+    event('<ButtonRelease-1>', 0, 100)
+    assert editor.points[1] == (1, 100)
+    event('<ButtonPress-3>', 1, 100)
+    assert editor.points == ((0, 25), (255, 255))
+    editor.reset.invoke()
+    assert editor.curves == pw.tone_curves.EMPTY
+    editor.set_enabled(False)
+    event('<ButtonPress-1>', 120, 150)
+    assert editor.curves == pw.tone_curves.EMPTY
