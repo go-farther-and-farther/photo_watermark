@@ -2,6 +2,12 @@
 
 本文件是项目级的长期约定，开工前先读。详细技术说明见 `devdocs/`。
 
+## 磁盘空间
+
+- **单项任务预计新增占用峰值超过 5 GB，必须先征得用户同意。** 先说明用途、预计峰值、存放路径和清理计划，等用户明确同意后再执行。按整个任务合计，包含下载、解压、模拟器镜像和快照、模型、构建及测试临时文件，不能分批绕过。执行中发现会超出时也要先停下来询问。
+- 清理超过 5 GB 的已有文件时，先列出范围、大小和能否恢复，取得用户同意后按清单执行。
+- 模拟器优先复用同一台，临时截图关闭快照保存。收尾时检查本次新增的缓存和临时副本，保留用户素材、交付文件和离线构建依赖（尤其是 `android/build/raw-deps/`）。
+
 ## 交付边界
 
 ### Windows 桌面版
@@ -9,7 +15,7 @@
 **默认只做到 `.py` 为止**——改代码、跑测试、本地 `git commit`。下面这些**由用户自己执行**，
 除非他在当次对话里明确让你做：
 
-- ❌ 不动 `VERSION = 'v2.2.2'`（`photo_watermark.py` 顶部；发版时按需递增）
+- ❌ 不动 `photo_watermark.py` 顶部的 `VERSION`（发版时按需递增）
 - ❌ 不跑 PyInstaller、不生成/覆盖 `photo_watermark.exe` / `dist\*`
 
 用户的原话：*"你以后做到 py 就行了，我感觉效果不错就更新版本号 打包到 exe 然后推送 GitHub"*。
@@ -19,11 +25,11 @@
 
 ```bash
 # 1. 升版本号：photo_watermark.py 顶部 VERSION
-# 2. 打包（默认只生成 dist\photo_watermark_v2.2.2.exe；要根目录固定名加 -RootSync）
+# 2. 打包（默认只生成 dist\photo_watermark_<版本>.exe；要根目录固定名加 -RootSync）
 powershell -NoProfile -ExecutionPolicy Bypass -File build_release.ps1 -Python "C:\Users\LQL\AppData\Local\Programs\Python\Python312\python.exe"
-# 3. 发布
+# 3. 发布（把下方占位符换成本次版本号与说明）
 git push origin main
-git tag -a v2.2.2 -m "v2.2.2 ..." && git push origin v2.2.2
+git tag -a "<版本>" -m "<版本及说明>" && git push origin "<版本>"
 ```
 
 ### 安卓版
@@ -35,7 +41,7 @@ git tag -a v2.2.2 -m "v2.2.2 ..." && git push origin v2.2.2
 ## 代码与测试
 
 - 解释器：`py -3`（系统 Python 3.12，装了 rawpy/cv2/tifffile/piexif；仓库 `.venv` 里没有 rawpy）
-- 提交前跑全量：`py -3 -m pytest -q`（当前 475 项；GUI 项建议用独立桌面跑，
+- 提交前跑全量：`py -3 -m pytest -q`（GUI 项建议用独立桌面跑，
   见 `分析输出/后台全量测试.py`）
 - 注释、docstring、提交信息一律中文；提交信息写清"改了什么 + 为什么 + 实测数据"
 - 新功能配单测，放在 `tests/`，用合成数据，不依赖真实 RAW

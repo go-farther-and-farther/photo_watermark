@@ -100,9 +100,8 @@ class TestRenderSrgbPreview:
         assert out.min() >= 0 and out.max() <= 255
 
 
-def _read_subifd_raw(dng_path):
+def _read_subifd_raw(tf):
     """手动解析 SubIFDs -> LinearRaw 瓦片并拼装（tifffile 不把 SubIFD 暴露为 series）"""
-    tf = tifffile.TiffFile(str(dng_path))
     fh = tf.filehandle
     off = tf.pages[0].tags[0x014A].value[0]      # SubIFDs 首偏移
     fh.seek(off)
@@ -223,12 +222,12 @@ class TestWriteLinearDng:
             dng, arr, Z6_MATRIX, [0.6337, 1.0, 0.6344],
             camera_model="NIKON Z 6", exiftool=et, preview_rgb=preview,
             preview_max_side=120)
-        tf = tifffile.TiffFile(str(dng))
-        ifd0 = tf.pages[0]
-        assert ifd0.shape == (90, 120, 3)       # 500x375 -> 120x90
-        assert ifd0.photometric == 2            # JPEG 不得写成 YCbCr(6)
-        back = ifd0.asarray()
-        assert back.shape == (90, 120, 3)       # JPEG 预览可解码
+        with tifffile.TiffFile(dng) as tf:
+            ifd0 = tf.pages[0]
+            assert ifd0.shape == (90, 120, 3)       # 500x375 -> 120x90
+            assert ifd0.photometric == 2            # JPEG 不得写成 YCbCr(6)
+            back = ifd0.asarray()
+            assert back.shape == (90, 120, 3)       # JPEG 预览可解码
 
     def test_creates_valid_dng(self, tmp_path):
         et = _exiftool_or_skip()
@@ -255,17 +254,17 @@ class TestWriteLinearDng:
         assert 'Uncompressed' in r.stdout  # Deflate 会被 Lightroom 拒收
 
         # Adobe 结构：IFD0=RGB 预览(NewSubfileType=1)，SubIFD=LinearRaw 瓦片(NewSubfileType=0)
-        tf = tifffile.TiffFile(str(dng))
-        ifd0 = tf.pages[0]
-        assert ifd0.photometric == 2 and ifd0.tags[0x00FE].value == 1
-        assert ifd0.shape == (16, 12, 3)
-        # Orientation 必须是 1（print 转换曾把 -Orientation=1 写成 3）；
-        # CalibrationIlluminant1 必须是 21=D65（全局 -n 曾把它写成 0xD65=3429）
-        assert ifd0.tags[0x0112].value == 1
-        assert ifd0.tags[0xC65A].value == 21
-        # IFD0 带 DNGVersion（缺失会被 LR 整体拒收）
-        assert ifd0.tags[0xC612].value == b'\x01\x04\x00\x00'
-        photo, (tw_, tl_), raw = _read_subifd_raw(dng)
+        with tifffile.TiffFile(dng) as tf:
+            ifd0 = tf.pages[0]
+            assert ifd0.photometric == 2 and ifd0.tags[0x00FE].value == 1
+            assert ifd0.shape == (16, 12, 3)
+            # Orientation 必须是 1（print 转换曾把 -Orientation=1 写成 3）；
+            # CalibrationIlluminant1 必须是 21=D65（全局 -n 曾把它写成 0xD65=3429）
+            assert ifd0.tags[0x0112].value == 1
+            assert ifd0.tags[0xC65A].value == 21
+            # IFD0 带 DNGVersion（缺失会被 LR 整体拒收）
+            assert ifd0.tags[0xC612].value == b'\x01\x04\x00\x00'
+            photo, (tw_, tl_), raw = _read_subifd_raw(tf)
         assert photo == 34892
         assert tw_ == tl_ == 64            # 48x64 小图 -> 单块 16 倍数瓦片
         np.testing.assert_array_equal(raw, arr)
@@ -288,8 +287,8 @@ class TestJpegXlDng:
                            capture_output=True, text=True)
         assert '1.4.0.0' in r.stdout
         assert 'JPEG XL' in r.stdout
-        tf = tifffile.TiffFile(str(dng))
-        assert tf.pages[0].tags[0xC612].value == b'\x01\x04\x00\x00'
+        with tifffile.TiffFile(dng) as tf:
+            assert tf.pages[0].tags[0xC612].value == b'\x01\x04\x00\x00'
         back = sr_process.load_subifd_rgb(dng)
         np.testing.assert_array_equal(back, arr)
 
