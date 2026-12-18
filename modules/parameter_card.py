@@ -33,6 +33,20 @@ def _model_beside_logo(camera, brand, logo_path):
     return camera
 
 
+def exposure_values(exif_data):
+    """参数卡与相框共用的焦距、光圈、快门和感光度，缺项不占位。"""
+    focal, aperture, shutter, iso = (
+        (exif_data.get(key) or '').strip() for key in ('focal_length', 'aperture', 'shutter', 'iso')
+    )
+    if aperture.startswith('F'):
+        aperture = 'f/' + aperture[1:].lstrip('/')
+    if shutter and not shutter.endswith('s'):
+        shutter += 's'
+    if iso.startswith('ISO'):
+        iso = 'ISO ' + iso[3:].lstrip()
+    return [value for value in (focal, aperture, shutter, iso) if value]
+
+
 def render_parameter_card(image, exif_data, signature, *, leica, options, logo_paths,
                           brand, get_font, leica_font, signature_font=None):
     """从照片下缘取色，用独立胶囊显示实际读取到的参数。
@@ -48,15 +62,7 @@ def render_parameter_card(image, exif_data, signature, *, leica, options, logo_p
     details = '  ·  '.join(value for key, value in
                            (('lens', exif_data.get('lens')), ('date', exif_data.get('capture_date')))
                            if key in fields and value)
-    values = [(exif_data.get(key) or '').strip() for key in ('focal_length', 'aperture', 'shutter', 'iso')]
-    focal, aperture, shutter, iso = values
-    if aperture.startswith('F'):
-        aperture = 'f/' + aperture[1:].lstrip('/')
-    if shutter and not shutter.endswith('s'):
-        shutter += 's'
-    if iso.startswith('ISO'):
-        iso = 'ISO ' + iso[3:].lstrip()
-    badges = [value for value in (focal, aperture, shutter, iso) if value] if 'parameters' in fields else []
+    badges = exposure_values(exif_data) if 'parameters' in fields else []
     use_logo = mark is not None
     if not (use_logo or camera or signature or badges or details):
         return image

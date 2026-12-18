@@ -28,7 +28,7 @@ needs_long = pytest.mark.skipif(not LONG_FILE.is_file(), reason='缺少内置字
 needs_mont = pytest.mark.skipif(not MONT_FILE.is_file(), reason='缺少内置字体 Montserrat-Italic.ttf')
 
 # 签名单独占一行的样式：换字体时只有签名段参与排版
-STANDALONE_STYLES = ['blur', 'art', 'wordmark', 'parameter_card', 'leica_card']
+STANDALONE_STYLES = ['blur', 'art', 'wordmark', 'parameter_card', 'leica_card', 'film', 'palette', 'instant']
 # 签名和参数/日期连成一行的样式
 MERGED_STYLES = ['strip', 'transparent', 'border']
 ALL_STYLES = MERGED_STYLES + STANDALONE_STYLES
@@ -259,7 +259,7 @@ def _save_and_collect(root, inspect, **kwargs):
     return saved_items
 
 
-@pytest.mark.parametrize('focus', [None, 'art'])
+@pytest.mark.parametrize('focus', [None, 'art', 'film', 'palette', 'instant'])
 def test_settings_signature_font_dropdown_saves_key(root, monkeypatch, focus):
     """总设置和样式页都能选签名字体：默认「跟随全局字体」，选「龙藏手写」保存为 key。"""
     from tkinter import ttk
@@ -279,6 +279,22 @@ def test_settings_signature_font_dropdown_saves_key(root, monkeypatch, focus):
     assert seen['values'] == [tuple(labels)]
     assert seen['current'] == ['跟随全局字体']
     assert ('基础设置', '签名字体', 'longcang') in saved_items
+
+
+@pytest.mark.parametrize('style,section', [('film', '胶片'), ('palette', '取色条'), ('instant', '拍立得')])
+def test_frame_dialog_only_writes_selected_frame(root, style, section):
+    """单独调一款相框，不改另外两款的尺寸。"""
+    from tkinter import ttk
+
+    def inspect(win):
+        for w in _walk(win):
+            if isinstance(w, ttk.LabelFrame) and w.winfo_viewable() and w.cget('text') == section:
+                _scale_after(w, '边框宽度:').set(51)
+                _scale_after(w, '底栏高度:').set(173)
+
+    items = _save_and_collect(root, inspect, focus=style)
+    assert [(s, k, v) for s, k, v in items if s != '基础设置'] == [
+        (section, '边框宽度', '0.051'), (section, '底栏高度', '0.173')]
 
 
 def test_grade_page_saves_light_sliders_and_band_values(root, monkeypatch):

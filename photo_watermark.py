@@ -60,6 +60,7 @@ import output_exif
 import signature_fonts
 from card_options import CARD_FIELDS, THEMES, CardOptions, load_card_settings
 from parameter_card import render_parameter_card
+from photo_frames import FRAMES, load_frame_sizes, render_frame
 from raw_photo import RAW_FORMATS, develop_raw, is_raw, raw_dimensions
 import ui_common
 
@@ -381,6 +382,7 @@ GRADE_STRENGTH = get_config_value('基础设置', '调色强度', GRADE_STRENGTH
 RAW_RECOVER_HIGHLIGHTS = get_config_value('基础设置', 'RAW高光恢复', RAW_RECOVER_HIGHLIGHTS, 'bool')
 GRADE_TEMPLATES = color_grade.load_templates(_ini_config)
 CARD_OPTIONS, CARD_TEMPLATES = load_card_settings(_ini_config.get('参数卡', '预设', fallback=''))
+FRAME_SIZES = load_frame_sizes(_ini_config)
 
 # 确保必要变量存在
 if 'DEFAULT_LOGO' not in dir():
@@ -1960,6 +1962,9 @@ def apply_single_style(image, style, exif_data, custom_text, logo_path, *, posit
     elif style in ('parameter_card', 'leica_card'):
         return apply_parameter_card(image, exif_data, custom_text, leica=style == 'leica_card',
                                     logo_path=logo_path, options=kwargs.get('card_options'))
+    elif style in FRAMES:
+        return render_frame(image, style, exif_data, custom_text, sizes=FRAME_SIZES,
+                            get_font=get_font, signature_font=_signature_font)
     elif style == 'none':
         # 无水印(仅压缩)：原图直通，缩放/编码策略由 process_single_image 的输出分支处理
         return image
@@ -2450,7 +2455,7 @@ def fmt_float(value: float, digits: int = 3) -> str:
 
 
 def refresh_globals_from_ini():
-    global CARD_OPTIONS, CARD_TEMPLATES
+    global CARD_OPTIONS, CARD_TEMPLATES, FRAME_SIZES
     global BLUR_BORDER_RATIO, BLUR_INTENSITY, BORDER_SIDE_RATIO, BORDER_BOTTOM_RATIO
     """设置窗口保存后，重新读取 ini 并更新程序内配置（立即生效）"""
     global _ini_config, DEFAULT_STYLE, DEFAULT_TEXT, JPEG_QUALITY, JPEG_SUBSAMPLING, AUTO_OPEN_OUTPUT, \
@@ -2509,6 +2514,7 @@ def refresh_globals_from_ini():
     RAW_RECOVER_HIGHLIGHTS = get_config_value('基础设置', 'RAW高光恢复', RAW_RECOVER_HIGHLIGHTS, 'bool')
     GRADE_TEMPLATES = color_grade.load_templates(_ini_config)
     CARD_OPTIONS, CARD_TEMPLATES = load_card_settings(_ini_config.get('参数卡', '预设', fallback=''))
+    FRAME_SIZES = load_frame_sizes(_ini_config)
     _art_font_cache.clear()  # 字体可能变了，清缓存
 
 
@@ -2516,6 +2522,7 @@ def refresh_globals_from_ini():
 
 # 预览渲染时允许临时覆盖的全局配置（key = 全局变量名）
 PREVIEW_OVERRIDABLE = (
+    'FRAME_SIZES',
     'BORDER_HEIGHT_RATIO', 'LOGO_HEIGHT_RATIO', 'FONT_SIZE_RATIO',
     'BLUR_BORDER_RATIO', 'BLUR_INTENSITY', 'BORDER_SIDE_RATIO', 'BORDER_BOTTOM_RATIO',
     'TRANSPARENT_OPACITY', 'TRANSPARENT_FONT_RATIO', 'TRANSPARENT_POSITION',
@@ -2960,6 +2967,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     v_blur_intensity = tk.IntVar(value=BLUR_INTENSITY)
     v_border_side = tk.IntVar(value=round(BORDER_SIDE_RATIO * 1000))
     v_border_bottom = tk.IntVar(value=round(BORDER_BOTTOM_RATIO * 1000))
+    frame_vars = {key: (tk.IntVar(value=round(side * 1000)), tk.IntVar(value=round(bottom * 1000)))
+                  for key, (side, bottom) in FRAME_SIZES.items()}
     v_logo_h = tk.IntVar(value=int(LOGO_HEIGHT_RATIO * 100))             # 百分比（Logo高度占边框高度）
     position_names = POSITION_LABELS
     custom_position = TRANSPARENT_POSITION if isinstance(TRANSPARENT_POSITION, tuple) else None
@@ -3053,6 +3062,10 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     def selected_position():
         return custom_position if v_pos.get() == '自定义' else parse_position(v_pos.get())
 
+    def selected_frame_sizes():
+        return {key: (side.get() / 1000, bottom.get() / 1000)
+                for key, (side, bottom) in frame_vars.items()}
+
     def build_preview_overrides() -> dict:
         """从设置窗口当前控件值收集临时覆盖配置（未保存也生效于预览）"""
         return {
@@ -3083,6 +3096,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             'RAW_RECOVER_HIGHLIGHTS': v_raw_highlights.get(),
             'SIGNATURE_FONT': _sig_key.get(v_sig_font.get(), signature_fonts.DEFAULT_KEY),
             'CARD_OPTIONS': current_card(),
+            'FRAME_SIZES': {key: (side, bottom) if 0 < side <= .5 and 0 < bottom <= .5 else FRAME_SIZES[key]
+                            for key, (side, bottom) in selected_frame_sizes().items()},
         }
 
     def refresh_preview():
@@ -3286,6 +3301,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             v_blur_intensity.set(gd('模糊边框', '模糊强度', 15, int))
             v_border_side.set(round(gd('纯色边框', '边框宽度', 0.04, float) * 1000))
             v_border_bottom.set(round(gd('纯色边框', '底部宽度', 0.08, float) * 1000))
+            for key, (side, bottom) in load_frame_sizes(cp).items():
+                frame_vars[key][0].set(round(side * 1000))
+                frame_vars[key][1].set(round(bottom * 1000))
             v_logo_h.set(int(round(gd('白条边框', 'Logo高度', 0.7, float) * 100)))
             position = parse_position(gd('半透明水印', '位置', 'bottom-right'))
             if isinstance(position, tuple):
@@ -3310,6 +3328,12 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
 
     def on_save():
         from tkinter import messagebox
+        sizes = selected_frame_sizes()
+        for key, (side, bottom) in sizes.items():
+            if (focus is None or focus == key) and not (0 < side <= .5 and 0 < bottom <= .5):
+                messagebox.showerror('保存失败', f'{FRAMES[key].label}的边框宽度和底栏高度应在 0.001 到 0.5 之间。',
+                                     parent=win)
+                return
         selected_grade = v_grade.get()
         if v_grade_preview.get() == _EDIT:
             selected_grade = '当前调色'
@@ -3359,6 +3383,9 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             ('参数卡', '预设', json.dumps({'current': current_card().to_dict(), 'templates': card_templates},
                                        ensure_ascii=False)),
         ]
+        for key, (side, bottom) in sizes.items():
+            section = FRAMES[key].label
+            save_items.extend([(section, '边框宽度', fmt_float(side)), (section, '底栏高度', fmt_float(bottom))])
         if focus_output:
             output_keys = {'JPEG质量', 'JPEG色度采样', '自动打开输出', '保留拍摄参数'}
             save_items = [item for item in save_items if item[0] == '压缩设置'
@@ -3368,7 +3395,8 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
                         'border': {'纯色边框', '颜色设置'}, 'blur': {'模糊边框'},
                         'art': {'艺术字体'}, 'wordmark': {'官方字标'},
                         'parameter_card': {'参数卡'}, 'leica_card': {'参数卡'}}
-            save_items = [item for item in save_items if item[0] in sections[focus]
+            sections.update({key: {frame.label} for key, frame in FRAMES.items()})
+            save_items = [item for item in save_items if item[0] in sections.get(focus, ())
                           or item[:2] in (('基础设置', '自定义文字'), ('基础设置', '签名字体'))]
         failures = []
         for sec, key, val in save_items:
@@ -3647,6 +3675,17 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
     add_scale(f_blur, 1, "模糊强度:", v_blur_intensity, 1, 100, "%d")
     add_scale(f6, 4, "边框宽度:", v_border_side, 10, 160, "%.3f", 1000)
     add_scale(f6, 5, "底部宽度:", v_border_bottom, 10, 220, "%.3f", 1000)
+    frame_groups = {}
+    for key, frame in FRAMES.items():
+        group = ttk.LabelFrame(tab_s, text=frame.label, padding=10)
+        group.pack(fill='x', pady=(8, 0))
+        group.columnconfigure(1, weight=1)
+        ttk.Label(group, text="按照片短边的比例设置，0.05 表示 5%。").grid(
+            row=0, column=0, columnspan=4, sticky='w', pady=(0, 4))
+        side, bottom = frame_vars[key]
+        add_scale(group, 1, "边框宽度:", side, 10, 160, "%.3f", 1000, neutral=round(frame.side * 1000))
+        add_scale(group, 2, "底栏高度:", bottom, 70, 250, "%.3f", 1000, neutral=round(frame.bottom * 1000))
+        frame_groups[key] = group
 
     # ===== 右侧：实时预览（2 列网格，全部样式同步更新） =====
     # ---------------- 调色 ----------------
@@ -3885,14 +3924,14 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
             tab_title = _style_name[focus]
         else:
             groups = {'transparent': f2, 'strip': f3, 'border': f6, 'art': f7,
-                      'wordmark': f_wm, 'blur': f_blur}
+                      'wordmark': f_wm, 'blur': f_blur, **frame_groups}
             active_tab = tab_s
             tab_title = _style_name[focus]
             for key, group in groups.items():
                 if key != focus:
                     group.pack_forget()
             signature_row = ttk.Frame(tab_s)
-            signature_row.pack(fill='x', before=groups[focus], pady=(0, 8))
+            signature_row.pack(fill='x', before=groups.get(focus), pady=(0, 8))
             ttk.Label(signature_row, text="签名").pack(side='left', padx=(0, 8))
             ttk.Entry(signature_row, textvariable=v_text).pack(side='left', fill='x', expand=True)
             ttk.Label(signature_row, text="字体:").pack(side='left', padx=(8, 0))
@@ -3954,6 +3993,7 @@ def open_settings_window(parent=None, preview_photo='', preview_styles='', previ
         refresh_preview()  # 首次渲染
         for _var in (v_text, v_bg, v_bg_alpha, v_strip_h, v_logo_h, v_blur_side, v_blur_intensity,
                      v_border_side, v_border_bottom,
+                     *(var for pair in frame_vars.values() for var in pair),
                      v_pos, v_alpha, v_font, v_border_color, v_border_text, v_brand, v_smart,
                      v_art_font, v_art_params, v_art_shadow, v_art_color, v_art_pick,
                      v_wm_ratio, v_wm_color, v_wm_shadow, v_sig_font):
@@ -3978,6 +4018,7 @@ STYLE_OPTIONS = [
     ('wordmark', '官方LOGO', '品牌官方LOGO字标+机型+参数，叠加照片底部'),
     ('parameter_card', '取色参数卡', '从照片下缘取色，分开显示已有的拍摄参数'),
     ('leica_card', '徕卡参数卡', '加入徕卡标志，保留照片的机身与拍摄参数'),
+    *((key, frame.label, frame.description) for key, frame in FRAMES.items()),
     ('none', '无水印(仅压缩)', '不加水印，压缩/转换输出 JPG 到子文件夹（游戏截图、批量减小体积）'),
 ]
 
