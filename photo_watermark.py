@@ -4266,7 +4266,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
     except Exception:
         root = tk.Tk()
         drop_supported = False
-    root.title("Photo Watermark - 选择照片")
+    root.title("照片水印 · Photo Watermark")
     root.withdraw()
     work_area = ui_common.get_work_area(root)
     compact_ui = work_area[2] - work_area[0] < 1280
@@ -4303,8 +4303,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
     compose_positions = {}
     viewport = Viewport()
     position_undo = []
-    status_var = tk.StringVar(root,
-         value="可把照片/文件夹直接拖到本窗口" if drop_supported else "点击下方按钮选择照片/文件夹")
+    status_var = tk.StringVar(root, value="可直接拖入照片或文件夹" if drop_supported else "从左侧选择照片或文件夹")
 
     # 水印样式选项（可多选，默认勾选配置中的样式）
     styles = STYLE_OPTIONS
@@ -4349,7 +4348,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
 
     def copy_edit():
         key = current_photo_key()
-        if processing or key is None:
+        if processing or key is None or not get_style():
             return
         targets = [photo_edit_key(path) for path in photo_strip.selection() if path != pv_state.get('picked')]
         if not targets:
@@ -4447,6 +4446,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         if pv_state['view'] != 'compare' and pv_state['view'] != target:
             _apply_view(target)
         refresh_main_preview()
+        update_copy_controls()
         update_export_preview()
 
     def refresh_main_preview():
@@ -4988,8 +4988,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
     _style_lbl = {k: lbl for k, lbl, _ in styles}
 
     def get_style():
-        checked = [k for k, _, _ in styles if style_vars[k].get()]
-        return ','.join(checked) if checked else 'strip'
+        return ','.join(k for k, _, _ in styles if style_vars[k].get())
 
     def set_files(paths):
         """设置选中的路径并更新界面（按钮选择或窗口拖放）"""
@@ -4997,15 +4996,23 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
             return
         result['paths'] = list(paths)
         position_undo.clear()
-        status_var.set(f"已选择 {len(result['paths'])} 个文件/文件夹，可调整样式后点「开始处理」")
         photos = list(iter_preview_photos(result['paths']))
         imported = {photo_edit_key(path) for path in photos}
         for edits in (photo_positions, copied_watermarks, photo_grades, photo_times):
             for key in set(edits) - imported:
                 edits.pop(key)
-        btn_start.config(state='normal' if photos else 'disabled')
+        if photos:
+            welcome.pack_forget()
+            selection_actions.pack(side='bottom', fill='x')
+            photo_strip.pack(fill='both', expand=True)
+            status_var.set('「开始处理」会导出整批照片。点击「导出预览」查看保存位置。')
+        else:
+            photo_strip.pack_forget()
+            selection_actions.pack_forget()
+            welcome.pack(fill='both', expand=True)
+            status_var.set('没有找到支持的照片，请重新选择 JPG、PNG 或相机 RAW 等文件。')
         photo_strip.set_photos(photos)
-        count_photos.set(f'{len(photos)} 张照片')
+        count_photos.set(f'{len(photos)} 张照片' if photos else '导入照片')
         update_preview_photo(photos[0] if photos else None)
         update_export_preview()
 
@@ -5042,7 +5049,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
     def confirm_start():
         """收集本次选择，在后台处理并通过主线程更新界面。"""
         nonlocal processing
-        if processing or not result['paths']:
+        if processing or not photo_strip.photos or not get_style():
             return
         _persist_quick_grade()
         if text_vars['saved'] != signature_value.get():
@@ -5073,7 +5080,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
             status_var.set('当前没有可导出的照片')
             return
         completed = SimpleQueue()
-        controls = (btn_start, btn_cancel, btn_settings, btn_blur, btn_sr, btn_burst,
+        controls = (btn_start, btn_cancel, btn_settings, btn_blur, btn_sr, btn_burst, btn_selected_sr,
                     btn_files, btn_folder, grade_cb, grade_sc, btn_advanced, btn_adjust, btn_output,
                     btn_reset_position, btn_quick_grade, signature_entry, font_cb, color_cb,
                     band_picker, copy_button, reset_edit_button, frame_cb, frame_tone,
@@ -5132,6 +5139,8 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         return f'{edge} · JPEG {JPEG_QUALITY}'
 
     def export_plan():
+        if not get_style():
+            return []
         return gui_export_plan(result['paths'] or [], get_style(), output,
                                copied_watermarks, photos=photo_strip.photos)
 
@@ -5140,7 +5149,13 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         dirs = {folder for entry in plan for folder in entry.destinations}
         count = sum(len(entry.destinations) for entry in plan)
         location = str(next(iter(dirs))) if len(dirs) == 1 else f'{len(dirs)} 个目录'
-        export_status.set(f'预计 {count} 张 · {location}' if count else '')
+        if not get_style():
+            export_status.set('请在右侧勾选样式，只压缩可选「无水印(仅压缩)」')
+        elif count:
+            export_status.set(f'预计导出 {count} 张 · {location}')
+        else:
+            export_status.set('尚未导入照片 · 成品将另存')
+        btn_start.configure(state='normal' if plan and not processing else 'disabled')
         export_review.configure(state='normal' if plan else 'disabled')
 
     def show_export_preview():
@@ -5232,7 +5247,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         except Exception as e:  # noqa: BLE001
             notify("打开 EXIF 查看器失败", str(e), is_error=True)
 
-    def open_sr_tool():
+    def open_sr_tool(files=None):
         """打开多帧超分合成窗口（连拍分组版；cv2/rawpy 依赖重，点开时才导入）"""
         try:
             from sr_gui import open_sr_window
@@ -5242,7 +5257,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
                    is_error=True)
             return
         try:
-            open_sr_window(root)
+            open_sr_window(root, files=files)
         except Exception as e:  # noqa: BLE001
             notify("打开超分工具失败", str(e), is_error=True)
 
@@ -5356,8 +5371,10 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
     btn_settings = toolbar_button('⚙ 设置', open_settings)
     toolbar_button('📷 EXIF', open_exif_viewer)
     btn_blur = toolbar_button('🧹 清糊片', open_blur_tool)
-    btn_sr = toolbar_button('🔬 超分', open_sr_tool)
+    btn_sr = toolbar_button('超分合成', open_sr_tool)
     btn_burst = toolbar_button('连拍工作台', open_burst_tool)
+    ToolTip(btn_burst, '在本机浏览器并排对比连拍，挑选清晰的单张照片。')
+    ToolTip(btn_sr, '把同一场景的多张连拍合成一张，降低噪点或提高分辨率。')
     toolbar_button('⛶ 全屏', toggle_fullscreen)
     github = theme.bind_colors(tk.Label(title_row, text='GitHub', font=small_font, cursor='hand2', padx=8),
                                background='header', foreground='header_text')
@@ -5372,24 +5389,46 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
 
     left_col = ttk.Frame(frame, style='Workspace.TFrame', padding=8)
     frame.add(left_col, weight=0)
-    count_photos = tk.StringVar(root, value='照片')
+    count_photos = tk.StringVar(root, value='导入照片')
     ttk.Label(left_col, textvariable=count_photos, style='Workspace.TLabel',
-              font=base_font).pack(anchor='w', pady=(3, 8))
+              font=bold_font).pack(anchor='w', pady=(3, 8))
     pick_row = ttk.Frame(left_col, style='Workspace.TFrame')
     pick_row.pack(fill='x')
-    btn_files = ttk.Button(pick_row, text='选择照片（可多选）', command=pick_files, style='Workspace.TButton')
+    btn_files = ttk.Button(pick_row, text='选择照片（可多选）', command=pick_files, style='WorkspacePrimary.TButton')
     btn_files.pack(fill='x')
     btn_folder = ttk.Button(pick_row, text='选择文件夹（批量处理）', command=pick_folder, style='Workspace.TButton')
     btn_folder.pack(fill='x', pady=(5, 8))
+    root.bind('<Control-o>', lambda _: btn_files.invoke())
+    root.bind('<Control-Shift-O>', lambda _: btn_folder.invoke())
+    ToolTip(btn_files, 'Ctrl + O  选择一张或多张照片，替换当前批次')
+    ToolTip(btn_folder, 'Ctrl + Shift + O  导入文件夹，替换当前批次')
+
+    # 未导入时用缩略图栏说明操作，开始选片后把空间全部还给照片。
+    welcome = ttk.Frame(left_col, style='Workspace.TFrame', padding=(4, 6))
+    welcome.pack(fill='both', expand=True)
+    for step, title, detail in (
+            ('01', '选照片', 'Ctrl + O 选择照片\nCtrl + Shift + O 选文件夹'),
+            ('02', '试样式', '在右侧勾选水印样式。\n多选时每款单独出图。'),
+            ('03', '导出成片', '点「导出预览」确认目录，\n再点「开始处理」。')):
+        row = ttk.Frame(welcome, style='Workspace.TFrame')
+        row.pack(fill='x', pady=(12, 4))
+        theme.bind_colors(tk.Label(row, text=step, font=bold_font),
+                          foreground='accent', background='panel').pack(side='left', padx=(0, 7))
+        ttk.Label(row, text=title, style='Workspace.TLabel', font=bold_font).pack(side='left')
+        ttk.Label(welcome, text=detail, style='WorkspaceMuted.TLabel',
+                  wraplength=182, justify='left').pack(anchor='w')
     photo_strip = PreviewStrip(left_col, update_preview_photo, vertical=True, on_selection=lambda: update_copy_controls())
-    photo_strip.pack(fill='both', expand=True)
     theme.subscribe(photo_strip.set_palette)
+    selection_actions = ttk.Frame(left_col, style='Workspace.TFrame')
     selection_status = tk.StringVar(root, value='Ctrl / Shift 多选照片')
-    ttk.Label(left_col, textvariable=selection_status, style='WorkspaceMuted.TLabel').pack(anchor='w', pady=(6, 2))
-    copy_button = ttk.Button(left_col, text='复制水印和调色到所选', command=copy_edit,
+    ttk.Label(selection_actions, textvariable=selection_status, style='WorkspaceMuted.TLabel').pack(anchor='w', pady=(6, 2))
+    btn_selected_sr = ttk.Button(selection_actions, text='合成所选连拍', state='disabled',
+                                 command=lambda: open_sr_tool(photo_strip.selection()), style='Workspace.TButton')
+    ToolTip(btn_selected_sr, 'Ctrl / Shift 选择同一场景的至少 4 张连拍。只分析所选照片，确认后再合成。')
+    copy_button = ttk.Button(selection_actions, text='复制水印和调色到所选', command=copy_edit,
                              state='disabled', style='Workspace.TButton')
     copy_button.pack(fill='x', pady=(3, 2))
-    reset_edit_button = ttk.Button(left_col, text='此照片恢复随整批', command=reset_photo_edit,
+    reset_edit_button = ttk.Button(selection_actions, text='此照片恢复随整批', command=reset_photo_edit,
                                    state='disabled', style='Workspace.TButton')
     reset_edit_button.pack(fill='x')
 
@@ -5397,8 +5436,13 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         selecting = photo_strip.selection()
         key = current_photo_key()
         targets = sum(path != pv_state.get('picked') for path in selecting) if key else 0
-        selection_status.set(f'可复制到 {targets} 张 · Ctrl / Shift 多选' if targets else 'Ctrl / Shift 多选照片')
-        copy_button.configure(state='normal' if targets and not processing else 'disabled')
+        selection_status.set(f'已选 {len(selecting)} 张 · Ctrl / Shift 多选')
+        if len(photo_strip.photos) >= 4:
+            btn_selected_sr.pack(fill='x', before=copy_button, pady=(2, 0))
+        else:
+            btn_selected_sr.pack_forget()
+        btn_selected_sr.configure(state='normal' if len(selecting) >= 4 and not processing else 'disabled')
+        copy_button.configure(state='normal' if targets and get_style() and not processing else 'disabled')
         custom = key in copied_watermarks or key in photo_positions or key in photo_grades or key in photo_times
         reset_edit_button.configure(state='normal' if custom and not processing else 'disabled')
 
@@ -5923,8 +5967,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         pv_img_ids[key] = _cv.create_image(160, pv_grid_canvas_h // 2, image='')
         _cell_frames[key] = _cell
     # 未勾选任何样式时的空态提示（替代原来的 7 个常驻格子/未勾选占位）
-    _grid_hint = ttk.Label(pv_grid_frame, text='勾选上方样式后此处显示预览',
-                           style='WorkspaceMuted.TLabel', padding=(0, 30))
+    _grid_hint = ttk.Label(pv_grid_frame, style='WorkspaceMuted.TLabel', padding=(0, 30), wraplength=230)
 
     def _place_grid(rows, cols, shown):
         """把参与预览的样式摆到 rows×cols 网格；空列表显示提示文案。"""
@@ -5934,7 +5977,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
         if not shown:
             raw = [k for k, _, _ in styles if style_vars[k].get()]
             _grid_hint.config(text=('「无水印(仅压缩)」不改变照片本体，没有可预览的效果' if raw
-                                    else '勾选上方样式后此处显示预览'))
+                                    else '在右侧「样式」勾选一款水印，即可预览和导出'))
             _grid_hint.grid(row=0, column=0, padx=6, pady=4)
             return
         _grid_hint.grid_remove()
@@ -6062,6 +6105,7 @@ def select_paths_gui(on_process=None, *, on_export=None, output=None) -> tuple:
     _relayout_grid()                  # 首排：只摆默认勾选的样式
     if len(_preview_checked()) == 1:
         _apply_view('single')
+    update_export_preview()
     refresh_main_preview()
 
     # 窗口初始尺寸：内容自然大小（有下限），但高度不超过屏幕可用高度的 88%（小屏不超出）

@@ -1,27 +1,44 @@
-// 样片只在手动切换时变化，便于对照拍摄参数。
-const scenes = document.querySelectorAll(".scenes figure");
-const controls = document.querySelector(".controls");
-const [previous, next] = controls.querySelectorAll("button");
-const number = value => String(value).padStart(2, "0");
-let current = 0;
+// 效果由访客手动切换，保留同一张原图，便于对照边框。
+const samples = document.querySelector(".sample-controls");
+const choices = [...samples.querySelectorAll("button")];
+const targetOf = control => document.getElementById(control.getAttribute("aria-controls"));
 
-function showScene(index) {
-  scenes[current].setAttribute("aria-hidden", "true");
-  current = (index + scenes.length) % scenes.length;
-  scenes[current].removeAttribute("aria-hidden");
-  controls.querySelector("b").textContent = number(current + 1);
-  controls.style.setProperty("--progress", (current + 1) / scenes.length * 100 + "%");
+function showSample(button) {
+  for (const choice of choices) {
+    choice.setAttribute("aria-pressed", String(choice === button));
+    targetOf(choice).hidden = choice !== button;
+  }
 }
 
-controls.querySelector(".total").textContent = number(scenes.length);
-previous.addEventListener("click", () => showScene(current - 1));
-next.addEventListener("click", () => showScene(current + 1));
-controls.addEventListener("keydown", event => {
-  if (event.key === "ArrowLeft") previous.click();
-  if (event.key === "ArrowRight") next.click();
+for (const button of choices) {
+  button.addEventListener("click", () => showSample(button));
+}
+samples.addEventListener("keydown", event => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  const direction = event.key === "ArrowRight" ? 1 : -1;
+  const next = choices[(choices.indexOf(event.target) + direction + choices.length) % choices.length];
+  next.focus();
+  showSample(next);
 });
-showScene(0);
-controls.hidden = false;
+samples.hidden = false;
+
+// 每份指南都有可分享的地址，支持返回、前进。关闭脚本时仍可连续阅读三份指南。
+const guides = [...document.querySelectorAll(".guide-links a")];
+function showGuide(active) {
+  for (const link of guides) {
+    link.setAttribute("aria-current", link === active ? "location" : "false");
+    targetOf(link).hidden = link !== active;
+  }
+}
+
+function readGuideLink() {
+  const linked = guides.find(link => link.hash === location.hash);
+  if (linked) showGuide(linked);
+}
+showGuide(guides[0]);
+readGuideLink();
+window.addEventListener("hashchange", readGuideLink);
 
 const menu = document.querySelector(".menu");
 const navigation = document.querySelector("#navigation");
@@ -52,7 +69,7 @@ if (viewer.showModal) {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       preview.src = link.href;
-      preview.alt = link.querySelector("img").alt;
+      preview.alt = link.querySelector("img")?.alt || link.getAttribute("aria-label");
       viewer.showModal();
     });
   }

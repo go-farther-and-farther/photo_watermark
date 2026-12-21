@@ -246,6 +246,87 @@ def test_sr_selected_file_picker_analyzes_only_explicit_files(root, monkeypatch,
     assert app.selected_files == files and len(calls) == 1
 
 
+def test_sr_group_shortcuts_only_restore_recommendations(root):
+    """批量选择排除已完成和强制勾选的组，清空时不能启动合成。"""
+    from sr_gui import App
+    from sr_suggest import Verdict
+
+    app = App(root)
+    assert app.btn_detect.instate(['disabled'])
+    app._populate([Verdict([Path('frame.nef')] * 5, 0, status, '测试')
+                   for status in ('ok', 'no', 'denoise_only', 'done')], 3, False)
+    app.tree.focus('2')
+    app._on_tree_click(SimpleNamespace(keysym='space'))
+    assert app.checked == {1, 2, 3}
+    assert '强制尝试' in app.var_status.get()
+    app.btn_recommend.invoke()
+    assert app.checked == {1, 3}
+    assert app.var_selection.get() == '已选 2 组'
+    assert [app.tree.set(i, 'check') for i in app.tree.get_children()] == ['☑', '☐', '☑', '☐']
+    app.btn_clear.invoke()
+    assert not app.checked and app.btn_compose.instate(['disabled'])
+    app._set_buttons(False)
+    app.btn_recommend.invoke()
+    assert not app.checked
+    app._set_buttons(True)
+    app.btn_recommend.invoke()
+    assert app.checked == {1, 3} and app.btn_compose.instate(['!disabled'])
+    root.geometry('900x680')
+    app.var_advanced.set(True)
+    app._toggle_advanced()
+    root.update()
+    assert app.tree.bbox('1') and app.btn_compose.winfo_viewable()
+    app.var_advanced.set(False)
+    app._toggle_advanced()
+    root.update()
+    assert app.plan.winfo_viewable()
+
+
+def test_sr_input_and_scan_errors_are_actionable(root, monkeypatch, tmp_path):
+    """RAW 与同名 JPG 不重复计数，分析失败或空结果不能显示成功。"""
+    import sr_gui
+
+    app = sr_gui.App(root)
+    files = [tmp_path / name for name in ('a.nef', 'a.jpg', 'b.nef', 'c.nef')]
+    for path in files:
+        path.touch()
+    errors = []
+    monkeypatch.setattr(sr_gui.messagebox, 'showerror', lambda title, text, **kw: errors.append(text))
+    app.load_files(files)
+    assert '当前共 3 张' in errors[0] and not app.selected_files
+    assert not app._busy
+    app.q.put(('scan_error', '读取错误'))
+    app._poll()
+    assert '分析失败' in app.var_status.get()
+    assert app.results.index('current') == 1
+    assert '读取错误' in app.txt.get('1.0', 'end')
+    app.q.put(('__VERDICTS__', [], 3, False))
+    app._poll()
+    assert '没有找到连拍组' in app.var_status.get()
+    assert app.results.index('current') == 0
+    assert app.btn_compose.instate(['disabled'])
+    assert app.btn_recommend.instate(['disabled'])
+
+
+def test_sr_typed_destination_survives_new_input(root, monkeypatch, tmp_path):
+    """保留手填保存目录，打开文件夹按钮不能启动普通文件。"""
+    import sr_gui
+
+    opened = []
+    monkeypatch.setattr(sr_gui.os, 'startfile', opened.append, raising=False)
+    app = sr_gui.App(root)
+    assert app.btn_open.instate(['disabled'])
+    app.var_dst.set(str(tmp_path))
+    app._default_destination(tmp_path / '新输入')
+    app.btn_open.invoke()
+    assert opened == [str(tmp_path.resolve())]
+    file = tmp_path / '普通文件.txt'
+    file.touch()
+    app.var_dst.set(str(file))
+    app.btn_open.invoke()
+    assert len(opened) == 1 and '检查路径' in app.var_status.get()
+
+
 def test_sr_simple_output_controls_and_no_external_engine(root, monkeypatch):
     """保留数量、压缩与高级设置分开，外部引擎不再显示。"""
     from tkinter import ttk
@@ -538,6 +619,57 @@ def test_main_small_screen_keeps_preview_and_start_accessible(monkeypatch):
     assert observed['start_bottom'] <= observed['window_bottom']
     assert observed['footer_visible']
     assert observed['footer_bottom'] <= observed['window_bottom']
+
+
+def test_main_transfers_only_selected_burst_and_requires_export_style(monkeypatch, tmp_path):
+    """工作台仅传递多选的连拍，空样式不再意外导出默认白条。"""
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+    from PIL import Image
+    import photo_watermark as pw
+    import sr_gui
+    from preview_strip import PreviewStrip
+
+    paths = [str(tmp_path / f'照片{i}.jpg') for i in range(5)]
+    for path in paths:
+        Image.new('RGB', (60, 40)).save(path)
+    monkeypatch.setattr(tk, '_default_root', None)
+    monkeypatch.setattr(pw, 'get_demo_photo', lambda: '')
+    monkeypatch.setattr(pw, 'DEFAULT_STYLE', 'strip')
+    monkeypatch.setattr(filedialog, 'askopenfilenames', lambda **_: paths)
+    scans = []
+    monkeypatch.setattr(sr_gui.App, '_detect', lambda app: scans.append(app.selected_files))
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+
+    def inspect(win):
+        try:
+            win.update()
+            controls = {str(w.cget('text')): w for w in walk(win) if isinstance(w, (ttk.Button, ttk.Checkbutton))}
+            strip = next(w for w in walk(win) if isinstance(w, PreviewStrip))
+            assert not strip.winfo_viewable()
+            controls['选择照片（可多选）'].invoke()
+            win.update()
+            compose = controls['合成所选连拍']
+            assert compose.winfo_viewable() and compose.instate(['disabled'])
+            strip.select_all()
+            strip._on_click(SimpleNamespace(x=5, y=5, state=4))
+            compose.invoke()
+            assert scans == [[Path(p) for p in paths[1:]]]
+            assert strip.photos == paths
+            controls['白底条形'].invoke()
+            assert controls['开始处理'].instate(['disabled'])
+            assert controls['导出预览'].instate(['disabled'])
+            controls['无水印(仅压缩)'].invoke()
+            assert controls['开始处理'].instate(['!disabled'])
+        finally:
+            win.destroy()
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', inspect)
+    pw.select_paths_gui()
 
 
 def test_main_launches_burst_workbench_and_closes_it_with_the_window(monkeypatch, tmp_path):

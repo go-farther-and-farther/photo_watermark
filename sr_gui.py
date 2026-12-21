@@ -60,7 +60,7 @@ from sr_profiles import (
 STATUS_DISPLAY = {
     'ok': ('🔬 推荐 2x 超分', 'ok'),
     'denoise_only': ('✨ 推荐 1x 净彩', 'denoise'),
-    'no': ('❌ 不可合成', 'no'),
+    'no': ('不建议合成', 'no'),
     'done': ('✔️ 已完成', 'done'),
 }
 
@@ -85,8 +85,9 @@ USAGE_GUIDE = (
     ('第一次使用：选照片 → 看推荐 → 点合成',
      '优先点“选择照片…”，选同一场景连续拍摄的至少4张（建议4–16张）。选好后会自动分析，'
      '表格会标出每组适合“1x 净彩”、“1.5x 超分”还是“2x 超分”，直接点“② 合成选中组”即可。'
-     '“选择文件夹…”会按快门速度自动把连拍归组，并跳过散照、接片扫景和主体走动的照片。'),
-    ('合成模式怎么选（对标摇摇乐）',
+     '处理多组时，点“选择文件夹…”再点“① 分析当前输入”，按拍摄时间分组。'
+     '“只选推荐”会恢复初始勾选，排除已完成和不建议合成的组。'),
+    ('合成模式怎么选',
      '日常保持“自动推荐”最省心：程序会根据可用张数和微移分布自动选最合适的倍率。\n'
      '· 1x 原像素净彩：保持原尺寸直接融合，消除细密条纹的红绿伪色并大幅减少暗部噪点（适合4–8张短连拍或三脚架拍摄，体积小、速度最快）；\n'
      '· 1.5x 折中超分：像素量变为约2.25倍，兼顾细节提升和文件体积；\n'
@@ -154,12 +155,13 @@ class App:
     def __init__(self, root):
         self.root = root
         root.withdraw()
-        root.title('手持多帧超分辨率合成（连拍分组版）')
+        root.title('超分合成 · 照片水印')
         apply_theme(root)
         self.q = queue.Queue()
         self.selected_files = []    # 明确多选时不扫描父目录
         self.verdicts = []          # sr_suggest.Verdict 列表（与表格行号一一对应）
         self.checked = set()        # 勾选的组号（1 起）
+        self.recommended = set()    # 分析时的初始勾选，不受手动操作影响
         self._cancel = False
         self._scanning = False      # 取消按钮只对扫描有意义
         self._composing = False
@@ -170,7 +172,7 @@ class App:
         self._work = None           # 当前工作线程句柄（关窗确认用）
         self._busy = False
         self._usage_window = None
-        self._dst_auto = True       # 输出目录是自动填的才跟随源文件夹变化
+        self._auto_dst = ''         # 保留用户手填或浏览选择的输出目录
         self._auto_topk_default = 16  # 记录档位/模式自动填入的默认帧数上限，区分用户手动覆盖
         self._build()
         place_window(root, root.master, (1160, 820), (900, 680))
@@ -190,27 +192,28 @@ class App:
         # 深蓝标题栏：与主窗口 / 清糊片窗口同一套视觉（三窗一致）
         head = tk.Frame(self.root, bg='#1e3a5f')
         head.pack(fill='x')
-        tk.Label(head, text='🔬 超分合成', font=('Microsoft YaHei UI', 15, 'bold'),
+        tk.Label(head, text='超分合成', font=('Microsoft YaHei UI', 15, 'bold'),
                  bg='#1e3a5f', fg='#ffffff').pack(side='left', padx=14, pady=10)
-        tk.Label(head, text='选择本次连拍 → 看判定 → 合成（原片保留，成品可继续调色）',
-                 font=('Microsoft YaHei UI', 9), bg='#1e3a5f', fg='#9db4d0').pack(side='left')
+        tk.Label(head, text='选同一场景的连拍，建议先试 4–16 张。合成后保留原片。',
+                 font=('Microsoft YaHei UI', 9), bg='#1e3a5f', fg='#d2e0f0').pack(side='left')
         pad = dict(padx=8, pady=4)
         f1 = ttk.Frame(self.root); f1.pack(fill='x', **pad)
-        ttk.Label(f1, text='输入照片:').pack(side='left')
-        self.var_src = tk.StringVar(value='请先选择本次要处理的照片')
+        ttk.Label(f1, text='输入照片').pack(side='left')
+        self.var_src = tk.StringVar()
         ttk.Entry(f1, textvariable=self.var_src, state='readonly').pack(side='left', fill='x', expand=True, padx=6)
         ttk.Button(f1, text='选择照片…', command=self._pick_files, style='PW.Primary.TButton').pack(side='left', padx=4)
         ttk.Button(f1, text='选择文件夹…', command=self._pick_src).pack(side='left')
 
         f2 = ttk.Frame(self.root); f2.pack(fill='x', **pad)
-        ttk.Label(f2, text='输出文件夹:').pack(side='left')
+        ttk.Label(f2, text='保存位置').pack(side='left')
         self.var_dst = tk.StringVar(value='')
         ttk.Entry(f2, textvariable=self.var_dst).pack(side='left', fill='x', expand=True, padx=6)
-        ttk.Button(f2, text='浏览…', command=self._pick_dst).pack(side='left')
-        ttk.Label(self.root, text='默认保存到原图所在文件夹，按起止文件名命名；也可浏览选择其他位置。',
-                  foreground='#555').pack(anchor='w', padx=12)
+        ttk.Button(f2, text='浏览…', command=self._pick_dst).pack(side='left', padx=4)
+        self.btn_open = ttk.Button(f2, text='打开文件夹', command=self._open_dst, state='disabled')
+        self.btn_open.pack(side='left')
+        self.var_dst.trace_add('write', lambda *_: self._sync_destination())
 
-        plan = ttk.LabelFrame(self.root, text=' 合成模式与成品 ', padding=(10, 6))
+        plan = self.plan = ttk.LabelFrame(self.root, text=' 合成模式与成品 ', padding=(10, 6))
         plan.pack(fill='x', **pad)
         mode_row = ttk.Frame(plan)
         mode_row.grid(row=0, column=0, columnspan=6, sticky='ew', pady=(0, 6))
@@ -251,16 +254,16 @@ class App:
             hint.pack(anchor='w', pady=(3, 0))
             return row, hint
 
-        row, self.keep_raw_hint = option_cell('优先标记RAW', '只作保留建议；全部照片排名看TXT')
+        row, self.keep_raw_hint = option_cell('优先标记 RAW', '仅作保留建议，详细排名见 TXT')
         self.keep_raw_picker = ttk.Combobox(row, textvariable=self.var_keep_raw, values=(1, 2),
                                             state='readonly', width=3)
         self.keep_raw_picker.pack(side='left')
 
-        row, self.dng_hint = option_cell('DNG母版', '优先无损压缩；打不开再试无压缩')
+        row, self.dng_hint = option_cell('DNG 母版', '打不开时再试无压缩')
         ttk.Combobox(row, textvariable=self.var_compression, values=('无损压缩', '无压缩'),
                      state='readonly', width=9).pack(side='left')
 
-        row, self.master_hint = option_cell('处理档位', '均衡适合日常；性能更快，质量更细')
+        row, self.master_hint = option_cell('处理档位', '日常选均衡，想快一点选性能')
         selector = ttk.Combobox(row, textvariable=self.var_profile, values=PROFILE_NAMES,
                                 state='readonly', width=6)
         selector.pack(side='left')
@@ -269,11 +272,10 @@ class App:
         self.var_archive = tk.BooleanVar(value=_archive_cfg)
         ttk.Checkbutton(plan, text='生成归档复核清单（原片不自动删除）',
                          variable=self.var_archive).grid(row=2, column=0, columnspan=6, sticky='w', pady=(8, 0))
-        ttk.Label(plan, text='1x=原像素去伪色净彩；1.5x=2.25倍像素；2x=4倍像素。原生拜耳直融不烙锐化，原片一律保留。',
-                  foreground='#555', wraplength=900).grid(row=3, column=0, columnspan=6, sticky='w', pady=(4, 0))
         self.var_advanced = tk.BooleanVar(value=False)
-        ttk.Checkbutton(self.root, text='高级调整（连拍分组、锐化、并行等）',
-                         variable=self.var_advanced, command=self._toggle_advanced).pack(anchor='w', padx=12, pady=4)
+        self.advanced_toggle = ttk.Checkbutton(self.root, text='高级调整（连拍分组、锐化、并行等）',
+                                               variable=self.var_advanced, command=self._toggle_advanced)
+        self.advanced_toggle.pack(anchor='w', padx=12, pady=4, before=plan)
         self.advanced_frame = ttk.Frame(self.root)
         f3 = ttk.LabelFrame(self.advanced_frame, text=' 高级合成参数 ', padding=(10, 6))
         f3.pack(fill='x', **pad)
@@ -310,13 +312,13 @@ class App:
                 e = ttk.Entry(row, textvariable=var, width=w + 2, justify='center')
             e.pack(side='right', padx=(8, 0))
             ToolTip(e, tip)
-            advice = {'组内最大间隔(秒)': '默认自动按快门切分，防误拼重拍；手选照片不拆组。',
-                      '每组最少帧数': '至少4张；4–8张适合1x净彩，10–16张适合2x超分。',
-                      '每组最多用帧': '随档位和模式设置，可手动覆盖；更多不一定更好。',
-                      '母版倍率上限': '默认2.0不额外缩图；需要压小母版体积时可手填。',
-                      '锐化强度': '用于普通图片流程；RAW母版始终不烙锐化。',
-                      '并行数': '自动优先速度；同时做其他事可手填4。'}[lab]
-            ttk.Label(cell, text=advice, foreground='#666', wraplength=280).pack(anchor='w', pady=(2, 0))
+            advice = {'组内最大间隔(秒)': '仅扫描文件夹时按间隔分组。',
+                      '每组最少帧数': '至少 4 张，短连拍可尝试 1x。',
+                      '每组最多用帧': '随档位和模式调整，也可手填。',
+                      '母版倍率上限': '调低可缩小母版体积。',
+                      '锐化强度': '仅用于普通图片，RAW 母版不锐化。',
+                      '并行数': '同时做其他事时可以填 4。'}[lab]
+            ttk.Label(cell, text=advice, foreground='#555', wraplength=245).pack(anchor='w', pady=(2, 0))
 
         # 复选框单独一行：单行 pack 不换行，塞进参数行会被窗宽裁掉（实测）
         f3b = ttk.Frame(self.advanced_frame); f3b.pack(fill='x', **pad)
@@ -364,8 +366,9 @@ class App:
                    '全部自动兜底，遇到不适用的情况会自己退回保守模式；个别画质异常时才需要关掉。\n'
                    '需要单独控制请用命令行参数 --no-homography / --no-noise-weight / --no-local-align')
         f4 = self.action_frame = ttk.Frame(self.root); f4.pack(fill='x', **pad)
-        ttk.Button(f4, text='① 分析当前输入', command=self._detect,
-                   style='PW.Primary.TButton').pack(side='left', padx=4)
+        self.btn_detect = ttk.Button(f4, text='① 分析当前输入', command=self._detect,
+                                     style='PW.Secondary.TButton', state='disabled')
+        self.btn_detect.pack(side='left', padx=4)
         self.btn_compose = ttk.Button(f4, text='② 合成选中组', command=self._run,
                                       style='PW.Primary.TButton', state='disabled')
         self.btn_compose.pack(side='left', padx=4)
@@ -382,7 +385,7 @@ class App:
                                      style='PW.Secondary.TButton')
         self.btn_usage.pack(side='right', padx=4)
         self.btn_usage.skip_set = True  # 合成期间也能看说明，不影响当前任务。
-        self.var_status = tk.StringVar(value='就绪')
+        self.var_status = tk.StringVar(value='选择照片后自动分析。处理多组连拍，请选文件夹再点「① 分析当前输入」。')
         status_bar = ttk.Frame(self.root)
         status_bar.pack(fill='x', padx=12, pady=(0, 4))
         self.status_label = ttk.Label(status_bar, textvariable=self.var_status,
@@ -394,14 +397,23 @@ class App:
         status_bar.bind('<Configure>', lambda e: self.status_label.configure(
             wraplength=max(240, e.width - 230)))
 
-        self.var_summary = tk.StringVar(value='选择本次连拍照片即可分析；需要批量处理时再选择文件夹')
-        ttk.Label(self.root, textvariable=self.var_summary,
-                  foreground='#555').pack(anchor='w', padx=10)
+        selection = ttk.Frame(self.root)
+        selection.pack(fill='x', padx=12)
+        self.var_selection = tk.StringVar(value='已选 0 组')
+        ttk.Label(selection, textvariable=self.var_selection, foreground='#244d7a').pack(side='left')
+        self.btn_clear = ttk.Button(selection, text='清空勾选', command=lambda: self._select_groups(False))
+        self.btn_clear.pack(side='right')
+        self.btn_recommend = ttk.Button(selection, text='只选推荐', command=lambda: self._select_groups(True))
+        self.btn_recommend.pack(side='right', padx=6)
+        self.var_summary = tk.StringVar(value='成品默认保存在原图所在文件夹。')
+        ttk.Label(selection, textvariable=self.var_summary, foreground='#555').pack(side='left', padx=12)
 
-        # 判定结果表（点击行切换勾选）
+        # 表格和日志共用空间，小屏也能看到分组，日志仍可随时查看。
+        self.results = ttk.Notebook(self.root)
+        self.results.pack(fill='both', expand=True, padx=12, pady=(5, 10))
         cols = ('check', 'gi', 'time', 'frames', 'status', 'reason')
-        table = ttk.Frame(self.root)
-        table.pack(fill='both', expand=True, padx=12, pady=(4, 6))
+        table = ttk.Frame(self.results)
+        self.results.add(table, text='  连拍分组  ')
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
         self.tree = ttk.Treeview(table, columns=cols, show='headings', height=8,
@@ -413,10 +425,10 @@ class App:
         ]:
             self.tree.heading(cid, text=text)
             self.tree.column(cid, width=w, anchor=anchor, stretch=(cid == 'reason'))
-        self.tree.tag_configure('ok', foreground='#0a7')
+        self.tree.tag_configure('ok', foreground='#067253')
         self.tree.tag_configure('denoise', foreground='#369')
         self.tree.tag_configure('no', foreground='#c33')
-        self.tree.tag_configure('done', foreground='#888')
+        self.tree.tag_configure('done', foreground='#666')
         self.tree.grid(row=0, column=0, sticky='nsew')
         yscroll = ttk.Scrollbar(table, orient='vertical', command=self.tree.yview)
         yscroll.grid(row=0, column=1, sticky='ns')
@@ -426,8 +438,8 @@ class App:
         self.tree.bind('<ButtonRelease-1>', self._on_tree_click)
         self.tree.bind('<space>', self._on_tree_click)
 
-        log_frame = ttk.LabelFrame(self.root, text=' 运行日志 ', padding=4)
-        log_frame.pack(fill='x', padx=12, pady=(0, 10), before=table)
+        log_frame = ttk.Frame(self.results, padding=4)
+        self.results.add(log_frame, text='  运行日志  ')
         self.txt = tk.Text(log_frame, height=5, wrap='word', relief='flat',
                            background='#f5f7fa', foreground='#33465e', padx=8, pady=6)
         self.txt.pack(side='left', fill='both', expand=True)
@@ -436,6 +448,7 @@ class App:
         self.txt.configure(yscrollcommand=log_scroll.set)
         self._apply_profile()
         self._apply_mode()
+        self._sync_actions()
 
     def _show_usage_help(self):
         """打开只读、可滚动的使用说明，重复点击复用窗口，不改变参数或任务状态。"""
@@ -503,19 +516,22 @@ class App:
         self.var_profile_hint.set(PROFILE_HINTS[self.var_profile.get()])
 
     def _toggle_advanced(self):
-        """常用输出设置常驻，技术参数按需展开。"""
-        if self.var_advanced.get():
-            self.advanced_frame.pack(fill='x', padx=8, pady=4, before=self.action_frame)
-        else:
-            self.advanced_frame.pack_forget()
+        """两套参数面板共用位置，给下方的合成按钮和分组表留出空间。"""
+        active, hidden = ((self.advanced_frame, self.plan) if self.var_advanced.get()
+                          else (self.plan, self.advanced_frame))
+        hidden.pack_forget()
+        active.pack(fill='x', padx=8, pady=4, before=self.action_frame)
 
     def _clear_analysis(self):
         """换输入后使旧分析失效，不能合成上一次选中的组。"""
         self.tree.delete(*self.tree.get_children())
         self.verdicts, self.checked = [], set()
-        self.var_summary.set('输入已更新，等待分析当前输入')
+        self.recommended.clear()
+        self.var_summary.set('将按拍摄时间分组，保留散照。')
         self.txt.delete('1.0', 'end')
-        self.var_status.set('输入已更新，等待分析')
+        self.results.select(0)
+        self.pbar.config(value=0)
+        self.var_status.set('请确认保存位置，再点「① 分析当前输入」。')
         self._sync_actions()
 
     def _pick_files(self):
@@ -523,10 +539,18 @@ class App:
             title='选择本次连拍照片（只处理选中的文件）', parent=self.root,
             filetypes=[('照片', '*.nef *.nrw *.arw *.cr2 *.cr3 *.dng *.rw2 *.orf *.raf *.jpg *.jpeg *.png *.tif *.tiff'),
                        ('所有文件', '*.*')])
-        if not paths:
+        if paths:
+            self.load_files(paths)
+
+    def load_files(self, paths):
+        """手选照片和工作台多选走同一条路径，不扩大到所在目录。"""
+        if self._busy:
             return
         try:
             selected = sr_suggest.selected_input_files(paths)
+            if len(selected) < sr_suggest.MIN_COMPOSE_FRAMES:
+                raise ValueError(f'请至少选择 {sr_suggest.MIN_COMPOSE_FRAMES} 张连拍。'
+                                 f'同名 RAW 和 JPG 只计一张，当前共 {len(selected)} 张。')
         except ValueError as exc:
             messagebox.showerror('照片选择错误', str(exc), parent=self.root)
             return
@@ -534,10 +558,7 @@ class App:
         self.var_archive.set(all(p.suffix.lower() in sr_suggest.RAW_EXTS for p in selected))
         self.var_src.set(f'已选择 {len(selected)} 张照片：{selected[0].name} 等（不扫描所在文件夹）')
         self._clear_analysis()
-        if self._dst_auto or not self.var_dst.get():
-            parent = selected[0].parent
-            self.var_dst.set(str(parent))
-            self._dst_auto = True
+        self._default_destination(selected[0].parent)
         self._detect()
 
     def _pick_src(self):
@@ -546,16 +567,34 @@ class App:
             self.selected_files = []
             self.var_src.set(p)
             self._clear_analysis()
-            # 默认与原片同目录，成品范围名称用于名称排序。
-            if self._dst_auto or not self.var_dst.get():
-                self.var_dst.set(str(Path(p)))
-                self._dst_auto = True
+            self._default_destination(p)
+
+    def _default_destination(self, folder):
+        current = self.var_dst.get().strip()
+        if not current or current == self._auto_dst:
+            self._auto_dst = str(folder)
+            self.var_dst.set(self._auto_dst)
 
     def _pick_dst(self):
         p = filedialog.askdirectory(title='选择输出文件夹', parent=self.root)
         if p:
+            self._auto_dst = ''
             self.var_dst.set(p)
-            self._dst_auto = False    # 手选后不再跟随源文件夹重填
+
+    def _sync_destination(self):
+        enabled = self.var_dst.get().strip() and not self._busy
+        self.btn_open.state(['!disabled'] if enabled else ['disabled'])
+
+    def _open_dst(self):
+        """只打开已有目录，不执行输入框里的文件或命令。"""
+        path = self.var_dst.get().strip()
+        if not path or not Path(path).is_dir():
+            self.var_status.set('保存目录尚不存在，请检查路径或等合成完成后再打开。')
+            return
+        try:
+            os.startfile(str(Path(path).resolve()))
+        except OSError as exc:
+            messagebox.showerror('无法打开保存目录', str(exc), parent=self.root)
 
     def log(self, s):
         self.txt.insert('end', s + '\n')
@@ -566,14 +605,18 @@ class App:
         try:
             while True:
                 msg = self.q.get_nowait()
-                if msg == '__DONE__':
-                    self.var_status.set('完成')
+                if isinstance(msg, tuple) and msg[0] in ('__VERDICTS__', 'scan_error'):
                     self._scanning = False
-                    self._composing = False
-                    self.pbar.config(value=0)
-                    self._set_buttons(True)
-                elif isinstance(msg, tuple) and msg[0] == '__VERDICTS__':
-                    self._populate(msg[1], msg[2], msg[3])
+                    try:
+                        if msg[0] == '__VERDICTS__':
+                            self._populate(msg[1], msg[2], msg[3])
+                        else:
+                            self.log('分析失败\n' + msg[1])
+                            self.results.select(1)
+                            self.var_status.set('分析失败，请查看运行日志，检查照片后重新分析。')
+                            self.var_summary.set('没有可用的分析结果')
+                    finally:
+                        self._set_buttons(True)
                 elif isinstance(msg, tuple) and msg[0] == 'status':
                     self._phase = msg[1]
                     if not self._composing:
@@ -595,6 +638,7 @@ class App:
                     self._composing = False
                     self._group_info = None
                     self.log('合成失败：\n' + msg[1])
+                    self.results.select(1)
                     self.var_status.set('合成失败，详见运行日志；可重新开始')
                     self._set_buttons(True)
                 elif isinstance(msg, tuple) and msg[0] == 'pb':
@@ -657,6 +701,11 @@ class App:
 
     def _sync_actions(self):
         """按钮状态反映当前步骤，避免空选、重复提交或无效取消。"""
+        self._sync_destination()
+        self.var_selection.set(f'已选 {len(self.checked)} 组')
+        self.btn_detect.state(['!disabled'] if self.var_src.get() and not self._busy else ['disabled'])
+        self.btn_recommend.state(['!disabled'] if self.recommended and not self._busy else ['disabled'])
+        self.btn_clear.state(['!disabled'] if self.checked and not self._busy else ['disabled'])
         self.btn_compose.state(['!disabled'] if self.checked and not self._busy else ['disabled'])
         self.btn_cancel.state(['!disabled'] if self._scanning and not self._cancel else ['disabled'])
         self.btn_stop.state(['!disabled'] if self._composing and not self._stop_after_group.is_set()
@@ -668,6 +717,29 @@ class App:
         self._cancel = True
         self._sync_actions()
         self.var_status.set('正在取消…（保留已判定结果）')
+
+    def _select_groups(self, recommended):
+        """批量勾选只包含推荐组，强制合成必须逐组确认。"""
+        if self._busy:
+            return
+        chosen = self.recommended.copy() if recommended else set()
+        for gi in self.checked ^ chosen:
+            self.tree.set(str(gi), 'check', '☑' if gi in chosen else '☐')
+        self.checked = chosen
+        self.results.select(0)
+        self._selection_hint()
+        self._sync_actions()
+
+    def _selection_hint(self):
+        forced = sum(self.verdicts[gi - 1].status == 'no' for gi in self.checked - self.recommended)
+        if forced:
+            self.var_status.set(f'已选组中有 {forced} 组不建议合成。继续会强制尝试，可能出现模糊或重影。')
+        elif self.checked:
+            self.var_status.set('确认保存位置后，点「② 合成选中组」。点击表格行或按空格可调整勾选。')
+        elif self.recommended:
+            self.var_status.set('请点击表格行勾选要合成的组，或点「只选推荐」恢复初始勾选。')
+        else:
+            self.var_status.set('没有新的推荐组，请查看表格中的说明，或换一组连拍。')
 
     def _on_tree_click(self, event):
         if self._busy:
@@ -689,25 +761,23 @@ class App:
                 if len(v.files) < 4 or '压缩格式暂不支持' in v.reason:
                     self.var_status.set(f'第 {gi} 组无法强制合成：{v.reason}')
                     return 'break'
-                self.var_status.set(
-                    f'已手动勾选第 {gi} 组（原判不建议）：合成时将跳过预筛拦截，启用防鬼影强制尝试合成'
-                )
             self.checked.add(gi)
             values[0] = '☑'
         self.tree.item(iid, values=values)
+        self._selection_hint()
         self._sync_actions()
         return 'break'
 
     def _populate(self, verdicts, singles, cancelled):
         self.verdicts = verdicts
-        self.checked = set()
+        self.recommended = {gi for gi, v in enumerate(verdicts, 1) if v.status in ('ok', 'denoise_only')}
+        self.checked = self.recommended.copy()
         self.tree.delete(*self.tree.get_children())
         counts = {'ok': 0, 'denoise_only': 0, 'no': 0, 'done': 0}
         tier_counts = {'2x': 0, '1.5x': 0, '1x': 0}
         for gi, v in enumerate(verdicts, 1):
             label, tag = verdict_badge(v)
-            if v.status in ('ok', 'denoise_only'):
-                self.checked.add(gi)
+            if gi in self.checked:
                 rec = float(getattr(v, 'recommended_scale', 2.0) or 1.0)
                 if v.status == 'denoise_only' or rec < 1.3:
                     tier_counts['1x'] += 1
@@ -722,11 +792,16 @@ class App:
                                      len(v.files), label, v.reason),
                              tags=(tag,))
             counts[v.status] = counts.get(v.status, 0) + 1
-        tail = '（已取消，仅显示已判定的组）' if cancelled else ''
-        usable_total = counts['ok'] + counts['denoise_only']
         self.var_summary.set(
-            f"可合成 {usable_total} 组（2x:{tier_counts['2x']} · 1.5x:{tier_counts['1.5x']} · 1x净彩:{tier_counts['1x']}）"
-            f" · 不可合成 {counts['no']} · 已完成 {counts['done']}；另有 {singles} 张散照/小组 {tail}")
+            f"推荐  1x {tier_counts['1x']} · 1.5x {tier_counts['1.5x']} · 2x {tier_counts['2x']}"
+            f"   |   不建议 {counts['no']} · 已完成 {counts['done']} · 散照 {singles} 张")
+        self.results.select(0)
+        if cancelled:
+            self.var_status.set('分析已取消，仅保留已分析的组。')
+        elif not verdicts:
+            self.var_status.set('没有找到连拍组。可点「选择照片…」，直接选择同一场景的至少 4 张连拍。')
+        else:
+            self._selection_hint()
         self._sync_actions()
 
     def _read_gap(self):
@@ -742,7 +817,7 @@ class App:
     def _detect(self):
         src = self.var_src.get().strip()
         selected = tuple(self.selected_files)
-        if not selected and not Path(src).is_dir():
+        if not selected and (not src or not Path(src).is_dir()):
             messagebox.showerror('错误', '请先选择照片，或选择一个存在的照片文件夹', parent=self.root)
             return
         # Tkinter 变量只能在主线程访问：参数先取好再交给工作线程
@@ -753,9 +828,7 @@ class App:
         except (tk.TclError, ValueError):
             messagebox.showerror('参数错误', '组内最大间隔请选“自动”或填正数；每组最少帧数必须是整数', parent=self.root)
             return
-        self.txt.delete('1.0', 'end')
-        self.tree.delete(*self.tree.get_children())
-        self.verdicts, self.checked = [], set()
+        self._clear_analysis()
         self.var_summary.set('扫描中…')
         self._cancel = False
         self._scanning = True
@@ -773,10 +846,8 @@ class App:
                     progress_cb=self.q.put,
                     cancel_cb=lambda: self._cancel)
                 self.q.put(('__VERDICTS__', verdicts, singles, self._cancel))
-                self.q.put('__DONE__')
             except Exception:
-                self.q.put('扫描失败:\n' + traceback.format_exc())
-                self.q.put('__DONE__')
+                self.q.put(('scan_error', traceback.format_exc()))
         self._work = threading.Thread(target=work, daemon=True)
         self._work.start()
 
@@ -958,13 +1029,15 @@ class _LiveLog(io.StringIO):
         return len(s)
 
 
-def open_sr_window(parent):
+def open_sr_window(parent, *, files=None):
     """作为水印工具（photo_watermark）的子窗口打开；独立运行走 main()"""
     win = tk.Toplevel(parent)
     win.transient(parent)
     win.withdraw()
-    App(win)
+    app = App(win)
     win.deiconify()
+    if files is not None:
+        app.load_files(files)
     return win
 
 

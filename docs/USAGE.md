@@ -2,7 +2,9 @@
 
 [返回项目主页](../README.md) · [Windows 更新日志](CHANGELOG.md)
 
-本手册适用于 Windows v2.5.0。[下载 64 位便携版](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/v2.5.0)，解压后双击 `photo_watermark.exe` 即可使用。
+先看[第一次出图](#快速开始) · [工作台操作](#windows-工作台) · [连拍合成](super_res/使用提示.md) · [命令行参数](#命令行参数)
+
+[Windows v2.5.0 便携版](https://github.com/go-farther-and-farther/photo_watermark/releases/tag/v2.5.0)解压后双击 `photo_watermark.exe` 即可使用。当前源码还提供七款新水印、曲线调色和选中连拍直接合成，差异见[源码运行说明](../README.md#从源码运行)。
 
 ## 功能特点
 
@@ -12,7 +14,7 @@
   - 文件创建日期
 
 - **EXIF 信息查看窗口（快门数）**
-  - 主窗口标题栏「📷 EXIF」按钮或选图区「查看EXIF」一键打开
+  - 点主窗口顶部「EXIF」打开
   - 拖入/选择 NEF、JPEG 等文件或整个文件夹，批量显示：机身、**快门数**、快门速度、光圈、ISO、焦距、拍摄时间、镜头
   - 双击行查看完整信息；坏文件标红不中断
   - 解析引擎自动选择：内置 ExifTool → 系统安装的 ExifTool → exifread 回退
@@ -26,14 +28,13 @@
 
 - **多帧超分合成（连拍分组版）**
   - **RAW 多帧超分目前仅支持电脑端，手机端暂不支持。** 高像素 RAW 连拍合成耗时较长，且需要较大的内存空间。
-  - 主窗口标题栏「🔬 超分」按钮打开独立窗口，也可单独运行 `python sr_gui.py`
-  - **自动扫描判定**：给一个几百上千张的照片文件夹（RAW+JPG 混放），自动找出连拍组并判定
-    ✅ 可超分（默认勾选）/ 🧊 仅降噪（三脚架）/ ❌ 不可（帧数、抖动、内容运动）/ ✔️ 已完成（不重复合成），勾选后批量合成
+  - v2.5.0 点顶部「超分」，当前源码点「超分合成」，也可单独运行 `python sr_gui.py`
+  - 选一组连拍会自动分析。多组连拍用「选择文件夹…」再点「① 分析当前输入」，查看各组的推荐倍率、跳过原因或已完成状态
   - 对齐（平移+旋转+光度校正）→ SR 网格鲁棒融合，RAW 组默认输出 **Linear DNG 母版**——Lightroom 里 Kelvin 色温、相机配置文件、镜头矫正全部可调（Adobe Super Resolution 同款思路），另附 sRGB JPG 预览；完整 EXIF 自动继承（ExifTool，含镜头型号）
   - **直接多选本次连拍**，只分析选中文件；文件夹批量扫描保留为独立入口，高级参数默认收起
-  - 默认保留 **2x 无损压缩 DNG 母版 + 2x JPG**，可选择建议保留最好的 1–2 张 RAW；50% 仅为体积参考，不强制缩图或自动删片
+  - 「自动推荐」按组选择 1x、1.5x 或 2x。默认使用无损压缩 DNG 母版，可按需输出 JPG 预览。「优先标记 RAW」仅为保留建议，程序不会自动删片
   - 已移除外部闭源融合引擎的入口和调用，使用内置合成管线
-  - 手持连拍 16-25 张、每帧有自然亚像素位移时，可合成出真实细节超过单帧的超分图
+  - 同一场景至少选 4 张，先试静止的风景或建筑。[查看合成步骤和效果判断](super_res/使用提示.md)
   - 可选依赖：`rawpy`、`opencv-python`、`tifffile`、`piexif`（仅超分功能需要，缺了不影响水印和 EXIF 功能）
   - 算法细节见 [docs/super_res/README.md](super_res/README.md)
 
@@ -131,8 +132,8 @@
 
 ### 方式1：直接运行exe（推荐）
 
-1. 启动 v2.5.0 源码或运行同版本 EXE。公开安装包的界面以发布页版本为准。
-2. 双击打开工作台，在左栏选照片或文件夹，在右栏选样式、改文字和调色。
+1. 完整解压 ZIP，双击 `photo_watermark.exe`。没有导入照片时，可以先用内置示例图试效果。
+2. 在左栏选一张照片或一个文件夹，在右栏选样式、改文字和调色。每勾选一款样式会多导出一份。
 3. 通过「导出预览」查看预计张数和保存目录，再点「开始处理」。
    - 单张/多张照片 → 输出到照片所在目录（自动命名）
    - 文件夹 → 输出到其下的 `watermark_output` 文件夹
@@ -140,8 +141,7 @@
 
 **快捷方式：拖拽** —— 打开程序后，直接把照片/文件夹**拖到选择窗口上**松手即可（会提示已选数量），调整样式后点「开始处理」；也可以多选后直接拖到 `photo_watermark.exe` 图标上（自动弹样式窗口）。
 
-默认隐藏黑窗口（可在 `水印设置.ini` 中改「显示控制台窗口」），处理完成或出错时用弹窗提示。
-普通水印成片遇到同名文件时默认添加编号，开启覆盖设置后会使用原文件名。
+普通水印成片遇到同名文件时默认添加编号，开启覆盖设置后会使用原文件名。「无水印(仅压缩)」另存到设置中指定的压缩子目录。导出前可在「导出预览」核对实际保存目录。
 
 ### 方式2：命令行运行
 
@@ -160,7 +160,7 @@ python photo_watermark.py input.jpg
 
 ### Windows 便携版
 
-[下载 Windows v1.6.6 便携版（ZIP）](https://github.com/go-farther-and-farther/photo_watermark/releases/download/v1.6.6/photo_watermark-v1.6.6-win64.zip)，解压后运行 EXE，无需安装 Python。新版工作台需要[从源码运行](#源码安装)。
+[下载 Windows v2.5.0 便携版（ZIP）](https://github.com/go-farther-and-farther/photo_watermark/releases/download/v2.5.0/photo_watermark-v2.5.0-win64.zip)，包含三栏工作台，解压后运行 EXE，无需安装 Python。
 
 发行包内置的 [ExifTool](https://exiftool.org/) 由 Phil Harvey 开发，采用 Artistic License 1.0 / GPL 双许可。
 
@@ -169,7 +169,8 @@ python photo_watermark.py input.jpg
 ```bash
 git clone https://github.com/go-farther-and-farther/photo_watermark.git
 cd photo_watermark
-pip install -r requirements.txt
+py -3.12 -m pip install -r requirements.txt
+py -3.12 photo_watermark.py
 ```
 
 ### 安卓版（开发预览）
@@ -179,6 +180,8 @@ pip install -r requirements.txt
 ## 使用方法
 
 ### Windows 工作台
+
+当前源码支持 **Ctrl + O** 选照片、**Ctrl + Shift + O** 选文件夹。重新导入会替换当前批次。「开始处理」导出整批，缩略图的多选仅用于复制设置或「合成所选连拍」。
 
 1. **选片与对比**。点左栏缩略图切换照片。单图或「原图对比」里用滚轮在指针位置缩放，放大后拖动平移，双击或点「1:1」与「适应」切换显示比例。拖动两侧分隔线可以调整栏宽。
 2. **组合边框和文字**。在「样式」勾选「自由组合」，挑选模糊边框、深浅纯色框、白底参数条或无边框。相机型号、拍摄参数、签名各自开关。在「文字」页选文字项，再用九宫格定位。签名可选择字体。
