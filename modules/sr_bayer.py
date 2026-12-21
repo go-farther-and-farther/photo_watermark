@@ -7,7 +7,7 @@
   2. 逐 CFA 通道扣黑电平、归一化满井跨度、均衡 G1/G2，并按 EXIF flip 同步旋转图像与 CFA 相位；
   3. 分块执行两阶段重建：
      - 第一阶段：窄核重建高密度绿色骨干通道 G_hat（辅以 CFA 均衡低频结构防鬼影权重）；
-     - 第二阶段：红/蓝通道近距物理真值直融 + 多帧 G_hat 引导色差残差无缝兜底。
+     - 第二阶段：按红/蓝通道采样点的局部颜色比例补充绿色细节。
 
 仅依赖打包白名单库：numpy、cv2、rawpy（严禁引入 scipy / torch / numba）。
 """
@@ -306,42 +306,28 @@ def _project_coords(W, is_proj: bool, SX: np.ndarray, SY: np.ndarray):
 
 
 def _apply_local_field(off: np.ndarray, SX: np.ndarray, SY: np.ndarray, tile_full: float = 256.0):
-    """叠加半尺寸分块视差偏移场（与 sr_process._apply_field 保持逐像素同口径；支持一维网格轴可分离加速）。"""
-    J, K, _ = off.shape
-    inv_tf = np.float32(1.0 / tile_full)
-    half = np.float32(0.5)
-    if SX.ndim == 1 and SY.ndim == 1:
-        gx = SX * inv_tf - half
-        gy = SY * inv_tf - half
-        gxf = np.floor(gx)
-        gyf = np.floor(gy)
-        ix = np.clip(gxf.astype(np.int32), 0, K - 2)
-        iy = np.clip(gyf.astype(np.int32), 0, J - 2)
-        fx = np.clip(gx - gxf, 0.0, 1.0).astype(np.float32)[None, :, None]
-        fy = np.clip(gy - gyf, 0.0, 1.0).astype(np.float32)[:, None, None]
-        row0 = off[iy]  # (ph, K, 2)
-        row1 = off[iy + 1]
-        row = row0 + (row1 - row0) * fy
-        c0 = row[:, ix]
-        c1 = row[:, ix + 1]
-        out = (c0 + (c1 - c0) * fx) * np.float32(2.0)
-        return np.ascontiguousarray(out[..., 0]), np.ascontiguousarray(out[..., 1])
+    """半尺寸视差场的双线性插值。一维输入是网格两轴，二维输入是逐点坐标。"""
+    def indices(coord, count):
+        # 先夹住连续坐标，再算权重。只限制整数部分会在最外侧半格来回跳变。
+        grid = np.clip(coord / tile_full - 0.5, 0, count - 1)
+        lo = grid.astype(np.int32)
+        hi = np.minimum(lo + 1, count - 1)
+        frac = (grid - lo).astype(np.float32)[..., None]
+        return lo, hi, frac
 
-    gx = SX * inv_tf - half
-    gy = SY * inv_tf - half
-    gxf = np.floor(gx)
-    gyf = np.floor(gy)
-    ix = np.clip(gxf.astype(np.int32), 0, K - 2)
-    iy = np.clip(gyf.astype(np.int32), 0, J - 2)
-    fx = np.clip(gx - gxf, 0.0, 1.0).astype(np.float32)[..., None]
-    fy = np.clip(gy - gyf, 0.0, 1.0).astype(np.float32)[..., None]
-    o00 = off[iy, ix]
-    o01 = off[iy, ix + 1]
-    o10 = off[iy + 1, ix]
-    o11 = off[iy + 1, ix + 1]
-    out = (o00 + (o01 - o00) * fx) * (np.float32(1.0) - fy) + (o10 + (o11 - o10) * fx) * fy
-    return (out[..., 0] * np.float32(2.0)).astype(np.float32), \
-           (out[..., 1] * np.float32(2.0)).astype(np.float32)
+    ix, ix1, fx = indices(SX, off.shape[1])
+    iy, iy1, fy = indices(SY, off.shape[0])
+    if SX.ndim == 1 and SY.ndim == 1:
+        # 先在控制格的列上插值，避免为高像素整幅图建立四份邻域数组。
+        row0 = off[iy]
+        rows = row0 + (off[iy1] - row0) * fy[:, None]
+        left, right = rows[:, ix], rows[:, ix1]
+    else:
+        left, right = off[iy, ix], off[iy, ix1]
+        left += (off[iy1, ix] - left) * fy
+        right += (off[iy1, ix1] - right) * fy
+    result = (left + (right - left) * fx) * np.float32(2.0)
+    return np.ascontiguousarray(result[..., 0]), np.ascontiguousarray(result[..., 1])
 
 
 def _available_mem():
@@ -392,8 +378,9 @@ def _bounded_submit(executor, fn, items, limit):
             q.append(executor.submit(fn, it))
 
 
-def _build_lowfreq_struct(frame_dict: dict, *, need_chroma: bool = True, return_ref_hf: bool = False):
-    """构建抗奈奎斯特混叠的 1/4 分辨率低频亮度/色差图（省 87.5% 防鬼影驻留内存）；参考帧额外提取半尺寸边缘与高频引导图。"""
+def _build_lowfreq_struct(frame_dict: dict, *, need_chroma: bool = True,
+                          return_ref_hf: bool = False, need_clip: bool = False):
+    """构建 1/4 分辨率亮度、色差图。跨曝光时另存裁切比例，参考帧另取半尺寸边缘与高频图。"""
     mosaic = frame_dict['mosaic']
     cfa = frame_dict['cfa_rgb']
     n_r, _, n_b = frame_dict['as_shot_neutral']
@@ -422,6 +409,14 @@ def _build_lowfreq_struct(frame_dict: dict, *, need_chroma: bool = True, return_
     luma_cell = wr * r_plane + wg * (g_planes[0] + g_planes[1]) + wb * b_plane
     l_low = cv2.GaussianBlur(luma_cell, (0, 0), 1.2)
     del luma_cell
+    if need_clip:
+        # 任一通道接近满井，色差就不再可靠。只看亮度会漏掉单色灯光。
+        peak = np.maximum(r_plane, b_plane)
+        for green in g_planes:
+            np.maximum(peak, green, out=peak)
+        peak -= np.float32(0.95)
+        peak *= np.float32(20.0)
+        np.clip(peak, 0.0, 1.0, out=peak)
 
     grad_ref_h = hf_ref_h = None
     if return_ref_hf:
@@ -456,81 +451,60 @@ def _build_lowfreq_struct(frame_dict: dict, *, need_chroma: bool = True, return_
         del r_plane, b_plane, g_avg
         cr_q = cb_q = None
 
+    maps = (l_q, cr_q, cb_q)
+    if need_clip:
+        # 亮度和色差都经过低通滤波，裁切的影响会越过高光边缘，向外多保护一格。
+        clipped = cv2.resize(peak, (qw, qh), interpolation=cv2.INTER_AREA)
+        maps += (cv2.dilate(clipped, np.ones((3, 3), np.uint8)),)
     if return_ref_hf:
-        return (l_q, cr_q, cb_q), grad_ref_h, hf_ref_h
-    return (l_q, cr_q, cb_q)
+        return maps, grad_ref_h, hf_ref_h
+    return maps
 
 
 def _separable_gaussian_remap_coords(uf: np.ndarray, vf: np.ndarray, qinv, bufs=None):
-    """利用二维高斯核的可分离性 w(a,b)=wx(a)*wy(b)，将 2x2 邻域核回归转换为单次双线性 cv2.remap 坐标与总权重。
+    """把 2×2 感光点的高斯加权和化为双线性插值坐标和总权重。
 
-    解析恒等关系：
-      sum_{a,b in {0,1}} wx(a)*wy(b)*S(u0+a, v0+b)
-      == (Sx * Sy) * BilinearInterp(S, u0 + wx(1)/Sx, v0 + wy(1)/Sy)
-    注：OpenCV cv2.remap(..., INTER_LINEAR) 内部将亚像素坐标定点量化到 1/32 px（CV_INTER_TAB_SIZE=32），
-    与 float64 直接求和存在最大约 ~1% 的定点插值近似，换取释放 GIL 的 C++ SIMD 吞吐。
-    传入预分配 bufs 时全程原地复用 L3 缓存缓冲，零大数组堆分配。
-    返回 (u0, v0, u_warped, v_warped, Sx_Sy)。
+    相邻同色感光点相距两个原生像素。每轴以 w1/(w0+w1) 为插值小数，
+    轴向权重和相乘即为二维总权重。直接计算指数，避免有理近似的长尾
+    把远处纹理带进窄核。传入缓冲区时，返回的视图仅在下次调用前有效。
     """
-    one = np.float32(1.0)
-    half = np.float32(0.5)
-    four = np.float32(4.0)
     if bufs is None:
-        shape = uf.shape
-        bufs = tuple(np.empty(shape, dtype=np.float32) for _ in range(9))
-    u0_f, v0_f, uw, vw, w_sep, fx, t1, t2, q4_buf = bufs
+        bufs = tuple(np.empty_like(uf) for _ in range(9))
+    u0, v0, uw, vw, weight, frac, w0, w1, q_buf = bufs
+    q = (np.float32(-4.0) * qinv if np.ndim(qinv) == 0
+         else np.multiply(qinv, np.float32(-4.0), out=q_buf))
 
-    q4 = four * qinv if np.ndim(qinv) == 0 else np.multiply(qinv, four, out=q4_buf)
+    def axis(coord, base, mapped, total):
+        np.floor(coord, out=base)
+        np.subtract(coord, base, out=frac)
+        np.square(frac, out=w0)
+        np.multiply(w0, q, out=w0)
+        cv2.exp(w0, dst=w0)
+        np.subtract(np.float32(1.0), frac, out=frac)
+        np.square(frac, out=w1)
+        np.multiply(w1, q, out=w1)
+        cv2.exp(w1, dst=w1)
+        np.add(w0, w1, out=total)
+        np.divide(w1, total, out=mapped)
+        np.add(base, mapped, out=mapped)
 
-    # X 方向: wx0, wx1 -> uw = u0_f + wx1 / (wx0 + wx1), w_sep 暂存 sx = wx0 + wx1
-    np.floor(uf, out=u0_f)
-    np.subtract(uf, u0_f, out=fx)
-    np.multiply(fx, fx, out=t1)
-    np.multiply(t1, q4, out=t1)  # ux0
-    np.multiply(t1, half, out=t2)
-    np.add(t2, one, out=t2)
-    np.multiply(t1, t2, out=t2)
-    np.add(t2, one, out=t2)
-    np.divide(one, t2, out=t1)  # t1 = wx0
+    axis(uf, u0, uw, weight)
+    axis(vf, v0, vw, frac)
+    np.multiply(weight, frac, out=weight)
+    return u0, v0, uw, vw, weight
 
-    np.subtract(one, fx, out=fx)  # 1 - fx
-    np.multiply(fx, fx, out=t2)
-    np.multiply(t2, q4, out=t2)  # ux1
-    np.multiply(t2, half, out=fx)
-    np.add(fx, one, out=fx)
-    np.multiply(t2, fx, out=fx)
-    np.add(fx, one, out=fx)
-    np.divide(one, fx, out=t2)  # t2 = wx1
 
-    np.add(t1, t2, out=w_sep)  # sx = wx0 + wx1
-    np.divide(t2, w_sep, out=uw)
-    np.add(u0_f, uw, out=uw)
-
-    # Y 方向: wy0, wy1 -> vw = v0_f + wy1 / (wy0 + wy1), w_sep *= sy
-    np.floor(vf, out=v0_f)
-    np.subtract(vf, v0_f, out=fx)  # fy
-    np.multiply(fx, fx, out=t1)
-    np.multiply(t1, q4, out=t1)  # uy0
-    np.multiply(t1, half, out=t2)
-    np.add(t2, one, out=t2)
-    np.multiply(t1, t2, out=t2)
-    np.add(t2, one, out=t2)
-    np.divide(one, t2, out=t1)  # t1 = wy0
-
-    np.subtract(one, fx, out=fx)  # 1 - fy
-    np.multiply(fx, fx, out=t2)
-    np.multiply(t2, q4, out=t2)  # uy1
-    np.multiply(t2, half, out=fx)
-    np.add(fx, one, out=fx)
-    np.multiply(t2, fx, out=fx)
-    np.add(fx, one, out=fx)
-    np.divide(one, fx, out=t2)  # t2 = wy1
-
-    np.add(t1, t2, out=fx)  # sy = wy0 + wy1
-    np.divide(t2, fx, out=vw)
-    np.add(v0_f, vw, out=vw)
-    np.multiply(w_sep, fx, out=w_sep)  # sx * sy
-    return u0_f, v0_f, uw, vw, w_sep
+def _detail_precision(luma, gradient, high_freq, noise_scale, sigma_narrow):
+    """按局部信噪比选择绿色重建核，返回高斯指数中的 1/(2σ²)。"""
+    # 线性域散粒噪声幅度近似随亮度平方根增长，近黑处给读出噪声留余量。
+    noise = noise_scale * np.sqrt(luma + np.float32(0.001))
+    signal = np.maximum(high_freq - noise, 0) + np.float32(1.2) * gradient
+    # 暗部用相对对比度保护弱纹理。限制两端，避免把黑场噪点当细节或抹掉亮部细纹。
+    threshold = np.clip(luma * 0.25 + 0.004 + 2 * noise, 0.008, 0.065)
+    detail = np.clip(signal / threshold, 0.0, 1.0)
+    sigma_flat = np.float32(0.65)
+    sigma = sigma_flat + detail * (np.float32(sigma_narrow) - sigma_flat)
+    return np.float32(0.5) / np.square(sigma)
 
 
 def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
@@ -573,6 +547,8 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
     ref_pos_in_u = usable.index(ref_idx) if ref_idx in usable else 0
     gains_arr = np.asarray(gains_u, dtype=np.float32)
     biases_arr = np.asarray(biases_u, dtype=np.float32)
+    ref_gain = gains_arr[ref_pos_in_u]
+    ref_bias = biases_arr[ref_pos_in_u]
     frame_weights = (np.asarray(w_us, dtype=np.float32)
                      if w_us is not None else np.ones(n_u, dtype=np.float32))
 
@@ -603,11 +579,11 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
         is_ref_slot = (j == ref_pos_in_u)
         if is_ref_slot and n_u >= 2:
             lf_q, grad_ref_h, hf_ref_h = _build_lowfreq_struct(
-                fd, need_chroma=need_chr_nonref, return_ref_hf=True
+                fd, need_chroma=need_chr_nonref, return_ref_hf=True, need_clip=wexp_active
             )
             lf_maps.append(lf_q)
         elif need_lf_nonref:
-            lf_maps.append(_build_lowfreq_struct(fd, need_chroma=need_chr_nonref, return_ref_hf=False))
+            lf_maps.append(_build_lowfreq_struct(fd, need_chroma=need_chr_nonref, need_clip=wexp_active))
         else:
             lf_maps.append(None)
 
@@ -630,23 +606,19 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
             # 4 个连续子平面已完整接管全部像素，立即释放原整幅 mosaic 避免融合期双份驻留
             fd['mosaic'] = None
 
-    if n_u >= 2 and lf_maps[ref_pos_in_u] is not None:
-        l_ref_q, cr_ref_q, cb_ref_q = lf_maps[ref_pos_in_u]
-    else:
-        l_ref_q = cr_ref_q = cb_ref_q = None
+    if n_u >= 2:
+        l_ref_q, cr_ref_q, cb_ref_q = lf_maps[ref_pos_in_u][:3]
+        # 全图只估计一次噪声底，防止分块各自定标引起接缝。取低分位以减小纹理污染，
+        # 高频图是半尺寸，亮度图是四分之一尺寸，两者都按约 16 个原生像素抽样。
+        hf = hf_ref_h[:qh_lf * 2:8, :qw_lf * 2:8]
+        noise_samples = hf / np.sqrt(l_ref_q[::4, ::4] + np.float32(0.001))
+        noise_scale = np.float32(np.clip(1.15 * np.percentile(noise_samples, 10), 0.002, 0.18))
 
-    # 边缘/纹理窄核 vs 纯平坦区宽核（1x 传感器像素单位）：韦伯相对对比度引导，既保微纹理又降天空噪点
-    if scale >= 1.8:
-        sigma_g_narrow = 0.24
-    elif scale >= 1.3:
-        sigma_g_narrow = 0.27
-    else:
-        sigma_g_narrow = 0.28
-    sigma_g_flat = 0.52
-    qinv_g_narrow = np.float32(0.5 / (sigma_g_narrow ** 2))
-    qinv_g_flat = np.float32(0.5 / (sigma_g_flat ** 2))
-    sigma_chr = np.float32(0.72)
-    qinv_chr = np.float32(0.5 / (float(sigma_chr) ** 2))
+    # 核宽均以原生像素计。少帧时采样稀疏，略放宽细节区的核，降低回退单帧的概率。
+    sigma_g_narrow = 0.27 if scale >= 1.8 else 0.28 if scale >= 1.3 else 0.30
+    if n_u < 8:
+        sigma_g_narrow = 0.32
+    qinv_chr = np.float32(0.5 / 0.78**2)
     inv_u16 = np.float32(1.0 / 65535.0)
 
     halo = 6
@@ -654,7 +626,8 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
     tile_jobs = [(ty, tx) for ty in range(0, sr_h, tile_used) for tx in range(0, sr_w, tile_used)]
     ph_max = min(tile_used, sr_h) + 2 * halo
     pw_max = min(tile_used, sr_w) + 2 * halo
-    bytes_per_worker = ph_max * pw_max * 4 * 28
+    # 每帧缓存 mx、my、综合权重；其余包括引导图、两阶段累加器和插值缓冲。
+    bytes_per_worker = ph_max * pw_max * 4 * (3 * n_u + 64)
     nw = _pick_workers(workers, len(tile_jobs), bytes_per_worker)
     print(f"  拜耳直融并行: 请求 {workers or '自动'}，实际 {nw}（分块 {tile_used}，外扩 halo={halo}）")
 
@@ -675,7 +648,11 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
         # 参考底图重采样到外扩分块 (ph, pw, 3) float32 [0, 1]
         ref_pad = cv2.remap(ref_guide_u16, SX, SY, interpolation=cv2.INTER_CUBIC,
                             borderMode=cv2.BORDER_REPLICATE).astype(np.float32) * inv_u16
-        np.clip(ref_pad, 0.0, 1.0, out=ref_pad)
+        # 跨曝光时母版锚在最暗帧。运动区和采样稀疏区的参考底图也要在同一曝光域。
+        if ref_gain != 1.0 or ref_bias != 0.0:
+            ref_pad *= ref_gain
+            ref_pad += ref_bias
+            np.clip(ref_pad, 0.0, 1.0, out=ref_pad)
 
         if n_u >= 2:
             hx_ref = np.float32(0.5) * (SX - np.float32(0.5))
@@ -685,17 +662,21 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
             L_ref_t = cv2.remap(l_ref_q, qx_ref, qy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             G_grad_t = cv2.remap(grad_ref_h, hx_ref, hy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             HF_ref_t = cv2.remap(hf_ref_h, hx_ref, hy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            hf_clean = np.maximum(HF_ref_t - np.float32(0.012), np.float32(0.0))
-            detail_w = np.clip(G_grad_t * np.float32(18.0) + hf_clean * np.float32(16.0), 0.0, 1.0)
-            qinv_g_map = (detail_w * qinv_g_narrow
-                          + (np.float32(1.0) - detail_w) * qinv_g_flat)
+            sigma_min = sigma_g_narrow
+            if wexp_active:
+                clip_ref = cv2.remap(lf_maps[ref_pos_in_u][3], qx_ref, qy_ref,
+                                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                # 三脚架上相位可能完全重复。参考帧过曝时，红蓝位置缺少绿色样本，
+                # 适当扩大取样半径，让邻近的暗帧绿色参与，避免隔点退回过曝底图。
+                sigma_min = sigma_g_narrow + (0.45 - sigma_g_narrow) * clip_ref
+            qinv_g_map = _detail_precision(L_ref_t, G_grad_t, HF_ref_t, noise_scale, sigma_min)
             if use_deghost:
                 CR_ref_t = cv2.remap(cr_ref_q, qx_ref, qy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
                 CB_ref_t = cv2.remap(cb_ref_q, qx_ref, qy_ref, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
                 denom_luma = np.float32(0.008) + np.float32(0.15) * G_grad_t + np.float32(0.06) * L_ref_t
                 denom_chr = np.float32(0.012) + np.float32(0.08) * L_ref_t + np.float32(2.20) * HF_ref_t
         else:
-            qinv_g_map = qinv_g_narrow
+            qinv_g_map = np.float32(0.5 / sigma_g_narrow**2)
 
         pad_bufs = tuple(np.empty((ph, pw), dtype=np.float32) for _ in range(9))
         uf_pad = np.empty((ph, pw), dtype=np.float32)
@@ -732,12 +713,24 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
             else:
                 qx = qy = l_j_raw = None
 
+            if wexp_active:
+                clip_j = cv2.remap(lf_maps[j][3], qx, qy, cv2.INTER_LINEAR,
+                                   borderMode=cv2.BORDER_REPLICATE)
+
             if use_deghost and n_u >= 2 and i != ref_idx:
-                l_j = l_j_raw * gain_j + bias_j
-                cr_j = cv2.remap(lf_maps[j][1], qx, qy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * gain_j
-                cb_j = cv2.remap(lf_maps[j][2], qx, qy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * gain_j
-                r_luma = np.abs(l_j - L_ref_t) / denom_luma
+                # 防鬼影的阈值和引导图都在参考帧原生域，与母版的曝光锚点无关。
+                rel_gain = gain_j / ref_gain
+                l_j = l_j_raw * rel_gain + (bias_j - ref_bias) / ref_gain
+                cr_j = cv2.remap(lf_maps[j][1], qx, qy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * rel_gain
+                cb_j = cv2.remap(lf_maps[j][2], qx, qy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * rel_gain
+                delta = l_j - L_ref_t
                 r_chr = np.maximum(np.abs(cr_j - CR_ref_t), np.abs(cb_j - CB_ref_t)) / denom_chr
+                if wexp_active:
+                    # 裁切只给出亮度下界。暗帧中恢复的更亮高光不应被判为运动，
+                    # 反方向的亮度变化仍要检查，避免移动暗物体混进高光。
+                    delta *= 1 - np.where(delta > 0, clip_ref, clip_j)
+                    r_chr *= 1 - np.maximum(clip_ref, clip_j)
+                r_luma = np.abs(delta) / denom_luma
                 r_eff = np.maximum(np.maximum(r_luma, r_chr) - np.float32(0.65), np.float32(0.0))
                 t_c = np.float32(1.0) + (r_eff / np.float32(1.2)) ** 2
                 w_tot = (w_frame / (t_c * t_c)).astype(np.float32)
@@ -748,6 +741,7 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
                 g_gam = np.power(np.clip(l_j_raw, 0.0, 1.0), np.float32(1.0 / 2.2))
                 w_exp = np.exp(np.float32(-0.5) * ((g_gam - np.float32(0.5)) / np.float32(0.22)) ** 2)
                 w_exp *= np.clip((np.float32(1.0) - g_gam) * np.float32(30.0), 0.0, 1.0) ** 2
+                w_exp *= 1 - clip_j
                 w_tot = w_tot * (w_exp + np.float32(1e-3))
 
             wtot_list[j] = w_tot
@@ -770,8 +764,7 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
                     g_interp += bias_j
                 np.multiply(w_tot, w_sep, out=ws_pad)
                 den_g += ws_pad
-                np.multiply(ws_pad, g_interp, out=ws_pad)
-                num_g += ws_pad
+                cv2.accumulateProduct(ws_pad, g_interp, num_g)
 
         g_raw = num_g / np.maximum(den_g, np.float32(1e-6))
         alpha_g = np.clip(den_g / np.float32(0.22), 0.0, 1.0)
@@ -792,11 +785,7 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
         else:
             eta_core = None
 
-        xp_base = np.arange(halo, halo + tw, dtype=np.float32)[None, :]
-        yp_base = np.arange(halo, halo + th, dtype=np.float32)[:, None]
-
-        # 第二阶段：在各帧 R/B 子平面局部整数采样点上一次性求取 (V_i - G_hat_pad) 色差子块，
-        # 再经可分离高斯坐标单次 cv2.remap 聚合到目标核心块（消除 4 邻域重复全块插值，提速 5-10 倍）。
+        # 第二阶段：在同一批真实 R/B 感光点上，以完全相同的核分别估计颜色和绿色。
         tile_out = np.empty((th, tw, 3), dtype=np.float32)
         tile_out[:, :, 1] = g_hat_core
         x0_pad_off = np.float32(tx - halo)
@@ -811,7 +800,8 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
         wc_core = np.empty((th, tw), dtype=np.float32)
 
         for sub_slot, out_ch in ((1, 0), (2, 2)):
-            num_diff = np.zeros((th, tw), dtype=np.float32)
+            num_color = np.zeros((th, tw), dtype=np.float32)
+            num_guide = np.zeros((th, tw), dtype=np.float32)
             den_chr = np.zeros((th, tw), dtype=np.float32)
 
             for j, i in enumerate(usable):
@@ -852,19 +842,30 @@ def reconstruct_bayer(raw_files, warps, proj, fields, usable, ref_idx,
                                      interpolation=cv2.INTER_CUBIC,
                                      borderMode=cv2.BORDER_REPLICATE)
 
-                diff_patch = (sub_arr[v_min:v_max + 1, u_min:u_max + 1].astype(np.float32)
-                              * scale_j + bias_j - g_at_sub)
+                color_patch = sub_arr[v_min:v_max + 1, u_min:u_max + 1].astype(np.float32)
+                color_patch *= scale_j
+                if bias_j != 0.0:
+                    color_patch += bias_j
                 np.subtract(uw, np.float32(u_min), out=uw)
                 np.subtract(vw, np.float32(v_min), out=vw)
-                diff_interp = cv2.remap(diff_patch, uw, vw,
-                                        interpolation=cv2.INTER_LINEAR,
-                                        borderMode=cv2.BORDER_REPLICATE)
                 np.multiply(wt_c, w_sep, out=wc_core)
                 den_chr += wc_core
-                np.multiply(wc_core, diff_interp, out=wc_core)
-                num_diff += wc_core
+                # 此时子平面坐标已经用完，复用缓冲区存放插值结果。
+                for patch, numerator in ((color_patch, num_color), (g_at_sub, num_guide)):
+                    cv2.remap(patch, uw, vw, cv2.INTER_LINEAR, dst=uf_core,
+                              borderMode=cv2.BORDER_REPLICATE)
+                    cv2.accumulateProduct(wc_core, uf_core, numerator)
 
-            c_multi = g_hat_core + num_diff / np.maximum(den_chr, np.float32(1e-6))
+            # 未乘白平衡的 RAW 中，即使是灰色细纹，R/G 和 B/G 通常也不等于 1。
+            # 只把采样点缺少的绿色细节按局部通道比例补回，暗部向等量色差回归，
+            # 并限制绿色很弱时的噪声放大。均匀区域及落在真实采样点时不改变底色。
+            den = np.maximum(den_chr, np.float32(1e-6))
+            mean_color = num_color / den
+            mean_guide = num_guide / den
+            floor = np.float32(0.015)
+            ratio = (mean_color + floor) / (np.maximum(mean_guide, 0) + floor)
+            np.clip(ratio, 0.0, 1.2, out=ratio)
+            c_multi = mean_color + ratio * (g_hat_core - mean_guide)
             alpha_c = np.clip(den_chr / np.float32(0.25), 0.0, 1.0)
             if eta_core is not None:
                 alpha_c = alpha_c * eta_core

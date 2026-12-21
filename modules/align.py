@@ -97,6 +97,19 @@ def sharpness_score(gray):
     return float(cv2.Laplacian(g, cv2.CV_64F, ksize=3).var())
 
 
+def windowed_shift(ref, target, win=None):
+    """对同尺寸灰度窗做相位相关，按实际傅里叶变换长度校正半像素偏差。"""
+    h, w = ref.shape
+    if win is None:
+        win = cv2.createHanningWindow((w, h), cv2.CV_32F)
+    (dx, dy), response = cv2.phaseCorrelate(ref * win, target * win)
+    # 即使输入宽高为偶数，OpenCV 补零后的长度也可能为奇数（如 224 → 225）。
+    # 这时零位移峰在整数中心，返回值却从长度的一半起算。
+    dx -= 0.5 * (cv2.getOptimalDFTSize(w) % 2)
+    dy -= 0.5 * (cv2.getOptimalDFTSize(h) % 2)
+    return dx, dy, response
+
+
 def estimate_shift(ref_gray, target_gray, crop_ratio=0.6):
     """
     中心裁切 + 相位相关估计位移
@@ -111,7 +124,7 @@ def estimate_shift(ref_gray, target_gray, crop_ratio=0.6):
     """
     h, w = ref_gray.shape
 
-    # 中心裁切（强制偶数尺寸，规避 OpenCV phaseCorrelate 内部 fftShift 在奇数长度下的 +0.5px 偏置）
+    # 保持原有中心裁窗范围，粗对齐与全尺寸精修共用同一套相位坐标。
     ch = max(2, (int(h * crop_ratio) // 2) * 2)
     cw = max(2, (int(w * crop_ratio) // 2) * 2)
     y0 = (h - ch) // 2
@@ -120,12 +133,7 @@ def estimate_shift(ref_gray, target_gray, crop_ratio=0.6):
     ref_crop = ref_gray[y0:y0+ch, x0:x0+cw]
     tgt_crop = target_gray[y0:y0+ch, x0:x0+cw]
 
-    # 相位相关
-    win = cv2.createHanningWindow((cw, ch), cv2.CV_32F)
-    shift, response = cv2.phaseCorrelate(ref_crop * win, tgt_crop * win)
-
-    dx, dy = shift
-    return dx, dy, response
+    return windowed_shift(ref_crop, tgt_crop)
 
 
 def align_frame(ref_img, target_img, dx, dy):
@@ -155,7 +163,7 @@ def _read_gray_or_raise(path, half_size):
         raise RuntimeError(f"读帧失败: {path}（原因: {exc}）") from exc
 
 
-def find_best_ref_frame(raw_files, half_size=True, workers=0):
+def find_best_ref_frame(raw_files, half_size=True, workers=0, *, gray_cache=None, cache_bytes=0):
     """
     找到最稳定的参考帧（位移最接近中位数的帧）
 
@@ -169,6 +177,11 @@ def find_best_ref_frame(raw_files, half_size=True, workers=0):
 
     print(f"  预对齐（找最佳参考帧）...")
     temp_ref_gray = _read_gray_or_raise(raw_files[temp_ref], half_size)
+    # 预对齐与正式对齐读同一组灰度图。按首张实际大小限额，各线程只写自己的槽位；
+    # 超出预算的帧照常解码，不减少合成帧数。
+    slots = cache_bytes // temp_ref_gray.nbytes if gray_cache is not None else 0
+    if temp_ref < slots:
+        gray_cache[raw_files[temp_ref], half_size] = temp_ref_gray
 
     # 算每帧相对于中间帧的位移
     others = [i for i in range(n) if i != temp_ref]
@@ -178,6 +191,8 @@ def find_best_ref_frame(raw_files, half_size=True, workers=0):
 
     def measure(i):
         tgt_gray = _read_gray_or_raise(raw_files[i], half_size)
+        if i < slots and tgt_gray.nbytes <= temp_ref_gray.nbytes:
+            gray_cache[raw_files[i], half_size] = tgt_gray
         dx, dy, _ = estimate_shift(temp_ref_gray, tgt_gray)
         if half_size:
             dx *= 2
@@ -210,7 +225,8 @@ def find_best_ref_frame(raw_files, half_size=True, workers=0):
     return best_ref
 
 
-def align_all_frames(raw_files, ref_idx, half_size=True, workers=0, return_responses=False):
+def align_all_frames(raw_files, ref_idx, half_size=True, workers=0, return_responses=False,
+                     *, gray_cache=None):
     """
     对齐所有帧到参考帧
 
@@ -220,6 +236,7 @@ def align_all_frames(raw_files, ref_idx, half_size=True, workers=0, return_respo
         half_size: 是否用半尺寸做对齐（快）
         workers: 并行解码/相位相关的线程数（0=自动），结果与串行逐位一致
         return_responses: 为 True 时额外返回各帧相位相关置信度列表 responses
+        gray_cache: 本组预对齐留下的灰度图，取出后立即从缓存移除
 
     返回:
         shifts: [(dx, dy), ...] 每帧位移
@@ -231,9 +248,15 @@ def align_all_frames(raw_files, ref_idx, half_size=True, workers=0, return_respo
     if n == 0:
         raise ValueError("帧列表为空，无法对齐")
 
-    # 读参考帧灰度
+    def read_gray(path):
+        if gray_cache is not None:
+            cached = gray_cache.pop((path, half_size), None)
+            if cached is not None:
+                return cached
+        return _read_gray_or_raise(path, half_size)
+
     print(f"  参考帧: {raw_files[ref_idx].name}")
-    ref_gray = _read_gray_or_raise(raw_files[ref_idx], half_size)
+    ref_gray = read_gray(raw_files[ref_idx])
 
     shifts = [(0.0, 0.0)] * n
     sharp = [0.0] * n
@@ -246,7 +269,7 @@ def align_all_frames(raw_files, ref_idx, half_size=True, workers=0, return_respo
         print(f"  对齐并行: 请求 {workers or '自动'}，实际 {nw}")
 
     def measure(i):
-        tgt_gray = _read_gray_or_raise(raw_files[i], half_size)
+        tgt_gray = read_gray(raw_files[i])
         dx, dy, resp = estimate_shift(ref_gray, tgt_gray)
         if half_size:
             dx *= 2

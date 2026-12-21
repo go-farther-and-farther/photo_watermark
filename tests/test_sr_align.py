@@ -19,6 +19,7 @@ sys.path.insert(0, str(PROJECT_ROOT / 'modules'))
 cv2 = pytest.importorskip("cv2")
 
 import sr_process  # noqa: E402
+import align  # noqa: E402
 
 
 def _texture(size=512, seed=7):
@@ -30,6 +31,17 @@ def _texture(size=512, seed=7):
     tex = 0.6 * fine + 0.4 * coarse
     tex -= tex.min()
     return (tex / tex.max()).astype(np.float32)
+
+
+@pytest.mark.parametrize('shape', [(448, 450), (450, 448), (374, 374)])
+def test_odd_dft_padding_does_not_invent_half_pixel_motion(shape):
+    """224 会被补到 225，粗对齐和全分辨率精修都不能凭空产生 0.5px 位移。"""
+    ref = np.random.default_rng(17).random(shape, dtype=np.float32)
+    target = np.roll(ref, (-3, 2), axis=(0, 1))
+    assert align.estimate_shift(ref, ref)[:2] == pytest.approx((0, 0), abs=1e-4)
+    assert sr_process._refine_shift(ref, ref, (0, 0)) == pytest.approx((0, 0), abs=1e-4)
+    assert align.estimate_shift(ref, target)[:2] == pytest.approx((2, -3), abs=0.05)
+    assert sr_process._refine_shift(ref, target, (2, -3)) == pytest.approx((2, -3), abs=1e-4)
 
 
 def _corner_disp(H1, H2, w, h):
@@ -157,6 +169,12 @@ class TestNoiseWeights:
         assert w_usable[0] == pytest.approx(1.0)
         assert w_ref == pytest.approx(1.0)
 
+    def test_zero_residuals_keep_finite_weights(self):
+        with np.errstate(divide='raise', invalid='raise'):
+            w, ref = sr_process._noise_weights([np.nan, 0, 0, 0], [0, 1, 2, 3], 0)
+        assert np.array_equal(w, np.ones(4))
+        assert ref == 1.0
+
 
 class TestRefineHomography:
     """合成图已知单应恢复：透视项 ~0.7px@角点，欧氏模型留不住，单应必须拿回来"""
@@ -274,6 +292,21 @@ class TestApplyField:
         SX = np.array([[512.0]])   # tile_full=256 -> gx = 512/256-0.5 = 1.5（列1、2正中）
         dx, _ = sr_process._apply_field(off, SX, np.array([[100.0]]), tile_full=256)
         assert np.allclose(dx, 6.0), dx
+
+    @pytest.mark.parametrize('rows,cols', [(1, 1), (1, 3), (3, 1), (3, 4)])
+    def test_outer_half_cells_use_nearest_edge(self, rows, cols):
+        """边界外固定为最近的控制点，单行单列网格也不能跳到相邻格。"""
+        off = np.zeros((rows, cols, 2), np.float32)
+        off[..., 0] = np.arange(cols)
+        off[..., 1] = np.arange(rows)[:, None]
+        x = np.float32([-12, 0, 127, 128, 192, cols * 256, cols * 256 + 200])
+        y = np.float32([-1, 0, 200, rows * 256 + 10])
+        expected_x = 2 * np.clip(x / 256 - 0.5, 0, cols - 1)
+        expected_y = 2 * np.clip(y / 256 - 0.5, 0, rows - 1)
+        for sx, sy in ((x, y), np.meshgrid(x, y)):
+            dx, dy = sr_process._apply_field(off, sx, sy)
+            assert np.allclose(dx, expected_x[None, :])
+            assert np.allclose(dy, expected_y[:, None])
 
 
 # ======================================================================

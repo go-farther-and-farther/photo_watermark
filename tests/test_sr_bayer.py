@@ -51,6 +51,79 @@ def _translation_warps(shifts):
     return out
 
 
+def _fuse(frames, shifts, *, scale=1.0, exposures=None, ref=0, tile=64, workers=1):
+    """用已知几何与曝光测试直融，排除位移估计对画质指标的影响。"""
+    n = len(frames)
+    h, w = frames[0]['mosaic'].shape
+    gains = np.ones(n) if exposures is None else min(exposures) / np.asarray(exposures)
+    return sr_bayer.reconstruct_bayer(
+        raw_files=[None] * n, warps=_translation_warps(shifts), proj=[False] * n,
+        fields={}, usable=list(range(n)), ref_idx=ref, gains_u=gains, biases_u=np.zeros(n),
+        w_us=None, wexp_active=exposures is not None, crop_xywh=(8, 8, w - 16, h - 16),
+        scale=scale, use_deghost=True, tile=tile, workers=workers, bayer_frames=frames)
+
+
+class TestBayerLinearColor:
+    @pytest.mark.parametrize('scale', [1.0, 1.5, 2.0])
+    def test_neutral_texture_before_white_balance(self, scale):
+        """灰色细纹在传感器上三通道幅度不同。恢复白平衡后应无彩边且亮度接近真值。"""
+        ratios = np.float32([0.50, 1.0, 0.65])
+        shifts = [(0, 0), (1, 0), (0, 1), (1, 1), (0.25, 0.5), (0.5, 0.25),
+                  (0.75, 1.25), (-0.35, -0.6), (-0.6, 0.1), (0.25, -0.6), (1.6, 1.25), (0.05, 0.85)]
+
+        def texture(x, y):
+            return 0.42 + 0.21 * np.sin(1.77 * x + 0.8 * y) + 0.11 * np.cos(0.5 * x - 1.2 * y)
+
+        y, x = np.mgrid[:192, :192].astype(np.float32)
+        frames = [_make_bayer_frame_dict(texture(x - dx, y - dy)[..., None] * ratios,
+                                         cam_mul=1 / ratios) for dx, dy in shifts]
+        result = _fuse(frames, shifts, scale=scale)
+        coords = (np.arange(len(result), dtype=np.float32) + 0.5) / scale - 0.5 + 8
+        target = texture(coords[None, :], coords[:, None])[..., None] * ratios
+        balanced = result / ratios
+        chroma = balanced[..., [0, 2]] - balanced[..., 1:2]
+        assert np.sqrt(np.mean(chroma ** 2)) < 0.02
+        assert -10 * np.log10(np.mean((result - target) ** 2)) > 32
+
+    @pytest.mark.parametrize('ref', [0, 1, 3])
+    def test_bracket_preserves_highlights_with_any_reference(self, ref):
+        """亮参考帧全通道或只有红色过曝时，暗帧应补回高光，平坦区也保持最暗帧曝光。"""
+        scene = np.full((160, 192, 3), 0.10, dtype=np.float32)
+        scene[32:128, 24:88] = 0.90
+        scene[32:128, 104:168] = (0.8, 0.2, 0.1)
+        exposures = [2.0, 1.0, 0.5, 0.25]
+        frames = [_make_bayer_frame_dict(scene * e) for e in exposures]
+        result = _fuse(frames, [(0, 0)] * 4, exposures=exposures, ref=ref)
+        # 同时检查离高光边界仅四个像素的区域，防止隔点退回参考帧出现棋盘纹。
+        for y, x in [(8, 64), (60, 20), (60, 48), (60, 128)]:
+            expected = scene[y + 8, x + 8] * min(exposures)
+            assert np.allclose(result[y:y + 8, x:x + 8], expected, atol=0.001)
+
+    def test_moving_region_falls_back_in_master_exposure(self):
+        """静态背景正常合成，运动遮挡处退回参考图时也不能突然变亮。"""
+        exposures = [2.0, 1.0, 0.5, 0.25]
+        frames = []
+        for i, e in enumerate(exposures):
+            scene = np.full((128, 128, 3), 0.2, np.float32)
+            if i:
+                scene[24:104, 24:104] = (0.01, 0.02, 0.01)
+            frames.append(_make_bayer_frame_dict(scene * e))
+        result = _fuse(frames, [(0, 0)] * 4, exposures=exposures)
+        assert np.allclose(result[40:64, 40:64], 0.05, atol=0.001)
+
+    def test_noisy_flat_field_and_tile_invariance(self):
+        """高感平坦区不应被噪点触发窄核，切换分块和并行度不应产生接缝。"""
+        rng = np.random.default_rng(73)
+        shifts = [(0, 0), *rng.uniform(-2, 2, (7, 2))]
+        frames = [_make_bayer_frame_dict(0.15 + rng.normal(0, 0.03, (146, 182, 3)))
+                  for _ in shifts]
+        one = _fuse(frames, shifts, scale=1.5, tile=512)
+        many = _fuse(frames, shifts, scale=1.5, tile=64, workers=2)
+        assert np.allclose(one, many, atol=2e-5)
+        assert abs(float(one.mean()) - 0.15) < 0.001
+        assert float(one[..., 1].std()) < 0.009
+
+
 class TestBayerMosaicPreparationAndFlip:
     @pytest.mark.parametrize('flip,rot_k', [(0, 0), (3, 2), (5, 1), (6, 3)])
     @pytest.mark.parametrize('crop_off', [(0, 0), (3, 5), (4, 7), (5, 6)])

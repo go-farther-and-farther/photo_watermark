@@ -76,6 +76,34 @@ class TestGainNormalizedGating:
         assert abs(g - 2.0) < 0.1
         assert abs(b + 0.04) < 0.01
 
+    def test_large_frame_regression_preserves_exposure_and_rejects_clipping(self):
+        """大图走分块降采样，过曝区及其邻域不能参与光度回归。"""
+        lin = _texture_scene(w=962, h=724)
+        lin[160:430, 480:710] = 0.85
+        a = _linear_to_gamma(lin)
+        b = _linear_to_gamma(3 * lin + 0.03)
+        g, offset = sr_process._estimate_gain_bias(a, b, (0, 0))
+        assert g == pytest.approx(1 / 3, abs=0.008)
+        assert offset == pytest.approx(-0.01, abs=0.003)
+
+    @pytest.mark.parametrize('value', [0.0, 0.3, 1.0])
+    def test_constant_image_has_identity_gain(self, value):
+        """没有可拟合的亮度变化时，不能把同一画面压到原亮度的十二分之一。"""
+        frame = np.full((192, 256), value, np.float32)
+        assert sr_process._estimate_gain_bias(frame, frame, (0, 0)) == pytest.approx((1, 0))
+
+    def test_group_scan_does_not_treat_exposure_changes_as_motion(self, monkeypatch):
+        """扫描和重建都应保留只有曝光变化的静止连拍。"""
+        import sr_suggest
+
+        scene = _texture_scene()
+        paths = [Path(f'img{i}.nef') for i in range(4)]
+        images = {p: _linear_to_gamma(scene * e)
+                  for p, e in zip(paths, (1.0, 0.5, 0.25, 0.125))}
+        monkeypatch.setattr(sr_suggest, 'read_raw_as_gray', lambda p, half_size: images[p])
+        verdict = sr_suggest.judge_group(paths)
+        assert verdict.status == 'denoise_only', verdict.reason
+
 
 class TestApplyPhotometricGamma:
     """线性域仿射系数套到 gamma 域图上的精确往返"""
@@ -100,6 +128,25 @@ class TestApplyPhotometricGamma:
 
 
 class TestCrossExposureReconstruct:
+    def test_bayer_bracket_uses_darkest_domain_from_registration_to_fusion(self, monkeypatch):
+        """只替换传感器读入，实跑对齐、光度估计、运动筛选和拜耳直融。"""
+        from test_sr_bayer import _make_bayer_frame_dict
+
+        lin = _texture_scene()
+        rgb = np.repeat(lin[..., None], 3, axis=2)
+        files = [Path(f'bracket_{i}.nef') for i in range(4)]
+        frames = {p: _make_bayer_frame_dict(rgb * e)
+                  for p, e in zip(files, (2.0, 1.0, 0.5, 0.25))}
+        monkeypatch.setattr(sr_process.sr_bayer, 'read_bayer_frame', frames.__getitem__)
+        geometry = {}
+        out, _ = sr_process.reconstruct(
+            files, [(0, 0)] * 4, 0, 1, True, camera_linear=True, bayer_direct=True,
+            use_local_align=False, workers=1, metadata=geometry)
+        assert len(geometry['used_frames']) == 4
+        assert np.isfinite(out).all()
+        assert float(out[60:100, 340:420].mean()) == pytest.approx(0.1375, abs=0.002)
+        assert float(out[200:260, 40:200].mean()) == pytest.approx(0.025, abs=0.001)
+
     def test_four_frame_ladder_fused_in_darkest_domain(self, tmp_path):
         """e=2..0.25 四帧合成：全帧参与、输出锚最暗域、裁切帧不混入高光"""
         lin = _texture_scene()

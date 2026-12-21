@@ -470,10 +470,27 @@ def check_panorama_sweep(grays_ordered):
     return check_panorama_sweep_shifts(steps, full_w)
 
 
-def check_focus_subject_motion(ref_g, aligned_others):
+def _match_exposure(ref_g, aligned, valid):
+    """在有效重叠区估计亮度比，先扣掉整体曝光变化再检查画面运动。"""
+    # 大图只抽样估计中位数，运动检测仍逐像素执行。
+    step = max(1, int(math.sqrt(ref_g.size / 250_000)))
+    sample = np.s_[::step, ::step]
+    mask = valid[sample]
+    if not mask.any():
+        return aligned
+    ref_med = float(np.median(ref_g[sample][mask]))
+    frame_med = float(np.median(aligned[sample][mask]))
+    if min(ref_med, frame_med) <= 1e-6:
+        return aligned
+    result = aligned * np.float32(ref_med / frame_med)
+    np.minimum(result, 1.0, out=result)
+    return result
+
+
+def check_focus_subject_motion(ref_g, aligned_others, *, exposure_matched=False):
     """检测对焦清晰主体是否跨多帧持续变形移动（如长焦拍动物/飞鸟，背景静止但主体动）。
 
-    aligned_others: 已对齐到 ref_g 的半尺寸灰度图列表（越界区填 <0）。
+    aligned_others: 已对齐到 ref_g 的半尺寸灰度图迭代序列（越界区填 <0）。
     返回 (is_moving_subject, persist_max, focus_med)。
     """
     h, w = ref_g.shape[:2]
@@ -496,9 +513,10 @@ def check_focus_subject_motion(ref_g, aligned_others):
         valid = ali >= 0
         if int(valid.sum()) < 100:
             continue
-        ratio = float(np.median(ref_g[valid]) / max(float(np.median(ali[valid])), 1e-6))
-        ali_norm = np.where(valid, np.clip(ali * ratio, 0.0, 1.0), -1.0).astype(np.float32)
-        diff_s = cv2.GaussianBlur(np.abs(ali_norm - ref_g), (0, 0), 1.5)
+        ali_norm = ali if exposure_matched else _match_exposure(ref_g, ali, valid)
+        diff = cv2.absdiff(ali_norm, ref_g)
+        diff[~valid] = 0
+        diff_s = cv2.GaussianBlur(diff, (0, 0), 1.5)
         changed = (diff_s > 0.055) & valid
 
         tm = np.zeros((ny, nx), dtype=np.float64)
@@ -670,8 +688,9 @@ def _judge_sample(files, sample, start_time, max_shift, allow_extend):
                         [0, 1, -shift_full[p][1] / 2.0]])
         aligned = cv2.warpAffine(grays[p], M, (w, h), flags=cv2.INTER_LINEAR,
                                  borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
-        aligned_map[p] = aligned
         valid = aligned >= 0
+        aligned = _match_exposure(ref_g, aligned, valid)
+        aligned_map[p] = aligned
         diff = np.abs(aligned - ref_g)
         motion[p] = float(((diff > MOTION_DIFF) & valid).sum() / max(valid.sum(), 1))
     still = [p for p in usable if motion[p] <= MOTION_LIMIT]
@@ -687,7 +706,8 @@ def _judge_sample(files, sample, start_time, max_shift, allow_extend):
 
     # 前置闸门 2：焦点主体持续运动检测（拦截长焦拍动物/飞鸟等背景静但主体动的连拍）
     still_aligned = [aligned_map[p] for p in still if p != ref and p in aligned_map]
-    is_subj_moving, persist_max, focus_med = check_focus_subject_motion(ref_g, still_aligned)
+    is_subj_moving, persist_max, focus_med = check_focus_subject_motion(
+        ref_g, still_aligned, exposure_matched=True)
     if is_subj_moving:
         return Verdict(
             files, start_time, "no",

@@ -112,6 +112,24 @@ class TestAlignParallel:
         assert (align.find_best_ref_frame(frames, half_size=False, workers=1)
                 == align.find_best_ref_frame(frames, half_size=False, workers=4))
 
+    @pytest.mark.parametrize('slots', [0, 2, 5])
+    def test_burst_reuses_only_gray_frames_that_fit(self, frames, monkeypatch, slots):
+        """控制缓存大小，核对解码次数以及参考帧、位移、锐度、相关性的一致性。"""
+        read = align.read_raw_as_gray
+        frame_bytes = read(frames[0]).nbytes
+        ref = align.find_best_ref_frame(frames, workers=1)
+        expected = align.align_all_frames(frames, ref, workers=1, return_responses=True)
+        decoded = []
+
+        def count_read(path, half_size):
+            decoded.append(path)
+            return read(path, half_size)
+
+        monkeypatch.setattr(align, 'read_raw_as_gray', count_read)
+        monkeypatch.setattr(sr_process, '_available_memory_bytes', lambda: slots * frame_bytes * 8)
+        assert sr_process._align_burst(frames, 4) == (ref, *expected)
+        assert len(decoded) == 2 * len(frames) - slots
+
 
 class TestDngWorkers:
     """tifffile 并行压缩不改变像素（Blocks 仅影响压缩线程，不改数据）。"""

@@ -23,7 +23,7 @@ import cv2
 import tifffile
 import rawpy
 
-from align import align_all_frames, align_frame, find_best_ref_frame, read_raw_as_gray
+from align import align_all_frames, align_frame, find_best_ref_frame, read_raw_as_gray, windowed_shift
 from super_res import enhance_sharpness, denoise
 import sr_bayer
 import sr_moon
@@ -1022,13 +1022,15 @@ def _refine_shift(ref_gray, frame_gray, d, crop_ratio=0.5):
     半尺寸相位相关的精度只有 ~0.2px，映射到全分辨率后误差放大一倍；
     用整数部分预平移取窗后再做一次全分辨率相位相关，把残差补回来。
     """
-    x0, y0, fx0, fy0, cw, ch, ix, iy = _crop_window_pair(ref_gray.shape,
-                                                          crop_ratio, d[0], d[1])
+    x0, y0, fx0, fy0, cw, ch, _, _ = _crop_window_pair(ref_gray.shape,
+                                                       crop_ratio, d[0], d[1])
     ref_c = ref_gray[y0:y0 + ch, x0:x0 + cw]
     frm_c = frame_gray[fy0:fy0 + ch, fx0:fx0 + cw]
-    win = cv2.createHanningWindow((cw, ch), cv2.CV_32F)
-    (rx, ry), _ = cv2.phaseCorrelate(ref_c * win, frm_c * win)
-    return (ix + rx, iy + ry)
+    rx, ry, response = windowed_shift(ref_c, frm_c)
+    if not np.isfinite([rx, ry, response]).all() or response <= 0:
+        return d
+    # 大位移时目标窗会被夹回画幅内，残差要加在实际取窗偏移上。
+    return (fx0 - x0 + rx, fy0 - y0 + ry)
 
 
 def _estimate_gain_bias(ref_gray, frame_gray, d):
@@ -1052,20 +1054,36 @@ def _estimate_gain_bias(ref_gray, frame_gray, d):
     """
     x0, y0, fx0, fy0, cw, ch, _ix, _iy = _crop_window_pair(ref_gray.shape, 0.85,
                                                             d[0], d[1])
-    a = np.clip(ref_gray[y0:y0 + ch, x0:x0 + cw], 0.0, 1.0) ** 2.2
-    b = np.clip(frame_gray[fy0:fy0 + ch, fx0:fx0 + cw], 0.0, 1.0) ** 2.2
-    # 裁切掩膜在模糊前取（模糊会把裁切边界抹进邻域），按 2.5σ 膨胀
-    near_clip = cv2.dilate(((a > 0.95) | (b > 0.95)).astype(np.uint8),
-                           np.ones((41, 41), np.uint8)) > 0
-    # 先做大半径模糊: 残余错位(几像素)不会破坏低频光度关系
-    a = cv2.GaussianBlur(a, (0, 0), 8).ravel()
-    b = cv2.GaussianBlur(b, (0, 0), 8).ravel()
-    near_clip = near_clip.ravel()
+    # 回归只用低频亮度。大图先在线性域按 4×4 求均值，再按等效半径模糊。
+    # 裁切掩膜必须先于缩图生成，单个感光点过曝也要排除整格及周围 20px。
+    stride = 4 if min(cw, ch) >= 512 else 1
+    cw, ch = cw // stride * stride, ch // stride * stride
+    size = (cw // stride, ch // stride)
+
+    def lowpass(crop):
+        lin = np.clip(crop, 0.0, 1.0)
+        np.power(lin, 2.2, out=lin)
+        clipped = cv2.compare(lin, 0.95, cv2.CMP_GT)
+        if stride > 1:
+            lin = cv2.resize(lin, size, interpolation=cv2.INTER_AREA)
+            clipped = cv2.resize(clipped, size, interpolation=cv2.INTER_AREA)
+        return cv2.GaussianBlur(lin, (0, 0), 8 / stride).ravel(), clipped
+
+    a, clip_a = lowpass(ref_gray[y0:y0 + ch, x0:x0 + cw])
+    b, clip_b = lowpass(frame_gray[fy0:fy0 + ch, fx0:fx0 + cw])
+    k = 2 * (20 // stride) + 1
+    near_clip = cv2.dilate(clip_a | clip_b, np.ones((k, k), np.uint8)).ravel() > 0
     step = max(1, a.size // 200000)
     a, b, near_clip = a[::step], b[::step], near_clip[::step]
     # 分位掩码取在自变量（本帧）上，避免用参考帧外推
     lo, hi = np.percentile(b, [2, 98])
     m = (b > lo) & (b < hi) & ~near_clip
+    # 纯色、全裁切或只剩窄亮度带时，斜率和截距无法分开估计。
+    if m.sum() < 16 or np.ptp(b[m]) < 1e-5:
+        if not (~near_clip).any():
+            return 1.0, 0.0
+        ma, mb = float(np.median(a[~near_clip])), float(np.median(b[~near_clip]))
+        return (float(np.clip(ma / mb, 1 / 12, 12)), 0.0) if min(ma, mb) > 1e-5 else (1.0, 0.0)
     A = np.stack([b[m], np.ones(int(m.sum()))], axis=1)
     g, c = np.linalg.lstsq(A, a[m], rcond=None)[0]
     return float(np.clip(g, 1.0 / 12.0, 12.0)), float(np.clip(c, -0.1, 0.1))
@@ -1204,13 +1222,24 @@ def _noise_weights(blur_rms, usable, ref_idx):
     if not fin.any():
         return np.ones(len(usable), dtype=np.float32), 1.0
     r2 = rms[fin] ** 2
-    floor = float(np.median(r2))
+    # 静止三脚架或完全重复的帧可能残差全零，此时应等权，避免 inf / inf。
+    floor = max(float(np.median(r2)), np.finfo(np.float64).eps)
     w = np.ones(len(usable), dtype=np.float64)
     w[fin] = 1.0 / (r2 + floor)
     med = float(np.median(w[fin]))
     w[fin] = np.clip(w[fin] / med, 0.5, 2.0)
     w_ref = float(np.median(w))
     return w.astype(np.float32), w_ref
+
+
+def _warp_half(frm_half, P):
+    """把半尺寸灰度图映射到参考帧网格，负值标记无效边缘。"""
+    h, w = frm_half.shape
+    xs = np.arange(w, dtype=np.float32)[None, :]
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    mx, my = _proj_coords(np.asarray(P, dtype=np.float32), xs, ys)
+    return cv2.remap(frm_half, mx, my, interpolation=cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
 
 
 def _align_stats(ref_half, frm_half, P, gain=1.0, bias=0.0):
@@ -1225,24 +1254,19 @@ def _align_stats(ref_half, frm_half, P, gain=1.0, bias=0.0):
     夜景实测纯噪声就能把占比顶到 11–15%，贴着剔帧线。
     仿射 P 的齐次项恒为 1.0，除法逐位无损。
     """
-    h, w = ref_half.shape
-    xs = np.arange(w, dtype=np.float32)
-    ys = np.arange(h, dtype=np.float32)
-    P32 = np.asarray(P, dtype=np.float32)
-    d = P32[2, 0] * xs[None, :] + P32[2, 1] * ys[:, None] + P32[2, 2]
-    map_x = (P32[0, 0] * xs[None, :] + P32[0, 1] * ys[:, None] + P32[0, 2]) / d
-    map_y = (P32[1, 0] * xs[None, :] + P32[1, 1] * ys[:, None] + P32[1, 2]) / d
-    aligned = cv2.remap(frm_half, map_x, map_y, interpolation=cv2.INTER_LINEAR,
-                        borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
+    aligned = _warp_half(frm_half, P)
     valid = aligned >= 0
     corr = _apply_photometric_gamma(aligned, gain, bias)
     content = valid & (ref_half > 0.08)
-    diff = cv2.GaussianBlur(np.abs(corr - ref_half), (0, 0), 2.0)
+    # 无效边缘先清零再做模糊，防止填充值向画面内部扩散成伪运动。
+    resid = cv2.absdiff(corr, ref_half)
+    resid[~valid] = 0
+    diff = cv2.GaussianBlur(resid, (0, 0), 2.0)
     mf = float(((diff > 0.06) & content).sum() / max(int(content.sum()), 1))
     rms = np.nan
-    if valid.sum() > 100:
-        resid = (corr - ref_half)[valid]
-        rms = float(np.sqrt(np.mean(resid ** 2)))
+    count = np.count_nonzero(valid)
+    if count > 100:
+        rms = float(cv2.norm(resid) / np.sqrt(count))
     return mf, rms
 
 
@@ -1270,7 +1294,7 @@ def _local_field(ref_half, ali_half, tile=128, max_local=6.0, min_std=0.02, min_
             if int(good.sum()) < tile * tile * 0.6:
                 continue
             a = np.where(good, a, 0.0).astype(np.float32)
-            (dx, dy), resp = cv2.phaseCorrelate(r * win, a * win)
+            dx, dy, resp = windowed_shift(r, a, win)
             if resp < min_resp:
                 continue
             offsets[j, k] = (np.clip(dx, -max_local, max_local),
@@ -1280,26 +1304,8 @@ def _local_field(ref_half, ali_half, tile=128, max_local=6.0, min_std=0.02, min_
 
 
 def _apply_field(off, SX, SY, tile_full=256):
-    """融合采样坐标叠加局部偏移场（单元中心双线性，网格外常数外推）。
-
-    off 为半尺寸单位控制格；SX/SY 为全尺寸场景坐标；返回全尺寸偏移 (dx, dy)。
-    """
-    J, K, _ = off.shape
-    gx = SX / tile_full - 0.5
-    gy = SY / tile_full - 0.5
-    gxf = np.floor(gx)
-    gyf = np.floor(gy)
-    ix = np.clip(gxf.astype(np.int32), 0, K - 2)
-    iy = np.clip(gyf.astype(np.int32), 0, J - 2)
-    fx = np.clip(gx - gxf, 0.0, 1.0).astype(np.float32)[..., None]
-    fy = np.clip(gy - gyf, 0.0, 1.0).astype(np.float32)[..., None]
-    o00 = off[iy, ix]
-    o01 = off[iy, ix + 1]
-    o10 = off[iy + 1, ix]
-    o11 = off[iy + 1, ix + 1]
-    out = (o00 + (o01 - o00) * fx) * (1 - fy) + (o10 + (o11 - o10) * fx) * fy
-    return (out[..., 0] * np.float32(2.0)).astype(np.float32), \
-           (out[..., 1] * np.float32(2.0)).astype(np.float32)
+    """局部对齐验收、拜耳和三通道融合共用同一份双线性插值与边界规则。"""
+    return sr_bayer._apply_local_field(off, SX, SY, tile_full)
 
 
 # 主体 ROI 路径参数：裁窗余量、最多解码帧数（ROI 很小，多解几帧不贵）
@@ -1696,6 +1702,9 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         Ph = np.array([[1.0, 0.0, shift_i[0] / 2.0],
                        [0.0, 1.0, shift_i[1] / 2.0],
                        [0.0, 0.0, 1.0]], dtype=np.float64)
+        # 每个候选只做一次全幅重采样。矩阵与运动占比、残差一起更新，
+        # 后续模型不收敛时仍沿用上一个通过验收的结果。
+        motion_i, blur_i = _align_stats(ref_half, fg_half, Ph, gain_i, bias_i)
         try:
             E, fx0, fy0, x0h, y0h = _refine_euclidean(ref_half, fg_half, *shift_i)
             rot_raw = float(np.degrees(np.arctan2(E[1, 0], E[0, 0])))
@@ -1708,13 +1717,13 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
             candidate = Th @ E3 @ To                      # ref半尺寸坐标 -> frame半尺寸坐标
             # 角度合法不代表更准：噪声也可能被 ECC 拟合成小旋转。
             # 与后面的单应/局部精修保持同一口径，至少改善2%才接受。
-            rms_translation = _align_stats(ref_half, fg_half, Ph, gain_i, bias_i)[1]
-            rms_candidate = _align_stats(ref_half, fg_half, candidate, gain_i, bias_i)[1]
-            if (np.isfinite(rms_candidate) and np.isfinite(rms_translation)
-                    and rms_candidate <= 0.98 * rms_translation):
+            motion_e, rms_candidate = _align_stats(ref_half, fg_half, candidate, gain_i, bias_i)
+            if (np.isfinite(rms_candidate) and np.isfinite(blur_i)
+                    and rms_candidate <= 0.98 * blur_i):
                 Ph = candidate
+                motion_i, blur_i = motion_e, rms_candidate
             else:
-                homo_msg = f'欧氏✗(rms {rms_translation:.4f}->{rms_candidate:.4f}，保留平移)'
+                homo_msg = f'欧氏✗(rms {blur_i:.4f}->{rms_candidate:.4f}，保留平移)'
             rot = float(np.degrees(np.arctan2(Ph[1, 0], Ph[0, 0])))
             # 单应精修: 欧氏解之上补透视项（绕非光心转动/rolling shutter 差异）。
             # 解析门控 + 残差验收双保险，任何分支都不差于欧氏解。
@@ -1729,12 +1738,14 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
                         homo_msg = f'单应✗({whyH})'
                         raise ValueError(whyH)
                     PH = PH / PH[2, 2]
-                    rms_e = _align_stats(ref_half, fg_half, Ph, gain_i, bias_i)[1]
-                    rms_h = _align_stats(ref_half, fg_half, PH, gain_i, bias_i)[1]
+                    rms_e = blur_i
+                    motion_h, rms_h = _align_stats(ref_half, fg_half, PH, gain_i, bias_i)
                     if np.isfinite(rms_h) and rms_h <= 0.98 * rms_e:
                         Ph = PH
+                        motion_i, blur_i = motion_h, rms_h
                         rot = float(np.degrees(np.arctan2(Ph[1, 0], Ph[0, 0])))
-                        proj_i = abs(Ph[2, 0]) > 1e-7 or abs(Ph[2, 1]) > 1e-7
+                        # 高像素照片上很小的透视系数也会在边缘积累出多像素偏移。
+                        proj_i = bool(Ph[2, 0] or Ph[2, 1])
                         persp_i = _persp_disp(S2 @ Ph @ S2i, (h, w))
                         homo_msg = f'单应✓(rms {rms_e:.4f}->{rms_h:.4f})'
                     else:
@@ -1744,9 +1755,6 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
         except (cv2.error, ValueError):
             pass  # ECC 不收敛/解不合理时退回纯平移（单应随之跳过）
         warp_i = S2 @ Ph @ S2i                        # 半尺寸 -> 全尺寸
-        # 内容运动检查 + 模糊残差 RMS：对齐(含透视)后仍大幅差异 = 内容移动/抖糊。
-        # 无论各级 ECC 成败都必须执行（用最终 warp），否则坏帧会漏检。
-        motion_i, blur_i = _align_stats(ref_half, fg_half, Ph, gain_i, bias_i)
         del fg, fg_half
         return dict(i=i, shift=shift_i, gain=gain_i, bias=bias_i, med=med_i, sigma=sigma_i,
                     warp=warp_i, proj=proj_i, motion=motion_i, blur=blur_i,
@@ -1841,30 +1849,20 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     if len(usable) < n:
         gc.collect()
 
-    # 焦点主体持续运动拦截（即使调用方绕过 sr_suggest 直接调 process/reconstruct 亦保护；手动强制合成时仅提示不阻断）
+    def aligned_half(i):
+        if use_bayer:
+            gray = sr_bayer.bayer_frame_to_gray(bayer_frames[i], half_size=True)
+        else:
+            gray = np.mean(frames[i], axis=2, dtype=np.float32) / 65535.0
+            np.power(gray, 1 / 2.2, out=gray)
+            gray = cv2.resize(gray, ref_half.shape[::-1])
+        return _warp_half(gray, S2i @ warps[i] @ S2)
+
+    # 逐帧检查焦点主体的持续运动，避免为了统计变化率把整组对齐图都留在内存中。
     if use_deghost and ref_half.shape[0] >= 96 and ref_half.shape[1] >= 128:
         from sr_suggest import check_focus_subject_motion
-        hh_m, hw_m = ref_half.shape
-        xs_m = np.arange(hw_m, dtype=np.float32)
-        ys_m = np.arange(hh_m, dtype=np.float32)
-        ali_halves = []
-        for i in usable:
-            if i == ref_idx:
-                continue
-            fh_i = (sr_bayer.bayer_frame_to_gray(bayer_frames[i], half_size=True)
-                    if use_bayer else
-                    cv2.resize(np.power(np.clip(np.mean(frames[i], axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2),
-                               (hw_m, hh_m)))
-            P32_m = (S2i @ warps[i] @ S2).astype(np.float32)
-            den_m = P32_m[2, 0] * xs_m[None, :] + P32_m[2, 1] * ys_m[:, None] + P32_m[2, 2]
-            ali_m = cv2.remap(fh_i,
-                              (P32_m[0, 0] * xs_m[None, :] + P32_m[0, 1] * ys_m[:, None] + P32_m[0, 2]) / den_m,
-                              (P32_m[1, 0] * xs_m[None, :] + P32_m[1, 1] * ys_m[:, None] + P32_m[1, 2]) / den_m,
-                              interpolation=cv2.INTER_LINEAR,
-                              borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
-            ali_halves.append(ali_m)
-        is_subj_mv, persist_mv, _ = check_focus_subject_motion(ref_half, ali_halves)
-        del ali_halves
+        others = (aligned_half(i) for i in usable if i != ref_idx)
+        is_subj_mv, persist_mv, _ = check_focus_subject_motion(ref_half, others)
         if is_subj_mv:
             if strict_gates:
                 raise ValueError(
@@ -1879,36 +1877,24 @@ def reconstruct(raw_files, shifts, ref_idx, scale, use_deghost, tile=1024, camer
     _tl = time.time()
     if use_local_align:
         hh, hw = ref_half.shape
+        xs = np.arange(hw, dtype=np.float32)
+        ys = np.arange(hh, dtype=np.float32)
         for i in usable:
             if i == ref_idx:
                 continue
-            if use_bayer:
-                fh = sr_bayer.bayer_frame_to_gray(bayer_frames[i], half_size=True)
-                fg = None
-            else:
-                fg = np.power(np.clip(np.mean(frames[i], axis=2, dtype=np.float32) / 65535.0, 0, 1), 1 / 2.2)
-                fh = cv2.resize(fg, (fg.shape[1] // 2, fg.shape[0] // 2))
-            P32 = (S2i @ warps[i] @ S2).astype(np.float32)
-            xs = np.arange(hw, dtype=np.float32)
-            ys = np.arange(hh, dtype=np.float32)
-            den = P32[2, 0] * xs[None, :] + P32[2, 1] * ys[:, None] + P32[2, 2]
-            ali = cv2.remap(fh,
-                            (P32[0, 0] * xs[None, :] + P32[0, 1] * ys[:, None] + P32[0, 2]) / den,
-                            (P32[1, 0] * xs[None, :] + P32[1, 1] * ys[:, None] + P32[1, 2]) / den,
-                            interpolation=cv2.INTER_LINEAR,
-                            borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
+            ali = aligned_half(i)
             off, vld = _local_field(ref_half, ali)
             rms_local = np.nan
             if vld.any():
-                U, V = np.meshgrid(np.arange(hw, dtype=np.float32), np.arange(hh, dtype=np.float32))
-                dxf, dyf = _apply_field(off, U * 2, V * 2)
-                corr = cv2.remap(ali, U + dxf / 2, V + dyf / 2, interpolation=cv2.INTER_LINEAR,
+                dxf, dyf = _apply_field(off, xs * 2, ys * 2)
+                corr = cv2.remap(ali, xs[None, :] + dxf / 2, ys[:, None] + dyf / 2, interpolation=cv2.INTER_LINEAR,
                                  borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
                 good = corr >= 0
                 if int(good.sum()) > 100:
                     cc = _apply_photometric_gamma(corr, gains[i], biases[i])
                     rms_local = float(np.sqrt(np.mean(((cc - ref_half)[good]) ** 2)))
-            del fg, fh, ali
+                del dxf, dyf, corr, good
+            del ali
             if (not vld.any() or not np.isfinite(rms_local)
                     or not np.isfinite(blur_rms[i]) or rms_local > 0.98 * blur_rms[i]):
                 continue
@@ -2357,6 +2343,19 @@ def _tolerate_console_encoding():
             pass
 
 
+def _align_burst(raw_files, workers):
+    """选参考帧和正式对齐共用半尺寸灰度，退出本组预对齐即释放所有缓存。"""
+    budget = min(768 * 1024**2, (_available_memory_bytes() or 0) // 8)
+    cache = {}
+    ref_idx = find_best_ref_frame(raw_files, half_size=True, workers=workers,
+                                  gray_cache=cache, cache_bytes=budget)
+    aligned = align_all_frames(raw_files, ref_idx, half_size=True, workers=workers,
+                               return_responses=True, gray_cache=cache)
+    shifts, sharp_scores = aligned[:2]
+    responses = aligned[2] if len(aligned) == 3 else [1.0] * len(raw_files)
+    return ref_idx, shifts, sharp_scores, responses
+
+
 def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shift=0.0,
             use_deghost=True, sharpen=0.3, use_denoise=False, denoise_strength=5,
             use_legacy=False, tile=1024, threads=0, master_scale=None, output_dng=None,
@@ -2494,18 +2493,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     # 找最佳参考帧 + 对齐
     print("\n[1/4] 找最佳参考帧并对齐...")
     _t1 = time.time()
-    ref_idx = find_best_ref_frame(raw_files, half_size=True, workers=threads)
-    try:
-        _align_ret = align_all_frames(
-            raw_files, ref_idx, half_size=True, workers=threads, return_responses=True
-        )
-    except TypeError:
-        _align_ret = align_all_frames(raw_files, ref_idx, half_size=True, workers=threads)
-    if len(_align_ret) == 3:
-        shifts, sharp_scores, phase_resps = _align_ret
-    else:
-        shifts, sharp_scores = _align_ret
-        phase_resps = [1.0] * len(raw_files)
+    ref_idx, shifts, sharp_scores, phase_resps = _align_burst(raw_files, threads)
     from sr_archive import quality_ranking, ranking_text
     ranking_rows = quality_ranking(archive_sources, sharp_scores)
     ranking_path = Path(_output_base(output_path) + '_质量排序.txt')
@@ -2595,8 +2583,7 @@ def process(input_folder=None, output_path=None, scale=2, max_frames=16, max_shi
     if (sharp_gate and sharp_scores is not None and ref_score is not None
             and ref_score < SHARP_GATE_RATIO * max(sharp_scores)):
         print(f"  [锐度门控] 参考帧锐度 {ref_score:.3f} 低于门限，保留帧中重选参考帧")
-        ref_idx = find_best_ref_frame(raw_files, half_size=True, workers=threads)
-        shifts, sharp_scores = align_all_frames(raw_files, ref_idx, half_size=True, workers=threads)
+        ref_idx, shifts, sharp_scores, _ = _align_burst(raw_files, threads)
     print(f"  使用 {len(raw_files)} 帧, 参考帧: {raw_files[ref_idx].name}")
 
     # DNG 可用性判定（需在重建前定：决定解码色彩域）
